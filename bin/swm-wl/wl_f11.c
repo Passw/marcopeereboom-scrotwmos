@@ -15,13 +15,13 @@
  */
 
 /*
- * wl_f11.c -- F11, the time travel panel (doc/design-timemachine.md,
- * "The screen").  The body's lines keep their rows in every state: line
- * 1 where the user is, F11_FIELD to F11_FIELD_END the fields, a label and
- * one value each, F11_ANSWER the answer, F11_HEADER the list's header,
- * the list from F11_LIST.  The keys line at the foot, the help page and
- * a question's popup are the F screens' (wl_fscreen.h), made from F11's
- * key table: Esc first, then the keys that work now, h help last.
+ * wl_f11.c -- F11, the time travel panel.  The body's lines keep
+ * their rows in every state: line 1 where the user is, F11_FIELD to
+ * F11_FIELD_END the fields, a label and one value each, F11_ANSWER
+ * the answer, F11_HEADER the list's header, the list from F11_LIST.
+ * The keys line at the foot, the help page and a question's popup are
+ * the F screens' (wl_fscreen.h), made from F11's key table: Esc first,
+ * then the keys that work now, h help last.
  */
 
 #include "bin/swm-wl/wl_f11.h"
@@ -210,12 +210,11 @@ panel_place_kind(const struct helper_disk_place *p)
 }
 
 /*
- * The place's address as F11's Backup line says it (doc/design-timemachine
- * .md, "F11: disaster recovery"): nfs://host/path, smb://host/share, or a
- * disk's bus, its file system's UUID and, while it is plugged in, its
- * device.  Places are
- * USB disks, so the bus is USB.  No place: "not enabled"; an
- * address of no shape known: the place's kind.
+ * The place's address as F11's Backup line says it: nfs://host/path,
+ * smb://host/share, or a disk's bus, its file system's UUID and, while
+ * it is plugged in, its device.  Places are USB disks, so the bus is
+ * USB.  No place: "not enabled"; an address of no shape known: the
+ * place's kind.
  */
 static const char *
 panel_place_addr(char *buf, size_t len, const struct helper_disk_place *p)
@@ -667,9 +666,8 @@ f11_day(char *buf, size_t len, const char *hour)
 }
 
 /*
- * Disaster recovery (doc/design-timemachine.md, "F11: disaster
- * recovery"): the world comes back on a new box when every image of
- * every session, running or stopped, and the share has a copy on its
+ * Disaster recovery: the world comes back on a new box when every image
+ * of every session, running or stopped, and the share has a copy on its
  * backup place, and the phrase was shown.  The time is the oldest of
  * those latest copies: the point the whole world would come back to.
  * false (N/A), or true with it in *when.
@@ -859,7 +857,7 @@ f11_field(const struct f11 *f, int idx, char *raw, size_t len)
 }
 
 /*
- * A point's details (doc/design-timemachine.md, "A point's details"):
+ * A point's details:
  * when it was taken, what it holds, the bytes its file takes, and where
  * it is mounted, or no.
  */

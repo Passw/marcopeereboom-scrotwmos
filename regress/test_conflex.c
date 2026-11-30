@@ -92,7 +92,7 @@ static int	known_calls;	/* how many times known was consulted */
 /*
  * known: consulted the moment the name is read.  Rejects reject_name --
  * so a rejection here proves the name check runs before the grammar
- * checks, the ordering the split had to preserve.
+ * checks, the order the parser must keep.
  */
 static int
 known_cb(const char *name, void *arg, char **emsg)
@@ -360,7 +360,7 @@ main(void)
 		    "the refusal message is the one reported");
 
 		/*
-		 * The ordering the split had to preserve: a line that is BOTH
+		 * The order the parser must keep: a line that is BOTH
 		 * an unknown name and grammatically malformed must report the
 		 * name rejection, not the downstream grammar error.
 		 */

@@ -2757,9 +2757,9 @@ served(pid_t pid)
 /*
  * swmtool update-boot's words uv, their release (uv[6]) the URL of dir/<rel>'s
  * image, served once: its output in dir/<log>.  With hop, the URL asked
- * is a second server's that redirects to it (as a GitHub release
- * download does).  1 if it exited 3 (refused before writing) and each
- * server was asked.
+ * is a second server's that redirects to it (as a release download host
+ * does).  1 if it exited 3 (refused before writing) and each server was
+ * asked.
  */
 static int
 fetched(const char *rel, const char *log, char *uv[], int hop)
@@ -3848,16 +3848,16 @@ point_run(const char *log, const char *espdev, const char *pf, char *opt,
 }
 
 /*
- * A point of marco's home, as parts 1 and 2 took one: the image copied
- * into the store under this hour's flat name; then a file into the home,
- * so the point holds the home before it.  swmtool points moves it into
- * its session's directory first (doc/design-libtt.md), the flat name
- * gone, its hour's there, and lists it as 1,
- * its time local and no UTC hour; open --point 1 mounts the point
- * read-only at /mnt/marco/point without the file, the home with it, and
- * a write to the point is refused; close takes it down with the rest.  A
- * number past the list opens nothing and says so; a word, or an hour,
- * not a number is refused.  The point removed after.  0, or -1.
+ * A flat point of marco's home, the old layout: the image copied into
+ * the store under this hour's flat name; then a file into the home, so
+ * the point holds the home before it.  swmtool points moves it into its
+ * session's directory first, the flat name gone, its hour's there, and
+ * lists it as 1, its time local and no UTC hour; open --point 1 mounts
+ * the point read-only at /mnt/marco/point without the file, the home
+ * with it, and a write to the point is refused; close takes it down with
+ * the rest.  A number past the list opens nothing and says so; a word,
+ * or an hour, not a number is refused.  The point removed after.  0, or
+ * -1.
  */
 /*
  * The file open as in copied to a new file to beneath dfd: by
@@ -3972,7 +3972,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    1) == 0 && (fd = open("/mnt/marco/home/after-point", O_WRONLY |
 	    O_CREAT | O_CLOEXEC, 0644)) >= 0 && close(fd) == 0 &&
 	    open_run("lp1", espdev, pf, "close", users[0], "", 0) == 0;
-	/* A flat point of parts 1 and 2: moved into its session's directory. */
+	/* An old layout's flat point: moved into its session's directory. */
 	ok = ok && point_run("lp2", espdev, pf, NULL, NULL, users[0],
 	    passes[0], 0) == 0 && logged("lp2", "   1  ") &&
 	    logged("lp2", "(0 h ago)") &&
@@ -4047,8 +4047,8 @@ point_legs(const char *espdev, const char *store, const char *pf,
 			printf("    points --back: no\n");
 	}
 	/*
-	 * A point whose log was never replayed: a file written
-	 * in the home, the file system shut down hard (the file in its log
+	 * A point whose log was never replayed: a file written in the
+	 * home, the file system shut down hard (the file in its log
 	 * alone), the image made the hour's point.  Rescue's open --point
 	 * replays the log on a clone of its own: the file there, the
 	 * point's bytes as they were.  Read norecovery, the file was not.
@@ -4091,7 +4091,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 }
 
 /*
- * swmtool place init and show (doc/design-timemachine-place.md), the
+ * swmtool place init and show, the
  * ttvm booted from this tree (--tree) on an XFS image standing
  * for a USB disk, a backups directory on it: the session has none;
  * init makes it there and show says where; init again is refused, the
@@ -4239,12 +4239,12 @@ foreign_copy(const char *img, const char *sess, const char *pass,
 }
 
 /*
- * A root's points (doc/design-points-later.md, D), in its label's
- * directory, "root:" and the label: a point of the hour before, the root
- * as it is; a file written into the root after (open --rw); points --root
- * lists the one point; --back 1 the root without the file, the root with
- * it this hour's point, 1 in the list; --back 1 again the file back.  A
- * VM session's --root refused: its root is its disk.  0, or -1.
+ * A root's points, in its label's directory, "root:" and the label: a
+ * point of the hour before, the root as it is; a file written into the
+ * root after (open --rw); points --root lists the one point; --back 1 the
+ * root without the file, the root with it this hour's point, 1 in the
+ * list; --back 1 again the file back.  A VM session's --root refused: its
+ * root is its disk.  0, or -1.
  */
 static int
 root_point_legs(const char *espdev, const char *store, const char *pf,
@@ -4321,13 +4321,13 @@ root_point_legs(const char *espdev, const char *store, const char *pf,
 }
 
 /*
- * swmtool place phrase (doc/design-points-later.md, F): marco's world's
- * recovery phrase on a terminal, each word numbered as keys_phrase_words
- * writes the master's, and the time it was shown in the world's record
- * in the store, the store at its one time; off a terminal, refused with
- * no word said (stdout a log, stdin no terminal either: the phrase goes
- * to a terminal alone); a wrong password refused and no word said;
- * neither moves the time.  No VM.
+ * swmtool place phrase: marco's world's recovery phrase on a terminal,
+ * each word numbered as keys_phrase_words writes the master's, and the
+ * time it was shown in the world's record in the store, the store at its
+ * one time; off a terminal, refused with no word said (stdout a log,
+ * stdin no terminal either: the phrase goes to a terminal alone); a
+ * wrong password refused and no word said; neither moves the time.  No
+ * VM.
  */
 static int	script_run(const char *, const char *, const char *,
 		    char *const []);
@@ -4489,10 +4489,10 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	    run_log("lp14", NULL, NULL, av) == 0 &&
 	    logged("lp14", "adopted, copies kept");
 	/*
-	 * A VM session's place (doc/design-points-later.md, A): its header
-	 * holds the disk's own key (keys_data_key of its label under the
-	 * world's master, as the monitor maps it), never the world's home
-	 * key.  The decoy's orchid, a VM session, on the same place image.
+	 * A VM session's place: its header holds the disk's own key
+	 * (keys_data_key of its label under the world's master, as the
+	 * monitor maps it), never the world's home key.  The decoy's
+	 * orchid, a VM session, on the same place image.
 	 */
 	{
 		struct keys_place	 q;
@@ -4722,8 +4722,8 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	    count_maps() != maps)
 		bad |= 1 << 6;
 	/*
-	 * A VM session's points are its disk's, though it names no home
-	 * (doc/design-points-later.md, A): listed, none yet; not refused.
+	 * A VM session's points are its disk's, though it names no home:
+	 * listed, none yet; not refused.
 	 */
 	(void)snprintf(line, sizeof(line), "%s %s\n", users[3], passes[3]);
 	puts_to(pf, line, 0600);
@@ -5273,7 +5273,8 @@ typedef char	prov_mnt[sizeof(PROVISION_MNT_TEMPLATE)];
 /* The wait for an install to reach its fill, in tenths of a second. */
 #define HOLD_TRIES	3000
 #define HOLD_POLL_US	100000	/* the ready wait's step */
-#define LEFT_TRIES	50	/* what a killed install left: a try each step */
+#define LEFT_TRIES       50      /* what a killed install left: a try each step
+#*/
 
 static int
 is_prov_mnt(const char *s)
@@ -5959,19 +5960,18 @@ approvals_under(int gfd, const uint8_t master[KEYS_MASTER_LEN],
 }
 
 /*
- * swmtool place world (doc/design-points-later.md, F; swmtool.8, "A dead
- * box, a new box"), no VM: a new install's world ab, never booted, made a
- * dead box's world again from that world's file (--world-file, a TEST
- * build's), opened by its recovery phrase typed on a terminal.  Its slots
- * unwrap to the dead box's master; its config, home key, record (the
- * settings and Wi-Fi) are the file's; the disk key is the box's; its home
- * made, its other images empty files, its kernel store laid; this box's
- * GPU and NIC approvals sealed again under its master; the install's
- * blobs, images, GPU records and journal gone, rescue's record kept;
- * again, its own already.
- * First, a file under another world's master on the box (rescue's):
- * refused, the ESP as it was.  The run cut off before keys.wrap and past
- * it (SWM_CRASH), each finished by the next run's reclaim.
+ * swmtool place world (swmtool.8, "A dead box, a new box"), no VM: a new
+ * install's world ab, never booted, made a dead box's world again from
+ * that world's file (--world-file, a TEST build's), opened by its
+ * recovery phrase typed on a terminal.  Its slots unwrap to the dead
+ * box's master; its config, home key, record (the settings and Wi-Fi) are
+ * the file's; the disk key is the box's; its home made, its other images
+ * empty files, its kernel store laid; this box's GPU and NIC approvals
+ * sealed again under its master; the install's blobs, images, GPU records
+ * and journal gone, rescue's record kept; again, its own already.  First,
+ * a file under another world's master on the box (rescue's): refused, the
+ * ESP as it was.  The run cut off before keys.wrap and past it
+ * (SWM_CRASH), each finished by the next run's reclaim.
  */
 static void
 rekey_legs(struct built *b)
@@ -8280,8 +8280,9 @@ session_shut(const char *store, char *const sv[])
  * ESP espdev mounted by the command at efi, the store store): vm1
  * removed, vm2's network nat, ab's network (host, off the menu beside the
  * switch, asked again), language and process limit -- in both
- * slots, vm2's held GPU too; every other line kept, the boot fields as they were, vm1's
- * images gone and vm2's kept; nothing asked to change, nothing written.
+ * slots, vm2's held GPU too; every other line kept, the boot fields as they
+ * were, vm1's images gone and vm2's kept; nothing asked to change, nothing
+ * written.
  */
 static void
 session_change(char *espdev, const char *efi, const char *store,
@@ -9276,10 +9277,10 @@ nic_rom(struct built *b)
 		FAILM("a plan another box's was taken");
 
 	/*
-	 * An update keeps the approvals (doc/design-nic-measure.md,
-	 * "Updates"): a record sealed for net VM kernel A, sealed again for
-	 * B, opens holding under B, not under A; its card, address, group,
-	 * box and how kept; one already B's, or another box's, left.
+	 * An update keeps the approvals: a record sealed for net VM kernel A,
+	 * sealed again for B, opens holding under B, not under A; its card,
+	 * address, group, box and how kept; one already B's, or another box's,
+	 * left.
 	 */
 	TEST("update: this box's NIC record sealed again for the new kernel");
 	{
@@ -9758,7 +9759,7 @@ lay_down(struct built *b)
 		FAILM("a config is wrong");
 
 	/*
-	 * The dom0 runs no program of its own (doc/appliance-os.md): the
+	 * The dom0 runs no program of its own: the
 	 * world is the session_default, which owns every workspace no
 	 * workspace_session names, and none is laid.
 	 */
@@ -10166,10 +10167,10 @@ lay_down(struct built *b)
 
 	/*
 	 * Two A/B worlds, each its own share (work, given first, is world
-	 * 0; no world shares with another): one share
-	 * image a world, of that world, filled root's and the group's; share
-	 * keys in each sharer's slot configs (they parse), naming its own
-	 * session, in no other, and in none with no share.
+	 * 0; no world shares with another): one share image a world, of that
+	 * world, filled root's and the group's; share keys in each sharer's
+	 * slot configs (they parse), naming its own session, in no other,
+	 * and in none with no share.
 	 */
 	TEST("a share a world: its image; share keys in its configs only");
 	{
@@ -11957,7 +11958,7 @@ byol_fill(struct built *b)
 		    stat(p, &sb) == 0 && (sb.st_mode & 0777) == 0755;
 		free(got);
 		/*
-		 * The TPM's boot (doc/design-byol-tpm.md): the compositor
+		 * The TPM's boot: the compositor
 		 * under its cover and swaylock at once after one, and the
 		 * seal once a boot the password opened.
 		 */
@@ -12578,7 +12579,6 @@ byol_fill(struct built *b)
 		    /* Twice in one process: the first run's lock let go. */
 		    { "done\ndone\n", 0, "SESSIONS" } };
 
-		(void)memset(line, 'a', sizeof(line));
 		(void)snprintf(line, sizeof(line), "session_isolation[%.*s]\t= "
 		    "vm\n", 70, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		    "aaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -13639,9 +13639,10 @@ swmtool_cli(struct built *b)
 			FAILM("not in the dry run, or past the loop guard");
 
 		/*
-		 * The fill's words, as appliance_compute makes them, to swmtool
-		 * fill root itself: taken (it runs, and fails at the missing
-		 * local repo), not refused as a misuse; one word short is.
+		 * The fill's words, as appliance_compute makes them, to
+		 * swmtool fill root itself: taken (it runs, and fails at the
+		 * missing local repo), not refused as a misuse; one word short
+		 * is.
 		 */
 		TEST("a root's fill argv is the one swmtool fill root takes");
 		answer_at("loc.conf", "us", FAKE_DISK, "UTC",
@@ -13720,7 +13721,8 @@ swmtool_cli(struct built *b)
 			uv[4] = NULL;
 			/*
 			 * swmtool help says each command, unlock and update
-			 * first; the usage names the commands and points at it.
+			 * first; the usage names the commands and points at
+			 * it.
 			 */
 			TEST("swmtool help: each command, unlock and update "
 			    "first");
@@ -13960,7 +13962,7 @@ swmtool_cli(struct built *b)
 			else
 				FAILM("not fetched, or not removed");
 
-			/* A GitHub release download answers with a 302. */
+			/* A release download host answers with a 302. */
 			TEST("swmtool update-boot: "
 			    "a release URL that redirects, followed");
 			if (system("command -v curl >/dev/null 2>&1") != 0)
@@ -14925,8 +14927,8 @@ install_loop(struct built *b)
 		 * packages and home word as a mark (no mirror here) and the
 		 * directories the packages script makes first, as it makes
 		 * them; a home and the share the real fill; fill-bad's root
-		 * fails, the install's or the jail's.  Each says a word on its stdout and one on its
-		 * stderr, as a fill's xbps does.
+		 * fails, the install's or the jail's.  Each says a word on its
+		 * stdout and one on its stderr, as a fill's xbps does.
 		 */
 		at("fill", fill, sizeof(fill));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
@@ -15268,8 +15270,8 @@ install_loop(struct built *b)
 			/*
 			 * Thin: each as large as swmdata, holding only what
 			 * was written -- a LUKS header, a filesystem's
-			 * metadata and log (80 MiB of 6.5 GiB here) -- far
-			 * under a 32nd of it; a thick one holds all of it.
+			 * metadata and log -- far under a 32nd of it; a
+			 * thick one holds all of it.
 			 */
 			bytes = bytes / PROVISION_SECTOR_BYTES *
 			    PROVISION_SECTOR_BYTES;
@@ -15385,8 +15387,8 @@ install_loop(struct built *b)
 
 		/*
 		 * The NICs (SWM_SYS, nic_sys): each world's record of the one
-		 * with no ROM image, which the monitor's reader opens under its
-		 * master and the probe's "no ROM image" finds approved at
+		 * with no ROM image, which the monitor's reader opens under
+		 * its master and the probe's "no ROM image" finds approved at
 		 * install; none of the card with a ROM, which F9 asks at its
 		 * first use; the directory root's, 0700, as the monitor opens
 		 * it.
@@ -15532,12 +15534,12 @@ install_loop(struct built *b)
 			FAILM("a home is wrong, or a mapping stayed");
 
 		/*
-		 * swmtool update-boot on the install's own vfat ESP: mounted in
-		 * a namespace of its own (at SWM_EFI, the hook, as the ESP is
-		 * on a loop device), updated, unmounted; then the ESP opened
-		 * read-only holds the new pair -- A the release, B A's old
-		 * image, each paired, keys.wrap and the stub as they were, one
-		 * time on every entry -- and no one holds it.
+		 * swmtool update-boot on the install's own vfat ESP: mounted
+		 * in a namespace of its own (at SWM_EFI, the hook, as the ESP
+		 * is on a loop device), updated, unmounted; then the ESP
+		 * opened read-only holds the new pair -- A the release, B A's
+		 * old image, each paired, keys.wrap and the stub as they were,
+		 * one time on every entry -- and no one holds it.
 		 */
 		{
 			static const char	 pwl[] = "marco banana12\n"
@@ -15561,8 +15563,8 @@ install_loop(struct built *b)
 			(void)snprintf(espdev, sizeof(espdev), "%sp1", dev);
 
 			/*
-			 * The ESP by its label, as swmtool update-boot finds it
-			 * with no --esp: mkfs.vfat's own FAT32 boot sector
+			 * The ESP by its label, as swmtool update-boot finds
+			 * it with no --esp: mkfs.vfat's own FAT32 boot sector
 			 * read.  This host may have an ESP of its own: then
 			 * none is taken, and each is named, this one too.
 			 */
@@ -15660,7 +15662,8 @@ install_loop(struct built *b)
 			stub = got = NULL;
 			/*
 			 * The loader is rel8's stub now, the one its
-			 * swmstub.signed carries, not the install's.
+			 * swmstub.signed carries, not the
+			 * install's.
 			 */
 			at("rel8/stub", p, sizeof(p));
 			(void)snprintf(img, sizeof(img),

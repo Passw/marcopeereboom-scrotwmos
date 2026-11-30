@@ -129,7 +129,7 @@ test_start(void)
 	    "due: a failed start waits NET_TRUNK_RETRY_MS, counted down");
 }
 
-/* A tap's tag goes as ADD_TAP, a socket's as ADD (stage 5). */
+/* A tap's tag goes as ADD_TAP, a socket's as ADD. */
 static void
 test_ctl_owed_tap(void)
 {
@@ -429,7 +429,7 @@ test_reap_end(void)
 	    ALERT_NET_KILLED, "end: dead before the monitor's kill (another's "
 	    "SIGKILL): fenced all the same, its alert what killed it");
 
-	/* Stage 5: a nat session's path, a VM's and a container's. */
+	/* A nat session's path, a VM's and a container's. */
 	tally_check(net_trunk_nat_path(0, 1, 1, 0, 0,
 	    1000) == SESSION_NET_SWITCH &&
 	    net_trunk_nat_path(0, 1, 1, 1, 0, 1000) == SESSION_NET_SWITCH &&
@@ -655,7 +655,7 @@ test_config_real_user(void)
 	    "config: the trunk's uid, a NIC measure's, in passwd: refused");
 }
 
-/* --- the sync channel ----------------------------------------------------- */
+/* --- the sync channel ------------------------------------------------ */
 
 /* A record from the compositor, as the monitor takes it; the action. */
 static int

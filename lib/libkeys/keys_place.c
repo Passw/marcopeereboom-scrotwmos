@@ -15,16 +15,15 @@
  */
 
 /*
- * keys_place.c -- a backup place's keys (keys.h, "A backup place";
- * doc/design-timemachine-place.md): its header, the record a world keeps
- * of it in the store, a copy's manifest, and the world's file that
- * brings the master to a new box (doc/design-points-later.md, F).  Built
- * on the container and the sealed blob as they are: a header is a
- * container of one slot, the username empty, over the place master, and
- * a blob sealed under it; a manifest is a blob sealed under the manifest
- * key, named for its copy; the world's file is three sealed blobs, the
- * master twice and the body once.
- * Every buffer that held a key is wiped before it is let go.
+ * keys_place.c -- a backup place's keys (keys.h, "A backup place"): its
+ * header, the record a world keeps of it in the store, a copy's manifest,
+ * and the world's file that brings the master to a new box.  Built on the
+ * container and the sealed blob as they are: a header is a container of
+ * one slot, the username empty, over the place master, and a blob sealed
+ * under it; a manifest is a blob sealed under the manifest key, named for
+ * its copy; the world's file is three sealed blobs, the master twice and
+ * the body once.  Every buffer that held a key is wiped before it is let
+ * go.
  */
 
 #include <string.h>

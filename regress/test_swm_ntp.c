@@ -15,7 +15,7 @@
  */
 
 /*
- * test_swm_ntp -- what is ours in swm-ntp (bin/swm-ntp; 3d), no root and
+ * test_swm_ntp -- what is ours in swm-ntp (bin/swm-ntp), no root and
  * no VM: the time socket taken (swm_ntp_init); the net VM's clock minus
  * dom0's read on /dev/ptp_kvm, its sign; the records -- an OFFSET while
  * ntpd says synced, one per NET_TIME_SEND, and the STEP past 128 ms alone

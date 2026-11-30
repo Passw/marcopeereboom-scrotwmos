@@ -16,8 +16,7 @@
 
 /*
  * qmp -- drive a qemu guest over its QMP unix socket: press key chords, type
- * strings into the focused window, and screendump the framebuffer.  The C
- * replacement for the old qmp.py (the tree is C + POSIX sh, no Python).  The
+ * strings into the focused window, and screendump the framebuffer.  The
  * QMP payloads here are trivial fixed-shape JSON, so they are printf'd rather
  * than pulled through a JSON library.
  *

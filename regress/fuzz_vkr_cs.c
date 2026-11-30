@@ -16,12 +16,12 @@
 
 /*
  * fuzz_vkr_cs -- libFuzzer harness for vkr's decoder, Venus's in
- * virglrenderer (doc/design-vmm-gfx.md, "The fuzzers"): the guest's
+ * virglrenderer: the guest's
  * command streams decoded while a second thread writes the blob that
  * holds them, as a guest writes its mapped host blob.  vkr_cs.c and
  * vkr_transport.c as virglrenderer.patch leaves them, built from the
  * pinned source with this harness (regress/Makefile), so the stream copy
- * (decision 14) is the code under test; every other command's dispatch
+ * is the code under test; every other command's dispatch
  * is a stub that counts it and does nothing (fuzz_vkr_cs_stubs.h, made
  * from the protocol's own list), and no Vulkan driver is in reach.
  *

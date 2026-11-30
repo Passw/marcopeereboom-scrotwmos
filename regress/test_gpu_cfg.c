@@ -246,7 +246,7 @@ cmdline_legs(void)
 /*
  * GPU_STATUS's ATS (gpu_status_ats) under a fake sysroot: read at each
  * request; a GPU a reset may hold not read at all, its last reading
- * kept (on a Meteor Lake laptop, F9's read of the Ada in its reset held swm-wl 20 s).
+ * kept: a read of a GPU in reset can block the compositor for seconds.
  */
 static void
 status_legs(void)

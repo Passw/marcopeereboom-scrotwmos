@@ -16,7 +16,7 @@
 
 /*
  * fuzz_vgfx_race -- libFuzzer harness for the whole of vmm-gfx's server
- * on the real render node (doc/design-vmm-gfx.md, "The fuzzers"):
+ * on the real render node:
  * bin/vmm-gfx/gfx.c on virglrenderer and anv as vmm-gfx links them,
  * virglrenderer built again under ASan, UBSan and libFuzzer's coverage
  * (mk/agent.mk, fuzz-virgl), driven as the VMM drives it while a second
@@ -25,14 +25,14 @@
  * region and its streams.  Built in the musl root beside vmm-gfx, run by
  * make check-gfx-fuzz (regress/gfx_fuzz.sh).
  *
- * The GPU table's rows decide what runs (doc/gpu.md), the box's GPU
+ * The GPU table's rows decide what runs, the box's GPU
  * found by its PCI id in Mesa's own list: on Intel Rocket Lake native
  * context and Venus.  On Intel Tiger Lake, native context's row, and
  * Intel Meteor Lake, Venus's, it runs only on Risk 1's terms, the
- * preempt timeout of the engine the row uses measured and the
- * owner's go: until then it says so and stops, as it does on any other
- * box.  The server runs in a user and mount namespace with the GPU's
- * node alone at /dev/dri and the monitor's sysfs subset at /sys
+ * preempt timeout of the engine the row uses measured and the owner's
+ * go: until then it says so and stops, as it does on any other box.
+ * The server runs in a user and mount namespace with the GPU's node
+ * alone at /dev/dri and the monitor's sysfs subset at /sys
  * (gfx_hw_root), /proc kept for the sanitizers' reports; the host's
  * other files stay in view, as they do not in the monitor's root.  No
  * seccomp list goes in (the census runs the list under this harness).
@@ -54,7 +54,7 @@
  * make the box allocate a gigabyte; an input past FUZZ_LEN_MAX is cut
  * there, so the table of memfd mappings below holds all it can make.
  *
- * The gfx VM's build (GFXVM; doc/design-gfx-vm.md) runs inside
+ * The gfx VM's build (GFXVM) runs inside
  * the gfx VM, as its /init's child (regress/gfxvm_fuzz.c): gfx.c as the
  * gfx VM's vmm-gfx has it, on virglrenderer as that one links it (vkr's
  * own memory anv's), Venus alone, on a slot's virtio-gpu node, whose

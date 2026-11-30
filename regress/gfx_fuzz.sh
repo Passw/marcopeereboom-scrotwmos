@@ -14,19 +14,18 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# gfx_fuzz.sh -- make check-gfx-fuzz (doc/design-vmm-gfx.md, "The
-# fuzzers"): fuzz_vgfx_race on this box's GPU at a fixed seed and
-# count, from its corpus.  Then each fix proved: fuzz_vgfx_race_unmap,
-# the same with virglrenderer's 9368c896 undone, on the seed that writes
-# the shared page's response offset before the context's end, must find
-# the unmap that commit fixed; and where the row has Venus,
-# fuzz_vgfx_race_dupid, with the patch's object removal undone, on the
-# seed that makes two buffers of one id and ends the context, must find
-# the use after free that line fixed.  All are linked against the musl
-# root's libc and run with its loader, as the user.  The fuzzer itself
-# decides whether this box's GPU is a row it runs on, and says so and
-# stops if not.  Run so, a report names the loader (libc.so) as the
-# program: its offsets are the fuzzer's own, for addr2line -e on it.
+# gfx_fuzz.sh -- make check-gfx-fuzz: fuzz_vgfx_race on this box's GPU
+# at a fixed seed and count, from its corpus.  Then each fix proved:
+# fuzz_vgfx_race_unmap, the same with virglrenderer's 9368c896 undone, on the
+# seed that writes the shared page's response offset before the context's end,
+# must find the unmap that commit fixed; and where the row has Venus,
+# fuzz_vgfx_race_dupid, with the patch's object removal undone, on the seed
+# that makes two buffers of one id and ends the context, must find the use
+# after free that line fixed.  All are linked against the musl root's libc and
+# run with its loader, as the user.  The fuzzer itself decides whether this
+# box's GPU is a row it runs on, and says so and stops if not.  Run so, a
+# report names the loader (libc.so) as the program: its offsets are the
+# fuzzer's own, for addr2line -e on it.
 #
 #	gfx_fuzz.sh musl-root fuzz-dir scratch-dir
 

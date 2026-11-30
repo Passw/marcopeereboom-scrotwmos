@@ -15,22 +15,20 @@
  */
 
 /*
- * vgpu_wire -- the messages between swm-vmm's GPU device and vmm-gfx
- * (doc/design-vm-gpu.md, "The channel to vmm-gfx"), one header both
- * sides include, as lib/libbus/bus_msg.h is for the bus.
+ * vgpu_wire -- the messages between swm-vmm's GPU device and vmm-gfx,
+ * one header both sides include, as lib/libbus/bus_msg.h is for the bus.
  *
  * A SOCK_SEQPACKET socket pair: each message whole, in order.  A
  * descriptor crosses it one way only, from vmm-gfx, one, with a MAP_REPLY
- * that is OK (doc/design-vmm-gfx.md, decision 1): the VMM writes with
- * write(2) alone, and vmm-gfx's end takes none (SO_PASSRIGHTS off); the
- * VMM's end takes them, the one socket of the VMM's that does.  After
- * setup the VMM's io thread reads it with recvmsg alone, room for one
- * descriptor; the setup's CAPSET is read with read(2), which drops any.
- * Little-endian, uint32_t and uint64_t only, every field naturally
- * aligned: no padding a compiler could add, and the sizes are asserted
- * below.  Each message starts with vgw_hdr: its type, its whole length,
- * and a sequence number; a REPLY or MAP_REPLY carries the sequence number
- * of the request it answers.
+ * that is OK: the VMM writes with write(2) alone, and vmm-gfx's end takes
+ * none (SO_PASSRIGHTS off); the VMM's end takes them, the one socket of
+ * the VMM's that does.  After setup the VMM's io thread reads it with
+ * recvmsg alone, room for one descriptor; the setup's CAPSET is read with
+ * read(2), which drops any.  Little-endian, uint32_t and uint64_t only,
+ * every field naturally aligned: no padding a compiler could add, and the
+ * sizes are asserted below.  Each message starts with vgw_hdr: its type,
+ * its whole length, and a sequence number; a REPLY or MAP_REPLY carries
+ * the sequence number of the request it answers.
  *
  * A ctx field is the VMM's handle for a context, never the guest's id:
  * the guest gives a destroyed context's id to the next one at once, while
@@ -42,7 +40,7 @@
  * never leaves one: destroying a context signals every FENCE still
  * waiting on it, and a FENCE on a context it has destroyed it signals at
  * once.  The VMM holds a chain behind each FENCE; one never signaled ends
- * the device (decision 7).
+ * the device, not the VM.
  *
  * A REPLY that is not OK undoes its CTX_CREATE or BLOB_CREATE in the VMM
  * too: the context or blob is no longer live there, and nothing more of
@@ -60,16 +58,16 @@
  * longer than the longest it takes there, so a read that fills it was too
  * long, and calls vgw_check before it reads any field past the type.
  *
- * MAP_GEM is the gfx VM's alone (doc/design-gfx-vm.md, decision 39): its
- * vmm-gfx answers a MAP with the blob's resource on its slot's device,
- * G, and no descriptor, and the agent turns it into the trunk's GEM
- * record.  No client's VMM takes it: one that gets it ends its device.
+ * MAP_GEM is the gfx VM's alone: its vmm-gfx answers a MAP with the
+ * blob's resource on its slot's device, G, and no descriptor, and the
+ * agent turns it into the trunk's GEM record.  No client's VMM takes
+ * it: one that gets it ends its device.
  *
- * EXPORT and EXPORT_GEM are the gfx VM's alone too (decision 54): its
- * agent asks the vmm-gfx of a client for a frame buffer the compositor
- * named, R, and the vmm-gfx answers with its code and G, R's resource on
- * its slot's device, and no descriptor.  No client's VMM sends or takes
- * either, and dom0's vmm-gfx refuses EXPORT.
+ * EXPORT and EXPORT_GEM are the gfx VM's alone too: its agent asks the
+ * vmm-gfx of a client for a frame buffer the compositor named, R, and
+ * the vmm-gfx answers with its code and G, R's resource on its slot's
+ * device, and no descriptor.  No client's VMM sends or takes either,
+ * and dom0's vmm-gfx refuses EXPORT.
  */
 
 #ifndef _VGPU_WIRE_H_

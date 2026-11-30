@@ -15,12 +15,11 @@
  */
 
 /*
- * vm_wire_test — the host end of the wire, and the
- * launcher of it.
+ * vm_wire_test — the host end of the wire, and the launcher of it.
  *
  *   vm_wire_test <socket>   connect to qemu's virtconsole chardev
- *                           (the oracle where swm-vmm cannot
- *                           run) and speak the bus: HELLO, PING.
+ *                           (the oracle where swm-vmm cannot run)
+ *                           and speak the bus: HELLO, PING.
  *   vm_wire_test -s         a VM is a session: launch swm-vmm through
  *                           the none driver exactly as the compositor
  *                           would — socketpair, -f <fd> — speak the
@@ -46,7 +45,7 @@
  *                           (scrotwmd) run on the host through the none
  *                           driver, its bus spoken to as a container's:
  *                           HELLO, then its SHM_CREATE, the window it
- *                           made (regress/vfio_start.sh).
+ *                           made (regress/vfio_start.sh none).
  *   vm_wire_test -s -G path -R fd
  *                           the same on a 3D path, its socket to
  *                           vmm-gfx on fd: the fake vmm-gfx runs this
@@ -770,9 +769,9 @@ reap_bounded(pid_t pid, int ms, int *ws)
  * VMM's exit status, then the pixels; 0, or 1 when there is no window or
  * the VMM had to be ended.  Every wait is bounded and the VMM is reaped
  * on every way out.  The bus is read as dom0 reads a VM's while an
- * EXPORT is out (doc/design-vm-frames.md): not at all for BUS_PAUSE_MS
- * from its first byte, then to the VMM's exit; what came is said, and
- * how many of its bytes are not vgpu_client's console pattern.
+ * EXPORT is out: not at all for BUS_PAUSE_MS from its first byte, then
+ * to the VMM's exit; what came is said, and how many of its bytes are
+ * not vgpu_client's console pattern.
  */
 static int
 run_pixels(char **args)

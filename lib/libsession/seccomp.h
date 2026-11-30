@@ -21,11 +21,10 @@
  * rule allows one syscall, either whatever its arguments, or only
  * when one argument equals a value — the shape ioctl needs, where
  * the request is the whole story — or only when two arguments each
- * equal theirs, as the VMM's mmap and recvmsg on a 3D path are held
- * (doc/design-vmm-gfx.md, decision 10).  Everything not allowed gets the
- * deny action.  One denylist, the other way round: the appliance's
- * compositor, which may do anything but exec.  Requires NO_NEW_PRIVS,
- * set by the caller.
+ * equal theirs, as the VMM's mmap and recvmsg on a 3D path are held.
+ * Everything not allowed gets the deny action.  One denylist, the other
+ * way round: the appliance's compositor, which may do anything but exec.
+ * Requires NO_NEW_PRIVS, set by the caller.
  */
 
 #ifndef _SESSION_SECCOMP_H_

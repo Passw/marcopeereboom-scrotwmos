@@ -14,15 +14,14 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# gpu_rom_probe.sh -- the hand-off's M0 on a Meteor Lake laptop's Ada
-# (doc/design-gpu-handoff.md, "The measure"), as root, on Void's kernel:
-# the card on vfio-pci, then gpu_rom_probe five times in this boot: the
-# first also through the sysfs rom file, an FLR before the second, a
-# bus reset before the third, the VFIO open's own reset before the
-# fourth (the third's detach), and the fifth with config 0x50's bit 0
-# set.  The five the design takes after a second boot are not run here:
-# this box is not rebooted by a test.  The card goes back to nvidia on
-# every exit (regress/ada_hold.sh).
+# gpu_rom_probe.sh -- the GPU hand-off probe on a discrete GPU, as root,
+# on Void's kernel: the card on vfio-pci, then gpu_rom_probe five times
+# in this boot: the first also through the sysfs rom file, an FLR before
+# the second, a bus reset before the third, the VFIO open's own reset
+# before the fourth (the third's detach), and the fifth with config
+# 0x50's bit 0 set.  Runs after a second boot are not done here: a test
+# does not reboot the box.  The card goes back to nvidia on every exit
+# (regress/ada_hold.sh).
 #
 # usage: sudo sh regress/gpu_rom_probe.sh <pci address> <outdir>
 #   env: BUILDDIR (default <repo>/build).

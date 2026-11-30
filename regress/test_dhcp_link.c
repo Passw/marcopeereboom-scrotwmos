@@ -15,7 +15,7 @@
  */
 
 /*
- * test_dhcp_link -- 4c-2 on a wire: the DHCP engine told the link came
+ * test_dhcp_link -- on a wire: the DHCP engine told the link came
  * up again (net_dhcp_link), and what it sends then.  Each leg makes two
  * netns of its own over netlink, a client C and a server S, a veth dc0
  * (C) to ds0 (S); dhcp_serve (its path argv[1]) on ds0, a child in S,

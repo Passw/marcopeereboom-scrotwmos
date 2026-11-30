@@ -16,11 +16,10 @@
 
 /*
  * test_mon_gfxvm -- the monitor's book for the gfx VM
- * (lib/libsession/mon_gfxvm.c; doc/design-gfx-vm.md, "The monitor: start,
- * clients, end") and the tree's gfx VM row (lib/libsession/gpu.c), with no
- * monitor: its VMM and its slots' vmm-gfx are children of this test that
- * wait to be killed, the control socket a pair whose other end the test
- * reads as the gfx VM's VMM would.
+ * (lib/libsession/mon_gfxvm.c) and the tree's gfx VM row
+ * (lib/libsession/gpu.c), with no monitor: its VMM and its slots' vmm-gfx
+ * are children of this test that wait to be killed, the control socket a
+ * pair whose other end the test reads as the gfx VM's VMM would.
  *
  *   the tree: the gfx VM after native context and before Venus, only
  *     with its row allowed and a slot; with no slot the next path and
@@ -230,7 +229,6 @@ test_tree(void)
 	gpu_tree(&b, &vm, NULL, &p);
 	tally_check(p.path == GPU_NONE && p.fell == 0,
 	    "tree: the gfx VM's row off: none, no Venus in dom0");
-	b.box = GPU_BOX_NOT_PID1;
 	box_of(&b, &fn, 0x4c8a, &on, &on, &on);
 	b.box = GPU_BOX_NOT_PID1;
 	gpu_tree(&b, &vm, NULL, &p);
@@ -509,7 +507,7 @@ test_book(void)
 		;
 	tally_check(mon_gfxvm_release(&v, 12) == 3 && mon_gfxvm_dels(&v) == 0 &&
 	    v.s[2].del && mon_gfxvm_free(&v) == 2,
-	    "book: a DEL with no room owed still, its slot held");
+	    "book: a DEL with no room still owed, its slot held");
 	while (ctl_read(peer, &rec, &n) == 0)
 		;
 	tally_check(mon_gfxvm_dels(&v) == 0 && !v.s[2].del &&

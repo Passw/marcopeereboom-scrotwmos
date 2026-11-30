@@ -149,7 +149,7 @@
 #define RE_F_DNS1	"swmdns 198\\.51\\.100\\.1 nameserver 100\\.64\\.0\\.9$"
 #define RE_F_DNS2	"swmdns 198\\.51\\.100\\.1 nameserver " \
 			"100\\.64\\.0\\.13$"
-/* A container on the switch (stage 5; runs 4 and 5). */
+/* A container on the switch. */
 #define RE_CT_SWITCH_F	RE_DOM0 "session %s: guest, on the switch: the net VM " \
 			"routes it$"
 #define RE_CT_NONE_F	RE_DOM0 "session %s: guest, but no net VM routes it: " \

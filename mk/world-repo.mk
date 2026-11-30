@@ -17,7 +17,7 @@
 #
 # mk/world-repo.mk -- the worlds' own xbps repo: what scrotwmos puts in a
 # world's root, as packages, so xbps-install -Syu updates it as it
-# updates everything else (the agent is a package).
+# updates everything else, the agent too.
 #
 #   scrotwmd   the static session agent, /opt/scrotwmd/scrotwmd: every
 #              root's

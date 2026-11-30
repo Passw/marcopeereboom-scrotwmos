@@ -16,7 +16,7 @@
 
 /*
  * test_vfio — a whole GPU's setup and its function on the bus (vmm/vfio.c,
- * vmm/pci.c; doc/design-vm-vfio.md) on a fake VFIO and a
+ * vmm/pci.c) on a fake VFIO and a
  * fake KVM that record each call, with real eventfds and each function's
  * regions in a memfd its descriptor reads, maps and writes.  The fake
  * device is the Ada's shape: its ids, a 16 MiB BAR 0 below 4 GiB, an 8
@@ -2416,17 +2416,17 @@ debt_setup(void)
 }
 
 /*
- * The debt (decision 8): what an exit begun under the budget makes past
- * it, the seconds after pay, PCI_BUDGET each.  The worst case: all
- * PCI_MSIX_MAX vectors unmasked at the 99th change, the Function Mask
- * set takes every irqfd off in one exit, no sleep; cleared, the exit
- * sleeps first, past the next second, to the one in which the debt is
- * paid, then puts them back; and the next exit sleeps again.  The line
- * is said once, and the changes past the budget counted on the VMM's
- * last line.  Then a loop that sets and clears the Function Mask, 98
- * changes of a vector's mask between, makes at most PCI_BUDGET a second
- * and one PCI_BURST in T_DEBT seconds; with the count set to 0 at each
- * second, as before the debt, it makes about 200 a second, past it.
+ * The debt: what an exit begun under the budget makes past it, the
+ * seconds after pay, PCI_BUDGET each.  The worst case: all PCI_MSIX_MAX
+ * vectors unmasked at the 99th change, the Function Mask set takes
+ * every irqfd off in one exit, no sleep; cleared, the exit sleeps
+ * first, past the next second, to the one in which the debt is paid,
+ * then puts them back; and the next exit sleeps again.  The line is
+ * said once, and the changes past the budget counted on the VMM's last
+ * line.  Then a loop that sets and clears the Function Mask, 98 changes
+ * of a vector's mask between, makes at most PCI_BUDGET a second and one
+ * PCI_BURST in T_DEBT seconds; with the count set to 0 at each second,
+ * as before the debt, it makes about 200 a second, past it.
  */
 #ifndef T_DEBT
 #define T_DEBT	4

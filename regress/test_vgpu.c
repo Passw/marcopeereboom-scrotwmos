@@ -16,13 +16,13 @@
 
 
 /*
- * test_vgpu -- the GPU device's no-GPU path (vmm/virtio_gpu.c,
- * doc/design-vm-gpu.md), driven through its registers as the guest's
- * kernel drives it, on fake guest RAM and a fake pixel window: the
- * features and config space; every 2D command and its bounds; the flush
- * copied into the window at y * stride + x * 4, and nothing else; a
- * scatter entry outside guest RAM halting the guest; 3D refused, said
- * once; the fence echoed; the cursor queue answered.
+ * test_vgpu -- the GPU device's no-GPU path (vmm/virtio_gpu.c), driven
+ * through its registers as the guest's kernel drives it, on fake guest
+ * RAM and a fake pixel window: the features and config space; every 2D
+ * command and its bounds; the flush copied into the window at y * stride
+ * + x * 4, and nothing else; a scatter entry outside guest RAM halting
+ * the guest; 3D refused, said once; the fence echoed; the cursor queue
+ * answered.
  *
  * Then the 3D paths, against the fake vmm-gfx (vgfx_fake.c) on a socket
  * pair: the setup exchange and what it refuses; the features, the
@@ -38,19 +38,19 @@
  * Last, four vcpus and the io thread at once, which check-tsan builds
  * under ThreadSanitizer, and vmm-gfx draining the socket as a pass ends.
  *
- * Mapped host blobs (doc/design-vmm-gfx.md): MAP_REPLY with a
- * descriptor of each kind the VMM must take or refuse -- a memfd sealed
- * or not, short, a dma-buf (a udmabuf's, where /dev/udmabuf opens) of
- * the size and short, a pipe, a socket, a device file, two at once, one
- * beside another message, a size not the kept one: each wrong one ends
- * the device and is closed; the cache types; an overlap refused; the
- * heap's brk stopped by the region's guard, the region placed above it
- * here (mmap, below); each way a mapping goes, its memslot deleted.  KVM
- * is this file's ioctl, which records each memslot, each at a host
- * address that matches its guest address modulo 2 MiB.  A vmm-gfx that
- * fails at setup leaves the no-GPU device, -R and -E closed, and its
- * filter no tail, as -G none's has none, and as one that ends the device
- * before the filter leaves none, where a served 3D path's has it.
+ * Mapped host blobs: MAP_REPLY with a descriptor of each kind the VMM
+ * must take or refuse -- a memfd sealed or not, short, a dma-buf (a
+ * udmabuf's, where /dev/udmabuf opens) of the size and short, a pipe, a
+ * socket, a device file, two at once, one beside another message, a size
+ * not the kept one: each wrong one ends the device and is closed; the
+ * cache types; an overlap refused; the heap's brk stopped by the
+ * region's guard, the region placed above it here (mmap, below); each
+ * way a mapping goes, its memslot deleted.  KVM is this file's ioctl,
+ * which records each memslot, each at a host address that matches its
+ * guest address modulo 2 MiB.  A vmm-gfx that fails at setup leaves the
+ * no-GPU device, -R and -E closed, and its filter no tail, as -G none's
+ * has none, and as one that ends the device before the filter leaves
+ * none, where a served 3D path's has it.
  */
 
 #define _GNU_SOURCE
@@ -873,7 +873,7 @@ read_fence(uint32_t ctx, uint32_t ring, uint64_t fence)
 }
 
 /*
- * The device ended (decision 7): NEEDS_RESET, each slot in held answered
+ * The device ended: NEEDS_RESET, each slot in held answered
  * ERR_UNSPEC with its fence echoed, the socket closed by the VMM, and
  * the guest running.
  */
@@ -1041,7 +1041,7 @@ test_broken(void)
 	    "ERR_UNSPEC, the socket closed, the VM runs");
 	(void)arm();
 	tally_check(vgfx_map_gem(gfx, 1, 23, 8192) == 0 && ended(all, 3),
-	    "vmm-gfx: a MAP_GEM, the gfx VM's alone (decision 39): the device "
+	    "vmm-gfx: a MAP_GEM, the gfx VM's alone: the device "
 	    "ends");
 	seq = arm();
 	tally_check(vgfx_reply(gfx, seq, VGPU_RESP_OK_DISPLAY_INFO) == 0 &&
@@ -1192,8 +1192,8 @@ test_broken(void)
 }
 
 /*
- * The device fell through to the no-GPU path (decision 11): no region, no
- * 3D offered, one scanout, and -R closed: the fake reads what was sent
+ * The device fell through to the no-GPU path: no region, no 3D
+ * offered, one scanout, and -R closed: the fake reads what was sent
  * before it, HELLO, then the hang-up.
  */
 static int
@@ -1297,7 +1297,7 @@ test_setup(void)
 	    "closed");
 
 	/*
-	 * Venus: a capset that asks for guest VRAM is refused (decision 5).
+	 * Venus: a capset that asks for guest VRAM is refused.
 	 * The guest's kernel copies a short capset into Mesa's zeroed
 	 * struct, so any byte of use_guest_vram (156 to 159) the capset
 	 * holds asks for it.
@@ -1439,7 +1439,7 @@ test_offer(void)
  * A blob of guest memory, each kind, on a device of its own: refused
  * ERR_INVALID_PARAMETER, nothing sent, the guest running; fenced, its
  * FENCE alone sent, ids only, so the fence signals in order; counted and
- * said once, as the device's stop says (decision 5, condition 1).
+ * said once, as the device's stop says.
  */
 static void
 test_blob_mem(void)
@@ -2178,9 +2178,9 @@ test_recv_rights(void)
 }
 
 /*
- * Mapped host blobs (doc/design-vmm-gfx.md, "MAP_BLOB").  A MAP_BLOB in
- * slot s, of blob res at offset off, notified; the MAP it sends read, of
- * that id and size: its sequence number, 0 when none came.
+ * Mapped host blobs.  A MAP_BLOB in slot s, of blob res at offset off,
+ * notified; the MAP it sends read, of that id and size: its sequence
+ * number, 0 when none came.
  */
 static uint64_t
 map_post(uint32_t s, uint32_t res, uint64_t off, uint64_t size)
@@ -2938,12 +2938,11 @@ test_3d(void)
 }
 
 /*
- * What only the gfx VM's slots' devices have (doc/design-gfx-vm.md,
- * decisions 33, 35 and 36): with a client's device alone, the slots'
- * windows are not its; a slot whose vmm-gfx gives no CAPSET is dead,
- * not on the no-GPU path, and the others go on; four that give none
- * cost one 5-second deadline, not four; a frame channel that is not a
- * socket that takes descriptors refused.
+ * What only the gfx VM's slots' devices have: with a client's device
+ * alone, the slots' windows are not its; a slot whose vmm-gfx gives no
+ * CAPSET is dead, not on the no-GPU path, and the others go on; four
+ * that give none cost one 5-second deadline, not four; a frame channel
+ * that is not a socket that takes descriptors refused.
  */
 static void
 test_slot_setup(void)
@@ -3072,8 +3071,8 @@ test_slot_made(void)
 
 /*
  * The 3D tests again on each gfx VM slot's device, all four started
- * together (decision 35): its own window, line, region and memslots;
- * the setup and the region's brk test are instance 0's, above.
+ * together: its own window, line, region and memslots; the setup and
+ * the region's brk test are instance 0's, above.
  */
 static void
 test_slots(void)

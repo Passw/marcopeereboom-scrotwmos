@@ -142,8 +142,8 @@ program[fre]	= sh -c 'rm -f /tmp/hog; sync; echo ZFRE'
 bind[fre]	= MOD+Shift+r
 EOF
 
-# The set of swm-vmm processes already running (Marco may have live VM
-# sessions); ours is the one that appears after launch.
+# The set of swm-vmm processes already running (live VM sessions may
+# exist); ours is the one that appears after launch.
 _before=$(pgrep -x swm-vmm 2>/dev/null | tr '\n' ' ')
 
 vm_launch
@@ -175,7 +175,7 @@ fi
 # Our VMM is the swm-vmm that (a) appeared after launch and (b) runs as
 # our session_uid.  The flip makes the VMM run as VMUID, and the monitor
 # keeps that number unique among live sessions, so uid + newness pins it
-# even if Marco starts another VM mid-boot.  (No process substitution --
+# even if another VM starts mid-boot.  (No process substitution --
 # loksh has none.)
 VMMPID=""
 for _p in $(pgrep -x swm-vmm 2>/dev/null); do

@@ -88,7 +88,7 @@ ggpu_path(int drm, char *line, size_t len)
 	if (mask == 1ULL << VIRTGPU_DRM_CAPSET_VENUS) {
 		/*
 		 * EGL's device platform names the kernel's driver, and never
-		 * tries zink after it (doc/design-vm-guest-gpu.md).
+		 * tries zink after it.
 		 */
 		swm_loader_driver = "zink";
 		(void)snprintf(line, len, "gpu: venus");

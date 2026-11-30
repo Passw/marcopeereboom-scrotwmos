@@ -398,8 +398,8 @@ main(void)
 	 * The dropped-process group check the guest's PID 1 enforces: with a
 	 * share, exactly share_gid; without one, no supplementary group.  The
 	 * field is the /proc/<pid>/status "Groups:" text, tab-led and with
-	 * the kernel's trailing space.  This is the branch a live VM caught
-	 * by hand (a false-positive SIGKILL); pinned here.
+	 * the kernel's trailing space; a wrong answer here kills a good
+	 * process.
 	 */
 	/* The field has its newline stripped by the caller, so none here. */
 	tally_check(groups_field_ok("\t", 0) == 1 &&

@@ -16,7 +16,7 @@
 
 /*
  * fuzz_pci -- libFuzzer harness for the PCI bus's config space and BARs
- * (vmm/pci.c; doc/design-vm-pci.md): a run of config and BAR
+ * (vmm/pci.c): a run of config and BAR
  * accesses on a bus of two fake functions and a virtio one, made through
  * pci_mmio as the guest's MMIO exits make them.  A: 00:01.0, with more
  * functions; a 4 KiB, a 1 MiB, a 64 MiB 64-bit prefetchable and a 16 KiB
@@ -27,8 +27,8 @@
  * the harness's own on it, below.
  *
  * An input is a byte that names the guest's address width, as KVM's
- * leaf 0x80000008 gives it -- 0 a Rocket Lake's 39 bits, 1 a Meteor Lake's 46, 2 38
- * bits, 3 36 bits and no 64-bit window, modulo 4 -- then a run of
+ * leaf 0x80000008 gives it -- 0 a Rocket Lake's 39 bits, 1 a Meteor Lake's 46,
+ * 2 38 bits, 3 36 bits and no 64-bit window, modulo 4 -- then a run of
  * records, each one access, on a bus started afresh:
  *
  *	u8	op	bit 0: a write; bit 1: the address the anchor's,
@@ -128,37 +128,34 @@
  * that lies halts the guest as hostile, which is no bug; any other halt
  * is.  V sits at 00:03.0, past P.
  *
- * P: a device passed through (vmm/vfio.c; doc/design-vm-vfio.md),
- * which vfio_start puts at 00:02.0 from a fake VFIO of the
- * harness's: the device's config space in a memfd its descriptor reads
- * and writes, with a pin, power management, PCI Express with FLR,
- * MSI-X of 4 vectors, its table and PBA in the middle of BAR 0, and a
- * maskable 64-bit MSI of 4; BAR 0 of 64 KiB, BAR 2 of 1 MiB,
- * prefetchable 64-bit, both mapped, and a port BAR.  The model holds the
- * guest's view as the design gives it: PCI Express at 0x40, its Device
- * Control writable but the FLR bit, and Device Control 2; then the
- * VMM's MSI and MSI-X, whose table and PBA in BAR 0 are the bus's, the
- * rest of their pages the device's; the port BAR none.  P's vectors are
- * the device's to fire, so the model fires none, and its PBA and MSI's
- * pending bits read 0; a vector it makes deliverable is committed as a
- * fake's is, and has its irqfd while it stays deliverable.  MSI takes
- * the vectors its Enable asks for, the data's low bits each one's
- * number.  The fake VFIO takes one kind of interrupt on at a time, the
- * kind on off before another, and the fake KVM an irqfd on a GSI with
- * none, on the eventfd it first had, off only when on; the budget's
- * sleep is cut short, as a signal would, so a run's changes go on.
- * After each record the device's config space in the memfd is as it was
- * set up but for its command register, which holds the device's own
- * bits and the model's Memory Space Enable, Bus Master Enable and INTx
- * Disable: no other config write reaches the device, and its table and
- * PBA stay as they were: no table write reaches them.  Each of P's
- * vectors has its irqfd exactly while the model has it deliverable;
- * VFIO has the model's mode on, MSI-X, MSI or INTx, with its vectors'
- * eventfds, and INTx's irqfd is on in INTx alone.
- * The fake KVM's memslots are the model's: each piece of P's mapped
- * BARs, around the table's and the PBA's pages, at the address the
- * model decodes it at, while it decodes it, and nothing else; a memslot
- * made over one that exists, or one taken that does not, is a bug.
+ * P: a device passed through (vmm/vfio.c), which vfio_start puts at 00:02.0
+ * from a fake VFIO of the harness's: the device's config space in a memfd its
+ * descriptor reads and writes, with a pin, power management, PCI Express with
+ * FLR, MSI-X of 4 vectors, its table and PBA in the middle of BAR 0, and a
+ * maskable 64-bit MSI of 4; BAR 0 of 64 KiB, BAR 2 of 1 MiB, prefetchable
+ * 64-bit, both mapped, and a port BAR.  The model holds the guest's view as
+ * the design gives it: PCI Express at 0x40, its Device Control writable but
+ * the FLR bit, and Device Control 2; then the VMM's MSI and MSI-X, whose table
+ * and PBA in BAR 0 are the bus's, the rest of their pages the device's; the
+ * port BAR none.  P's vectors are the device's to fire, so the model fires
+ * none, and its PBA and MSI's pending bits read 0; a vector it makes
+ * deliverable is committed as a fake's is, and has its irqfd while it stays
+ * deliverable.  MSI takes the vectors its Enable asks for, the data's low bits
+ * each one's number.  The fake VFIO takes one kind of interrupt on at a time,
+ * the kind on off before another, and the fake KVM an irqfd on a GSI with
+ * none, on the eventfd it first had, off only when on; the budget's sleep is
+ * cut short, as a signal would, so a run's changes go on.  After each record
+ * the device's config space in the memfd is as it was set up but for its
+ * command register, which holds the device's own bits and the model's Memory
+ * Space Enable, Bus Master Enable and INTx Disable: no other config write
+ * reaches the device, and its table and PBA stay as they were: no table write
+ * reaches them.  Each of P's vectors has its irqfd exactly while the model has
+ * it deliverable; VFIO has the model's mode on, MSI-X, MSI or INTx, with its
+ * vectors' eventfds, and INTx's irqfd is on in INTx alone.  The fake KVM's
+ * memslots are the model's: each piece of P's mapped BARs, around the table's
+ * and the PBA's pages, at the address the model decodes it at, while it
+ * decodes it, and nothing else; a memslot made over one that exists, or one
+ * taken that does not, is a bug.
  */
 
 #define _GNU_SOURCE	/* memfd_create */
@@ -252,8 +249,8 @@ int	LLVMFuzzerInitialize(int *, char ***);
 int	LLVMFuzzerTestOneInput(const uint8_t *, size_t);
 
 /*
- * KVM's leaf 0x80000008, EAX -- Rocket Lake, Meteor Lake, 38 bits, 36 bits -- and
- * where the design's 64-bit window ends for each, 0 for none.
+ * KVM's leaf 0x80000008, EAX -- Rocket Lake, Meteor Lake, 38 bits, 36 bits --
+ * and where the design's 64-bit window ends for each, 0 for none.
  */
 static const struct {
 	uint32_t	eax;

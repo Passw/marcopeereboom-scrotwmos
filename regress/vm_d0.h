@@ -15,11 +15,11 @@
  */
 
 /*
- * vm_d0.h -- the stand-in for dom0 in the measure
- * (doc/design-vfio-copyout.md, "The measure", decision 11): vm_wire_test's
- * hold mode, built with vm_d0.c as vm_d0, shows the pixel window at its
- * own 60 Hz output frames on the host's Intel GPU, as swm-wl does there,
- * and reads the test page's frame counters from the window.
+ * vm_d0.h -- the stand-in for dom0 in the copy-out measure:
+ * vm_wire_test's hold mode, built with vm_d0.c as vm_d0, shows the
+ * pixel window at its own 60 Hz output frames on the host's Intel
+ * GPU, as swm-wl does there, and reads the test page's frame counters
+ * from the window.
  */
 
 #ifndef VM_D0_H

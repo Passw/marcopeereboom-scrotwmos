@@ -423,9 +423,8 @@ sys_gfx_subset(const char *sysroot, int minor, int dir, char *errbuf,
 	    symlinkat(l, dir, ch) != 0)
 		goto fail;
 	/*
-	 * A platform device's node, the gfx VM's slot device
-	 * (doc/design-gfx-vm.md, decision 48): virtio_gpu makes the
-	 * virtio-mmio platform device its parent,
+	 * A platform device's node, the gfx VM's slot device: virtio_gpu
+	 * makes the virtio-mmio platform device its parent,
 	 * "devices/platform/<name>/drm/renderDN".  libdrm reads its
 	 * subsystem link and its uevent for the bus name (xf86drm.c,
 	 * drmParseSubsystemType, drmParseOFBusInfo): those, and nothing of a

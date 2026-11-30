@@ -16,9 +16,9 @@
 #
 
 #
-# test_vm_gpu.sh -- the VM's GPU device under a real guest kernel
-# (doc/design-vm-gpu.md): the no-GPU path, and a 3D path's front
-# with the fake vmm-gfx as its peer.  The guest-std blob boots
+# test_vm_gpu.sh -- the VM's GPU device under a real guest kernel: the
+# no-GPU path, and a 3D path's front with the fake vmm-gfx as its peer.
+# The guest-std blob boots
 # with an initramfs of one program, regress/vgpu_client.c as /init: the
 # kernel unpacks it over the blob's own, so the guest runs the client
 # and no agent.  Through the guest's virtio-gpu driver, on the no-GPU
@@ -33,8 +33,8 @@
 #      KVM's quirks left as they are (no line says any turned off).
 #      Then the client writes 1 MiB to its bus port while dom0 (here
 #      vm_wire_test) reads none of it for a second from its first byte,
-#      as dom0 reads none of a VM's bus while an EXPORT is out
-#      (doc/design-vm-frames.md): every byte comes in order once read,
+#      as dom0 reads none of a VM's bus while an EXPORT is out: every
+#      byte comes in order once read,
 #      the writes waited the second out, and meanwhile the guest's timer
 #      ticked and its GPU device answered a fenced cursor update each
 #      tick within 50 ms: the VMM's loop runs on while its relay to
@@ -54,7 +54,7 @@
 #      and the session ends clean.  PID 1 gave the render node to the
 #      session's uid and found it in the /sys it mounted; the
 #      compositor reads no 3D capset off the device, says so and tries
-#      no GLES2 (doc/design-vm-guest-gpu.md).
+#      no GLES2.
 #      Then the same session with -G nctx and -G venus, the fake
 #      vmm-gfx its peer as in 5: the device's one capset, the node the
 #      session uid's and found in the /sys PID 1 mounted, and the
@@ -66,8 +66,7 @@
 #      the GPU device lost; on Venus zink's Vulkan, the Venus driver,
 #      makes its ring and its watchdog sees no host; either way, said,
 #      then "renderer pixman (no GLES2 on the render node)", and the
-#      guest's whole life within 30 seconds, never a hang
-#      (doc/design-vm-guest-gpu.md).
+#      guest's whole life within 30 seconds, never a hang.
 #   5. swm-vmm -G nctx -R, its peer regress/vgfx_fake.c as a host process
 #      that runs vm_wire_test with the other end of the socket: the
 #      driver probes the device as the 3D path offers it (VIRGL, blobs,
@@ -76,8 +75,8 @@
 #      refused by its own kernel (EINVAL), as the device did not list
 #      it, and its context of DRM made and seen by the fake; the fake
 #      read every message with room for a descriptor and found none, and
-#      nothing that broke the protocol.  The mappings
-#      (doc/design-vmm-gfx.md): the VMM says the KVM quirks it
+#      nothing that broke the protocol.  The mappings: the VMM says the
+#      KVM quirks it
 #      turned off; the shared page mapped, a memfd of the fake's; the word
 #      the guest wrote at its end read by the fake from that memfd once
 #      the guest closed the page; and a second blob mapped where the
@@ -87,7 +86,7 @@
 #  6b. The same, regress/win_copy.c as /init: a 4K frame copied into
 #      the window through /dev/mem at most 10% slower than into RAM.
 #   7. swm-vmm -G nctx -R with the real vmm-gfx as its peer (the argument,
-#      the musl root's; doc/design-vmm-gfx.md), on a host whose
+#      the musl root's), on a host whose
 #      display GPU is Intel's on i915: vmm-gfx in a user and mount
 #      namespace of its own whose /dev/dri holds that render node alone,
 #      as the monitor's jail will hold it.  The driver sees the capset
@@ -108,8 +107,8 @@
 #      skipped, as 7.
 #   9. The agent's session of 4 on -G nctx, the fake hanging up at the
 #      guest's first SUBMIT, its first request, as a vmm-gfx that dies
-#      while the compositor's Mesa waits on it
-#      (doc/design-vm-guest-gpu.md): the VMM sees its vmm-gfx
+#      while the compositor's Mesa waits on it: the VMM sees its
+#      vmm-gfx
 #      gone and ends the device; libvdrm's wait ends at its bound, the
 #      GPU device lost, said; the compositor lives on, on pixman, and
 #      answers the bus to its clean end; the guest boots once and powers
@@ -117,8 +116,8 @@
 #  10. The same on -G venus, the fake hanging up at the second SUBMIT,
 #      once the Venus driver has its ring: its watchdog sees the ring
 #      not alive, the device lost, said; the rest as 9.
-#  11. The agent's own guest with the real vmm-gfx as in 7, -G nctx
-#      (doc/design-vm-guest-gpu.md): the compositor's "gpu: native
+#  11. The agent's own guest with the real vmm-gfx as in 7, -G nctx:
+#      the compositor's "gpu: native
 #      context", "renderer gles2 (virtio_gpu)" and iris's GL_RENDERER,
 #      Intel's, the host's own name (on Intel Rocket Lake GT1, a Rocket Lake desktop's
 #      8086:4c8b, exactly "Mesa Intel(R) Graphics (RKL GT1)").  A
@@ -131,8 +130,8 @@
 #      told it so; the last frame kept, the window holding the client's
 #      color as dom0 lets go; and the compositor still answers SHUTDOWN,
 #      the guest powering off, never rebooting.  Else said and skipped,
-#      as 7.  vmm-gfx's memory, as the monitor's cgroup for it counts it
-#      (doc/design-vmm-gfx.md, "When vmm-gfx ends"): vmm-gfx in a cgroup
+#      as 7.  vmm-gfx's memory, as the monitor's cgroup for it counts it:
+#      vmm-gfx in a cgroup
 #      of its own under scrotwm-gfx, made with sudo as the monitor makes
 #      one; its shmem (memory.stat), the GEM objects' pages, read just
 #      before the kill and again once vmm-gfx is gone: still counted, the
@@ -149,7 +148,7 @@
 #      its cgroup's shmem falls under 1 MiB: the process's exit dropped
 #      every mapping, and the GEM objects are freed.  Without sudo, said
 #      and skipped.
-#  14. The screen VM's image (doc/design-gfx-all-vm.md) on the
+#  14. The screen VM's image on the
 #      fake: swm-screen, PID 1, answers dom0 on minor 9, opens its render
 #      node, finds no host, says so, and powers the VM off within 30 s.
 #      It needs the screen blob (make kernel, x86_64).
@@ -515,12 +514,12 @@ has "$WORK/win.log" "WIRE HANDSHAKE-OK" \
     "a VM session, no device: the agent answers the bus"
 has "$WORK/win.log" "WIRE EOF-OK" "a VM session, no device: it ends clean"
 
-# 6b. The window's copy against RAM's (doc/design-vfio-copyout.md,
-# Risk 4): with no GPU device, regress/win_copy.c as /init maps the
-# window through /dev/mem as fb_open does and copies a 4K frame into it,
-# and into RAM: at most 10% slower.  With no VFIO device KVM maps the
-# window write-back whatever the guest asks, so this shows the copy, not
-# the type a VM with a whole GPU gets: that leg runs on hardware.
+# 6b. The window's copy against RAM's: with no GPU device,
+# regress/win_copy.c as /init maps the window through /dev/mem as fb_open does
+# and copies a 4K frame into it, and into RAM: at most 10% slower.  With no
+# VFIO device KVM maps the window write-back whatever the guest asks, so this
+# shows the copy, not the type a VM with a whole GPU gets: that leg runs on
+# hardware.
 if [ -x "$WINCOPY" ]; then
 	mkdir "$WORK/wc"
 	cp "$WINCOPY" "$WORK/wc/init"
@@ -819,7 +818,7 @@ else
 	done
 fi
 
-# The screen VM's image (doc/design-gfx-all-vm.md), the fake
+# The screen VM's image, the fake
 # vmm-gfx its GPU: swm-screen, PID 1 and alone in it, mounts what it
 # needs, finds its bus and its render node and answers dom0 on minor 9
 # (BUS_MINOR_SCENE); the fake answers no request, so Mesa finds no host,

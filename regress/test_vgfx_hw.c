@@ -15,10 +15,10 @@
  */
 
 /*
- * test_vgfx_hw -- vmm-gfx on the box's Intel display GPU, on i915
- * (doc/design-vmm-gfx.md, the tests that need the GPU).  Static in the
- * musl root, as vmm-gfx is, beside it (bin/vmm-gfx/Makefile), and linked
- * with the same virglrenderer:
+ * test_vgfx_hw -- vmm-gfx on the box's Intel display GPU, on i915: the
+ * tests that need the GPU.  Static in the musl root, as vmm-gfx is,
+ * beside it (bin/vmm-gfx/Makefile), and linked with the same
+ * virglrenderer:
  *
  *	test_vgfx_hw path/to/vmm-gfx
  *
@@ -39,19 +39,18 @@
  * mapped too (a dma-buf), an empty batch in it run on the render ring,
  * whose fence its ring's fence thread signals, and a shareable buffer
  * of one context attached to another, and exported on the frame channel,
- * -F (doc/design-vm-frames.md), as i915's dma-buf.  Its fences
- * signal, and it ends 0 when the VMM hangs up: no call of all that met
- * the list.  A root with two render nodes it refuses, and an end of
- * either socket that takes descriptors.  The screen's vmm-gfx (-I) takes
- * i915's native context alone: a Venus context refused.  dom0's vmm-gfx
- * on -G venus will not start: Venus runs in the gfx VM.
+ * -F, as i915's dma-buf.  Its fences signal, and it ends 0 when the VMM
+ * hangs up: no call of all that met the list.  A root with two render
+ * nodes it refuses, and an end of either socket that takes descriptors.
+ * The screen's vmm-gfx (-I) takes i915's native context alone: a Venus
+ * context refused.  dom0's vmm-gfx on -G venus will not start: Venus runs
+ * in the gfx VM.
  *
  * In this process, with the same virglrenderer: every i915 context the
  * guest makes is non-persistent, its DRM file's default one too; and
- * the screen role's import (doc/design-gfx-all-vm.md), a buffer
- * of i915's own taken as a blob, its refusals, and a priority above
- * normal passed to i915.  The
- * guest cannot read that (the backend refuses a GETPARAM of it), so this
+ * the screen role's import, a buffer of i915's own taken as a blob, its
+ * refusals, and a priority above normal passed to i915.  The guest
+ * cannot read that (the backend refuses a GETPARAM of it), so this
  * process gives virglrenderer a DRM file it holds itself, and asks i915.
  *
  * The one batch run on the GPU is that empty one: every other execbuffer
@@ -1035,11 +1034,11 @@ test_wire(const char *bin)
 	    "it attached to the second context: imported, its size read");
 
 	/*
-	 * The frame channel (doc/design-vm-frames.md), under the list
-	 * that kills: the shareable buffer exported as i915's dma-buf, the
-	 * others refused.  Both refusals are the flag's: virglrenderer
-	 * takes the shared page MAPPABLE alone (src/drm/drm_context.c:355),
-	 * so a descriptor not a dma-buf is the fake's to prove.
+	 * The frame channel, under the list that kills: the shareable buffer
+	 * exported as i915's dma-buf, the others refused.  Both refusals are
+	 * the flag's: virglrenderer takes the shared page MAPPABLE alone
+	 * (src/drm/drm_context.c:355), so a descriptor not a dma-buf is the
+	 * fake's to prove.
 	 */
 	CHECK(export(3, &fd) == VGF_OK && fd != -1 &&
 	    fstatfs(fd, &sfs) == 0 && sfs.f_type == DMA_BUF_MAGIC &&
@@ -1182,10 +1181,9 @@ test_end_rights(const char *bin)
 
 /*
  * The screen's vmm-gfx (-I) on this GPU takes i915's native context
- * alone (doc/design-gfx-all-vm.md, decision 19): this vmm-gfx carries
- * Venus until Mesa leaves it, and the screen's role never reaches it.  A
- * Venus context is refused, the native one then taken; started on Venus
- * it will not start.
+ * alone: this vmm-gfx carries Venus until Mesa leaves it, and the
+ * screen's role never reaches it.  A Venus context is refused, the
+ * native one then taken; started on Venus it will not start.
  */
 static void
 test_screen_role(const char *bin)
@@ -1261,7 +1259,7 @@ test_screen_role(const char *bin)
 
 /*
  * dom0's vmm-gfx serves native context alone: on -G venus it will not
- * start, and says why (Venus runs in the gfx VM, doc/design-gfx-all-vm.md).
+ * start, and says why (Venus runs in the gfx VM).
  */
 static void
 test_no_venus(const char *bin)
@@ -1434,14 +1432,14 @@ imp_gem_new(uint32_t id)
 }
 
 /*
- * virglrenderer.patch's screen role on this GPU (doc/design-gfx-all-vm.md,
- * decision 5), in this process, after test_persistence's init: a
- * buffer of i915's own, exported, taken as a blob of the import half; its
- * export refused; the same object under a second id refused while the
- * file holds it, taken once it is gone; a flag or another size refused;
- * an id the take does not give ENOENT; a guest's GEM_NEW in the half
- * refused; and a priority above normal passed to i915, which answers
- * EINVAL for one past its range where the backend's own refusal is EPERM.
+ * virglrenderer.patch's screen role on this GPU, in this process, after
+ * test_persistence's init: a buffer of i915's own, exported, taken as a
+ * blob of the import half; its export refused; the same object under a
+ * second id refused while the file holds it, taken once it is gone; a
+ * flag or another size refused; an id the take does not give ENOENT; a
+ * guest's GEM_NEW in the half refused; and a priority above normal
+ * passed to i915, which answers EINVAL for one past its range where the
+ * backend's own refusal is EPERM.
  */
 static void
 test_import(void)

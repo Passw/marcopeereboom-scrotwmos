@@ -35,8 +35,7 @@
  * With -f (find; requires -c) it does not measure a region: it scans the
  * whole image for the first pixel matching the color and prints "x y"
  * (or "-1 -1" if none), always exiting 0 — used to locate a colored
- * window on screen (replaces an inline PPM parser a test used to shell
- * out to).
+ * window on screen.
  *
  * usage: ppm_region [-c RRGGBB] file.ppm x0 y0 x1 y1 [minpct [maxpct]]
  *        ppm_region -f -c RRGGBB file.ppm

@@ -201,8 +201,8 @@ int	vm_stopping(void);
  * to the process that composites it, which is the opposite of what a VM
  * session is for.  Only this window goes to it, it holds nothing but
  * pixels, and the guest can write nowhere else that the compositor will
- * read.  (Guest RAM is a memfd too, and no other process gets
- * it: vmm-gfx takes host blobs only, doc/design-vm-gpu.md decision 5.)
+ * read.  (Guest RAM is a memfd too, and no other process gets it:
+ * vmm-gfx takes host blobs only.)
  *
  * Its size is the bus's one region size (BUS_SHM_REGION_SIZE): the
  * guest's compositor ships one composited frame into it exactly as
@@ -313,18 +313,18 @@ int	vm_stopping(void);
  * virtio-mmio network device: the page after the balloon's, the next
  * free line (4 COM1, 5 console, 6 disk, 7 share, 8 balloon).  The guest
  * gets one interface; the host end shuttles opaque ethernet frames
- * between the guest ring and a tap fd the monitor opened and passed
- * to it, or a switch port's client end -- or,
- * on the net VM (-T), every port's switch end, which the monitor sends
- * on a control socket.  Two queues, receive then transmit.  Present
- * only when a session asks for the network, or on the net VM.
+ * between the guest ring and a tap fd the monitor opened and passed,
+ * or a switch port's client end -- or, on the net VM (-T), every port's
+ * switch end, which the monitor sends on a control socket.  Two queues,
+ * receive then transmit.  Present only when a session asks for the
+ * network, or on the net VM.
  */
 #define VNET_MMIO_BASE	0xd0004000ULL
 #define VNET_MMIO_SIZE	0x1000ULL
 #define VNET_IRQ	9
 #define VNET_QUEUE_MAX	256
 /*
- * virtio-mmio GPU (doc/design-vm-gpu.md): two pages after the net
+ * virtio-mmio GPU: two pages after the net
  * device's, the line after next (the page and line between unused).
  * Present only when the monitor names a path (-G); the no-GPU path serves
  * 2D here and copies each flush into the pixel window.  Two queues, control
@@ -335,17 +335,15 @@ int	vm_stopping(void);
 #define VGPU_IRQ	11
 #define VGPU_QUEUE_MAX	256
 /*
- * The read-only disk (-r; doc/design-timemachine-place.md, "ttvm"): the
- * page after the GPU devices' last, the line after theirs.
- * Present only when the launcher passes one.
+ * The read-only disk (-r): the page after the GPU devices' last, the
+ * line after theirs.  Present only when the launcher passes one.
  */
 #define VBRO_MMIO_BASE	VGPU_N_MMIO(VGPU_DEVS)
 #define VBRO_IRQ	VGPU_N_IRQ(VGPU_DEVS)
 /*
  * The 3D paths' host-visible region: guest physical addresses where host
- * GPU memory is mapped, far above RAM and the window, declared
- * only through the device's shared memory registers, never in the memory
- * map.
+ * GPU memory is mapped, far above RAM and the window, declared only
+ * through the device's shared memory registers, never in the memory map.
  */
 #define VGPU_HV_BASE	(32ULL << 30)
 #define VGPU_HV_SIZE	(8ULL << 30)
@@ -356,11 +354,10 @@ int	vm_stopping(void);
  */
 #define VGPU_HV_ALIGN	(2ULL << 20)
 /*
- * The gfx VM's slots' GPU devices (-W -Y; doc/design-gfx-vm.md, decision
- * 36): device n, 0 to VGPU_DEVS - 1, in the page after n - 1's, on the
- * line after its, its region the 8 GiB after its.  A client VM has device
- * 0 alone, where it always was.  VGPU_DEVS is vmm/vgpu_trunk.h's
- * GFXVM_SLOTS (vmm/main.c asserts it).
+ * The gfx VM's slots' GPU devices (-W -Y): device n, 0 to VGPU_DEVS - 1,
+ * in the page after n - 1's, on the line after its, its region the
+ * 8 GiB after its.  A client VM has device 0 alone, where it always was.
+ * VGPU_DEVS is vmm/vgpu_trunk.h's GFXVM_SLOTS (vmm/main.c asserts it).
  */
 #define VGPU_DEVS	4
 #define VGPU_N_MMIO(n)	(VGPU_MMIO_BASE + (uint64_t)(n) * VGPU_MMIO_SIZE)
@@ -377,16 +374,15 @@ int	vm_stopping(void);
 #define VMM_TSS_SIZE	0x3000ULL
 
 /*
- * The PCI bus (doc/design-vm-pci.md): bus 0 alone, declared in ACPI
- * (acpi.c: an MCFG entry and a PCI0 root bridge) and in nothing else.
- * The ECAM, every function's config space as a page of memory, sits
- * below 4 GiB, where Linux takes it with no DMI date; room for 16 buses
- * is kept, bus 0's 1 MiB declared, reserved in e820 and by a PNP0C02
- * resource.  The 32-bit BAR window runs from above that room to the
- * IOAPIC.  The 64-bit window runs from 64 GiB, past the GPU's
- * host-visible region, to 512 GiB, cut at the guest's address width
- * (pci_mem64_end).  No range here is RAM or another device's, and no
- * e820 range lies in a window.
+ * The PCI bus: bus 0 alone, declared in ACPI (acpi.c: an MCFG entry and
+ * a PCI0 root bridge) and in nothing else.  The ECAM, every function's
+ * config space as a page of memory, sits below 4 GiB, where Linux takes
+ * it with no DMI date; room for 16 buses is kept, bus 0's 1 MiB
+ * declared, reserved in e820 and by a PNP0C02 resource.  The 32-bit BAR
+ * window runs from above that room to the IOAPIC.  The 64-bit window
+ * runs from 64 GiB, past the GPU's host-visible region, to 512 GiB, cut
+ * at the guest's address width (pci_mem64_end).  No range here is RAM
+ * or another device's, and no e820 range lies in a window.
  */
 #define PCI_ECAM_BASE	0xe0000000ULL
 #define PCI_ECAM_SIZE	(1ULL << 20)		/* bus 0 */
@@ -617,12 +613,11 @@ int	viofs_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
  * setup exchange and io thread come here, before the filter; a vmm-gfx
  * that fails there leaves the no-GPU path, -R and -E closed.
  * vgpu_slots_start, -W -Y: the gfx VM's VGPU_DEVS devices, each on the
- * native context path to its slot's vmm-gfx, rfd, ffd and efd one each
- * (doc/design-gfx-vm.md, decisions 33 and 35); a slot that fails setup
- * is dead.  vgpu_region, last before the filter: each served device's
- * host-visible region's address space, and its -R number into gfx for
- * the filter's tail: how many, 0 with no 3D path served, -1 when one
- * cannot be had.
+ * native context path to its slot's vmm-gfx, rfd, ffd and efd one
+ * each; a slot that fails setup is dead.  vgpu_region, last before the
+ * filter: each served device's host-visible region's address space, and
+ * its -R number into gfx for the filter's tail: how many, 0 with no 3D
+ * path served, -1 when one cannot be had.
  */
 int	vgpu_start(struct vm *vm, const char *path, int fd, int efd);
 int	vgpu_slots_start(struct vm *vm, const int *rfd, const int *ffd,
@@ -646,17 +641,16 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
 /*
- * vfio.c — whole devices passed through (doc/design-vm-vfio.md): their
- * functions, -A, at most VFIO_FN_MAX in all, each in 0000:bb:dd.f form,
- * each device on a slot of its own.  vfio_addrs takes -A's list: NULL,
- * or why it is refused.  vfio_start, after vm_create and before the
- * kernel's load, takes the container (-C) and the ngroup groups (-V,
- * at most VFIO_GROUP_MAX) the launcher opened, and closes them all
- * before it returns, whatever it returns: 0, or the VMM_EXIT_* code the
- * VMM ends with, its line said.  vfio_stop, at exit:
- * the error and request thread joined, the device descriptors closed.
- * vfio_fds: the device descriptors, for the filter, into fd, at most
- * max; their count.
+ * vfio.c — whole devices passed through: their functions, -A, at most
+ * VFIO_FN_MAX in all, each in 0000:bb:dd.f form, each device on a slot
+ * of its own.  vfio_addrs takes -A's list: NULL, or why it is refused.
+ * vfio_start, after vm_create and before the kernel's load, takes the
+ * container (-C) and the ngroup groups (-V, at most VFIO_GROUP_MAX) the
+ * launcher opened, and closes them all before it returns, whatever it
+ * returns: 0, or the VMM_EXIT_* code the VMM ends with, its line said.
+ * vfio_stop, at exit: the error and request thread joined, the device
+ * descriptors closed.  vfio_fds: the device descriptors, for the
+ * filter, into fd, at most max; their count.
  */
 #define VFIO_GROUP_MAX	4
 const char	*vfio_addrs(const char *list);
@@ -667,8 +661,8 @@ void	vfio_stop(void);
 
 /*
  * virtio_rng.c — the entropy device on virtio-pci at 00:01.0, the PCI
- * bus's proof (doc/design-vm-pci.md); registered by the test build alone
- * (make vmm VMM_PCI_TEST=1), on the bus until the VMM ends (pci_stop).
+ * bus's proof; registered by the test build alone (make vmm
+ * VMM_PCI_TEST=1), on the bus until the VMM ends (pci_stop).
  */
 int	vrng_start(struct vm *vm);
 

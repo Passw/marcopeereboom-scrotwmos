@@ -28,10 +28,9 @@
 # env) are in place, swmtool on the PATH (the tree's static one), dhcpcd
 # on and VT 2's getty off.
 #
-# Test box only: it needs root (partition, mkfs, loop, chroot), the Void
-# install tools, and a reachable repo for xbps.  Every one of those is a
-# skip when absent, so it does not run on a plain dev box.  A booting-
-# under-qemu leg is the next step; this proves the bytes on the disk.
+# It needs root (partition, mkfs, loop, chroot), the Void install tools,
+# and a reachable repo for xbps.  Every one of those is a skip when
+# absent.  This proves the bytes on the disk, not a boot.
 #
 # usage: sh test_install.sh
 #   env: MIRROR  the repo the install fetches from (default the

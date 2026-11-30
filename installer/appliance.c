@@ -490,8 +490,8 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");
 	/*
-	 * A home's points, each hour (doc/design-timemachine.md): off.  The
-	 * decoy's always: it has none, its VM's disk neither.
+	 * A home's points, each hour: off.  The decoy's always: it has
+	 * none, its VM's disk neither.
 	 */
 	if (strcmp(ans->points, "no") == 0 || strcmp(w->kind, "decoy") == 0)
 		fprintf(f, "points\t\t\t= 0\n");
@@ -576,10 +576,9 @@ appliance_byol_session(FILE *f, const struct install_session *s, int u,
 
 /*
  * byol's swm-wl.conf: the host the default session, and each session as
- * a world's is (appliance_session_lines), at its path
- * (doc/design-byol-sessions.md): its uid by its place, a container's
- * language the keyboard's, its process limit its menu's default.  NULL
- * on failure.
+ * a world's is (appliance_session_lines), at its path: its uid by its
+ * place, a container's language the keyboard's, its process limit its
+ * menu's default.  NULL on failure.
  */
 char *
 appliance_byol_conf(const struct install_answer *ans)
@@ -792,7 +791,7 @@ appliance_compute(const struct install_answer *ans,
     const struct appliance_target *t, struct appliance *a)
 {
 	a->diskfd = -1;
-	/* The layouts the release compiled (doc/design-settings.md, 3). */
+	/* The layouts the release compiled. */
 	if ((a->keymap = appliance_keymap_path(a->media.keymaps,
 	    ans->keyboard)) == NULL) {
 		warnx("keyboard %s: install media has no such layout",

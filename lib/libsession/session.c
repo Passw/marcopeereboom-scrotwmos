@@ -1557,16 +1557,16 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * An encrypted session image IS the backing store, a
-	 * container's or a VM's: the root comes from the decrypted block
-	 * device, not a directory, so rootfs is ignored and not required,
-	 * and one named beside a real rootfs (anything but a VM's "/"
-	 * placeholder) says two places the root comes from.  It is the VM's
-	 * disk, so it excludes disk_path and the VM's other files: both
-	 * set, session_vm_files_open would open the decrypted node into
-	 * disk_fd and let disk_path overwrite it.  And a template's
-	 * crash-dirty mark is an xattr on its disk's inode, which an
-	 * image's node, mknod'd fresh every boot, has not.
+	 * An encrypted session image IS the backing store, a container's or
+	 * a VM's: the root comes from the decrypted block device, not a
+	 * directory, so rootfs is ignored and not required, and one named
+	 * beside a real rootfs (anything but a VM's "/" placeholder) says
+	 * two places the root comes from.  It is the VM's disk, so it
+	 * excludes disk_path and the VM's other files: both set,
+	 * session_vm_files_open would open the decrypted node into disk_fd
+	 * and let disk_path overwrite it.  And a template's crash-dirty
+	 * mark is an xattr on its disk's inode, which an image's node,
+	 * mknod'd fresh every boot, has not.
 	 */
 	image = cfg->image != NULL && cfg->image[0] != '\0';
 	if (image && !session_image_path_valid(cfg->image)) {
@@ -1731,8 +1731,8 @@ session_config_validate(const struct session_config *cfg,
 	/*
 	 * A tap or a port is a VM's guest network; it means nothing for a
 	 * process session, whose isolation is namespaces, not a virtio NIC --
-	 * but a container's nat (stage 5), or its switch: its tap in its
-	 * netns, the switch's port, where the monitor puts it there
+	 * but a container's nat, or its switch: its tap in its netns, the
+	 * switch's port, where the monitor puts it there
 	 * (net_trunk_nat_path); never the dom0's tap.
 	 */
 	if (session_net_vm_nic(cfg->net) && cfg->kind != SESSION_KIND_VM &&
@@ -1770,9 +1770,9 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	/*
-	 * A container's nat is its gateway as its resolver (stage 5): no
-	 * mount of the compositor's takes /etc/resolv.conf from it, or the
-	 * /etc above it, or the /run its file is made in (or where a
+	 * A container's nat is its gateway as its resolver: no mount of
+	 * the compositor's takes /etc/resolv.conf from it, or the /etc
+	 * above it, or the /run its file is made in (or where a
 	 * resolv.conf link points) -- nor anything under /run, which the
 	 * launcher writes in as root.
 	 */
@@ -1989,8 +1989,8 @@ session_config_validate(const struct session_config *cfg,
 	 * Whole devices' descriptors and functions, all or none, are a VM's
 	 * alone: not a container's, vmm-gfx's or a daemon's.  A plain VM's
 	 * GPU is one group, on no 3D path, by its name or its socket, as a VM
-	 * with a whole GPU has no host-visible region (doc/design-vm-vfio.md,
-	 * decision 3).  The net VM's NICs are up to SESSION_VFIO_GROUPS.
+	 * with a whole GPU has no host-visible region.  The net VM's NICs
+	 * are up to SESSION_VFIO_GROUPS.
 	 * Each descriptor above stdio, no two one.
 	 */
 	if ((cfg->vfio_container != 0 || cfg->vfio_group[0] != 0 ||
@@ -2008,13 +2008,12 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * ttvm (doc/design-timemachine-place.md, D20) is the
-	 * monitor's own, as the trunk is: a VM with its name and uid, the
-	 * tree's signed backup image, its place's disk or point (the
-	 * monitor's fds), and nothing else a guest could reach -- no
-	 * network but its own port on the switch, NET_TAG_BACKUP, for an
-	 * NFS or SMB place, no share, disk path, image, kernel
-	 * or initramfs of its own, no GPU.  Its name, uid, disks and tag,
+	 * ttvm is the monitor's own, as the trunk is: a VM with its name
+	 * and uid, the tree's signed backup image, its place's disk or
+	 * point (the monitor's fds), and nothing else a guest could reach
+	 * -- no network but its own port on the switch, NET_TAG_BACKUP, for
+	 * an NFS or SMB place, no share, disk path, image, kernel or
+	 * initramfs of its own, no GPU.  Its name, uid, disks and tag,
 	 * given without it, are refused too.
 	 */
 	if ((cfg->backup && (cfg->kind != SESSION_KIND_VM ||
@@ -2042,14 +2041,13 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * The gfx VM's role (doc/design-gfx-vm.md, "The monitor") is the
-	 * monitor's own, as the trunk is.  Its VMM: a VM with its name and
-	 * uid, the tree's signed gfxvm image, -W and its slots' devices, all
-	 * four or none, and nothing a guest could reach besides -- no
-	 * network, share, disk, kernel or initramfs of its own, no GPU
-	 * device, no whole GPU.  A slot's vmm-gfx: native context, the
-	 * slot's name and uid.  Their names and uids, given without it, are
-	 * refused too.
+	 * The gfx VM's role is the monitor's own, as the trunk is.  Its VMM:
+	 * a VM with its name and uid, the tree's signed gfxvm image, -W and
+	 * its slots' devices, all four or none, and nothing a guest could
+	 * reach besides -- no network, share, disk, kernel or initramfs of
+	 * its own, no GPU device, no whole GPU.  A slot's vmm-gfx: native
+	 * context, the slot's name and uid.  Their names and uids, given
+	 * without it, are refused too.
 	 */
 	if (gfxvm_role_bad(cfg)) {
 		if (errbuf != NULL)
@@ -2060,13 +2058,12 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	/*
-	 * The screen VM's role (doc/design-gfx-all-vm.md, "The screen VM")
-	 * is the monitor's own too.  Its VMM: a VM with its name and uid,
-	 * the tree's signed screen image, native context, and no network,
-	 * share, disk, kernel, initramfs or whole GPU.  Its vmm-gfx: native
-	 * context with its frame channel and its import channel, its name
-	 * and uid.  Their names and uids, and an import channel, given
-	 * without it, are refused too.
+	 * The screen VM's role is the monitor's own too.  Its VMM: a VM
+	 * with its name and uid, the tree's signed screen image, native
+	 * context, and no network, share, disk, kernel, initramfs or whole
+	 * GPU.  Its vmm-gfx: native context with its frame channel and its
+	 * import channel, its name and uid.  Their names and uids, and an
+	 * import channel, given without it, are refused too.
 	 */
 	if (screen_role_bad(cfg)) {
 		if (errbuf != NULL)
@@ -2529,7 +2526,7 @@ session_gpufw_open(const char *root, struct session_config *cfg,
 	line[0] = '\0';
 	if (!vm_archive_may(cfg) || cfg->vfio_group[0] <= 0)
 		return (0);
-	/* The card's family names the archive (gpu_row.fw, decision 7). */
+	/* The card's family names the archive (gpu_row.fw). */
 	if (fw == NULL || snprintf(flavor, sizeof(flavor), "gpu-fw-%s", fw) >=
 	    (int)sizeof(flavor)) {
 		(void)snprintf(line, len, "gpu: no firmware: the card's row "
@@ -2768,14 +2765,14 @@ _Static_assert(BUS_NET_TAG_MAX < SESSION_UID_FLOOR,
     "switch tags and nat uids index the block apart");
 
 /*
- * A container's port (stage 5): a tap, the monitor's, made here in the
- * monitor's netns and moved into the container's as eth0 by its
- * launcher (child_net_port).  IFF_TUN_EXCL: an existing swmc<tag> is
- * refused, never attached to; its flags read back exactly -- no header
- * before a frame, one queue, not persistent; the plan's MAC, as a VM's
- * (02:00, then its address); down, no address.  Its fd is the port's
- * switch end, cfg->net_port; there is no client end.  0, or -1 with
- * errbuf said.
+ * A container's port: a tap, the monitor's, made here in the monitor's
+ * netns and moved into the container's as eth0 by its launcher
+ * (child_net_port).  IFF_TUN_EXCL: an existing swmc<tag> is refused,
+ * never attached to; its flags read back exactly -- no header before a
+ * frame, one queue, not persistent; the plan's MAC, as a VM's (02:00,
+ * then its address); down, no address.  Its fd is the port's switch
+ * end, cfg->net_port; there is no client end.  0, or -1 with errbuf
+ * said.
  */
 static int
 container_port(struct session_config *cfg, const struct net_tap *nt,
@@ -2839,15 +2836,15 @@ session_net_plan(const struct session_config *cfg, struct net_tap *nt)
 }
 
 /*
- * The launcher's half (stage 5), still root, before any drop: IPv6 off in
- * the container's new netns first, so eth0 registers with it off (lo's
- * own back on: ::1 kept) -- IPv6 loaded first, by a socket of its
- * family, so a module a socket of the container's autoloads later cannot
- * bring eth0 its defaults; EAFNOSUPPORT, a kernel with none, has none to
- * turn off.  Then the port moved here as eth0 in one RTM_NEWLINK on nl, a
- * socket opened before the unshare and so still in the monitor's netns,
- * where the port is, by its index there, idx.  On the switch the port is
- * the monitor's tap, proved by its fd (TUNGETDEVNETNS: this netns now);
+ * The launcher's half, still root, before any drop: IPv6 off in the
+ * container's new netns first, so eth0 registers with it off (lo's own
+ * back on: ::1 kept) -- IPv6 loaded first, by a socket of its family, so
+ * a module a socket of the container's autoloads later cannot bring eth0
+ * its defaults; EAFNOSUPPORT, a kernel with none, has none to turn off.
+ * Then the port moved here as eth0 in one RTM_NEWLINK on nl, a socket
+ * opened before the unshare and so still in the monitor's netns, where
+ * the port is, by its index there, idx.  On the switch the port is the
+ * monitor's tap, proved by its fd (TUNGETDEVNETNS: this netns now);
  * whatever it queued in the monitor's netns read and dropped before eth0
  * is up, so no frame of the container's is read.  On nat (byol) it is
  * the veth's peer, proved by its pair: eth0 a veth whose peer is the
@@ -2921,7 +2918,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	cfg->net_fd = 0;
 	cfg->net_port = 0;
 	cfg->net_ip[0] = '\0';
-	/* A container on the switch (stage 5): its tap is its port. */
+	/* A container on the switch: its tap is its port. */
 	if (cfg->kind == SESSION_KIND_CONTAINER &&
 	    cfg->net == SESSION_NET_SWITCH) {
 		if (cfg->net_tag < 1 || cfg->net_tag > NET_SWITCH_PORTS ||
@@ -3881,10 +3878,10 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			    &off)) == NULL)
 				return (-1);
 		}
-		/* A gfx VM slot's: MAPX on its frame channel (decision 40). */
+		/* A gfx VM slot's: MAPX on its frame channel. */
 		if (cfg->gfxvm)
 			argv[ac++] = (char *)"-S";
-		/* The screen's: its import channel (decision 5). */
+		/* The screen's: its import channel. */
 		if (cfg->gfx_import > 0) {
 			argv[ac++] = (char *)"-I";
 			if ((argv[ac++] = argnum(cfg->gfx_import, buf, len,
@@ -3965,8 +3962,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	 * The GPU device, on the path the monitor named (gpu_vmm_path); the
 	 * net VM has no screen and gets none, nor does a VM with a whole
 	 * GPU, which copies its frames into the window itself and has no
-	 * virtio-gpu device (doc/design-vfio-copyout.md, decision 4): its
-	 * VMM refuses every -G beside -V.
+	 * virtio-gpu device: its VMM refuses every -G beside -V.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
 	    cfg->vfio_group[0] <= 0 &&
@@ -4044,7 +4040,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	}
 	/* The net VM's resolver and time servers, beside its NICs. */
 	if (cfg->net == SESSION_NET_TRUNK) {
-		/* Its clients' resolver, the operator's (net_dns, 3c). */
+		/* Its clients' resolver, the operator's (net_dns). */
 		if (cfg->net_dns != 0) {
 			struct in_addr	in;
 			char		a[INET_ADDRSTRLEN];
@@ -4056,7 +4052,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			    NULL)
 				return (-1);
 		}
-		/* Its time servers, the operator's (net_ntp, 3d-3). */
+		/* Its time servers, the operator's (net_ntp). */
 		if (cfg->net_ntp_n > 0) {
 			char	l[NET_DHCP_NTP_MAX * INET_ADDRSTRLEN];
 
@@ -4068,8 +4064,8 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		}
 	}
 	/*
-	 * The gfx VM's control socket and its slots' devices, the monitor's
-	 * (doc/design-gfx-vm.md, decision 33): -W, and -Y n:r:f:e for each.
+	 * The gfx VM's control socket and its slots' devices, the monitor's:
+	 * -W, and -Y n:r:f:e for each.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->gfxvm) {
 		int	s;
@@ -4631,17 +4627,17 @@ run_file_put(const char *path, const char *line)
 
 /*
  * A container on the switch, or on nat (byol), has its gateway as its
- * resolver: "nameserver <gateway>" in a file
- * of its own /run (a tmpfs of its mount namespace: nothing in dom0),
- * bound read-only at /etc/resolv.conf.  The gateway sends it on: the net
- * VM, or the byol monitor to the host's resolver (net_gw_dns, privsep.c).
- * A resolv.conf that is a link into /run -- systemd-resolved's -- gets
- * the file made where it points, in that same tmpfs, as a VM's PID 1
- * does (resolv_bind); a link anywhere else, or no resolv.conf, is
- * refused.  Called after pivot_root, on the fresh /run and before any
- * mount of the compositor's: nothing on either path is its, and a nat
- * container's mounts never reach /run or /etc/resolv.conf
- * (session_config_validate).  0, or -1.
+ * resolver: "nameserver <gateway>" in a file of its own /run (a tmpfs of
+ * its mount namespace: nothing in dom0), bound read-only at
+ * /etc/resolv.conf.  The gateway sends it on: the net VM, or the byol
+ * monitor to the host's resolver (net_gw_dns, privsep.c).  A resolv.conf
+ * that is a link into /run -- systemd-resolved's -- gets the file made
+ * where it points, in that same tmpfs, as a VM's PID 1 does
+ * (resolv_bind); a link anywhere else, or no resolv.conf, is refused.
+ * Called after pivot_root, on the fresh /run and before any mount of the
+ * compositor's: nothing on either path is its, and a nat container's
+ * mounts never reach /run or /etc/resolv.conf (session_config_validate).
+ * 0, or -1.
  */
 static int
 container_resolver(const struct session_config *cfg)
@@ -5006,7 +5002,7 @@ mount_home(const struct session_config *cfg, const char *staging)
 	/*
 	 * No point of the home freezes it before this mount: the monitor
 	 * takes one only of a home mounted (dmcrypt_mounted), and its probe
-	 * holds no open of the device (doc/design-timemachine.md).
+	 * holds no open of the device.
 	 */
 	rv = mount(cfg->home_node, proc, "xfs", MS_NODEV | MS_NOSUID,
 	    "nouuid");
@@ -5016,12 +5012,12 @@ mount_home(const struct session_config *cfg, const char *staging)
 
 /*
  * A vmm-gfx's root, the steps setup_vmm_root takes for it before the old
- * root is detached (doc/design-vmm-gfx.md, "Its root"), in the new tmpfs,
- * the cwd: /dev/dri/renderD<minor>, the display GPU's render node bound
- * from the old root -- a bind keeps devtmpfs's own mount, so the node
- * opens under the root's nodev; no other node -- and at /sys a tmpfs of
- * its own holding the subset of sysfs libdrm's device scan reads for that
- * node (sys_gfx_subset), made detached, filled, then moved in.  No /proc.
+ * root is detached, in the new tmpfs, the cwd: /dev/dri/renderD<minor>,
+ * the display GPU's render node bound from the old root -- a bind keeps
+ * devtmpfs's own mount, so the node opens under the root's nodev; no
+ * other node -- and at /sys a tmpfs of its own holding the subset of
+ * sysfs libdrm's device scan reads for that node (sys_gfx_subset), made
+ * detached, filled, then moved in.  No /proc.
  */
 static int
 setup_gfx_root(const struct session_config *cfg)
@@ -5072,15 +5068,15 @@ setup_gfx_root(const struct session_config *cfg)
 }
 
 /*
- * A VMM's root (doc/arch.html): an empty tmpfs, read-only, holding /proc and
- * nothing else.  Everything the VMM uses is a descriptor the launcher opened
- * -- the binary it execs, the guest's files, /dev/kvm, the share's detached
- * clone -- so a guest that escapes into the VMM finds no host file by name.
- * /proc is the VMM's own only (subset=pid: no /proc/sys, no kcore;
+ * A VMM's root: an empty tmpfs, read-only, holding /proc and nothing
+ * else.  Everything the VMM uses is a descriptor the launcher opened --
+ * the binary it execs, the guest's files, /dev/kvm, the share's detached
+ * clone -- so a guest that escapes into the VMM finds no host file by
+ * name. /proc is the VMM's own only (subset=pid: no /proc/sys, no kcore;
  * hidepid=invisible: no process but its uid's, and that uid owns nothing
- * else), kept because the share reopens its files through /proc/self/fd.  A
- * vmm-gfx's is the same root with no /proc, its render node and its sysfs
- * subset in it (setup_gfx_root), each read-only too.
+ * else), kept because the share reopens its files through /proc/self/fd.
+ * A vmm-gfx's is the same root with no /proc, its render node and its
+ * sysfs subset in it (setup_gfx_root), each read-only too.
  *
  * Called in the new mount namespace, still root.  The tmpfs is made
  * detached (fsmount) and moved onto /proc of this namespace's copy -- a
@@ -5177,10 +5173,10 @@ setup_rootfs(const struct session_config *cfg)
 		return (-1);
 
 	/*
-	 * Image-backed container (M7 double-FDE): the root is the decrypted
-	 * dm-crypt block device the monitor mapped, not a directory.  Mount its
-	 * filesystem onto a staging dir and pivot into it.  image != NULL means
-	 * the plaintext rootfs is IGNORED (session.h contract), which the
+	 * Image-backed container: the root is the decrypted dm-crypt block
+	 * device the monitor mapped, not a directory.  Mount its filesystem
+	 * onto a staging dir and pivot into it.  image != NULL means the
+	 * plaintext rootfs is IGNORED (session.h contract), which the
 	 * monitor's validation already guarantees (image and a real rootfs are
 	 * mutually exclusive).  The node is root-owned 0600 on the host and
 	 * still resolves here: this mount namespace is private but shares the
@@ -5202,14 +5198,14 @@ setup_rootfs(const struct session_config *cfg)
 			return (-1);
 		/*
 		 * The image filesystem is XFS (the installer/rescue mkfs.xfs it
-		 * inside the LUKS2 image; see [[xfs-over-ext]]).  Read-only
-		 * from the first mount: a root is updated out of band (swmtool
-		 * update, in rescue), so nothing a session or its launcher does
-		 * may write it -- not even the mount points,
-		 * which the root image carries (.old_root, the binds, the
-		 * home's).  MS_NODEV + MS_NOSUID as well: an image a world has
-		 * held could carry a device node or a setuid-root binary.  A
-		 * container fabricates its own /dev after the pivot regardless.
+		 * inside the LUKS2 image).  Read-only from the first mount:
+		 * a root is updated out of band (swmtool update, in rescue),
+		 * so nothing a session or its launcher does may write it --
+		 * not even the mount points, which the root image carries
+		 * (.old_root, the binds, the home's).  MS_NODEV + MS_NOSUID
+		 * as well: an image a world has held could carry a device
+		 * node or a setuid-root binary.  A container fabricates its
+		 * own /dev after the pivot regardless.
 		 */
 		/*
 		 * nouuid: per-world images are cloned from a golden template and
@@ -5530,8 +5526,7 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	 * against RLIMIT_MEMLOCK (vfio_iommu_type1.c, vfio_lock_acct): soft
 	 * and hard, its RAM exactly, set while still root, who alone may
 	 * raise it.  It pins nothing else and has no CAP_IPC_LOCK, so the
-	 * limit is the bound (doc/design-vm-vfio.md, "DMA mapping and
-	 * pinning").
+	 * limit is the bound.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group[0] > 0) {
 		struct rlimit	memlock;
@@ -5551,9 +5546,8 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 		 * node, and so does a vmm-gfx, its root's one node.  Nothing
 		 * else: a VM is handed /dev/kvm open (-M), so it needs no
 		 * kvm group.  The screen's vmm-gfx keeps CAP_SYS_NICE, for
-		 * its context's priority, and no other capability
-		 * (doc/design-gfx-all-vm.md, decision 11); its seccomp list
-		 * refuses every other use of it.
+		 * its context's priority, and no other capability; its
+		 * seccomp list refuses every other use of it.
 		 */
 		gid_t	sg[2];
 		size_t	ng = 0;
@@ -5763,11 +5757,11 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	}
 
 	/*
-	 * A container on the switch (stage 5), or on nat (byol): its port,
-	 * the tap or the veth's peer, is in this, the monitor's, netns until
-	 * moved into the new one -- by a netlink socket opened here, before
-	 * the unshare, which stays in this netns, and the port's index here;
-	 * on nat the host end's index too, its proof.  All gone before PID 1.
+	 * A container on the switch, or on nat (byol): its port, the tap or
+	 * the veth's peer, is in this, the monitor's, netns until moved into
+	 * the new one -- by a netlink socket opened here, before the
+	 * unshare, which stays in this netns, and the port's index here; on
+	 * nat the host end's index too, its proof.  All gone before PID 1.
 	 */
 	nl = -1;
 	portidx = hostidx = 0;
@@ -6248,10 +6242,10 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	}
 
 	/*
-	 * A vmm-gfx's memory (doc/design-vmm-gfx.md, decision 6): past its
-	 * memory.max the kernel kills the whole group, never a thread of
-	 * it alone, which would leave fences that never signal; and in a
-	 * global OOM it is the first taken, before dom0.
+	 * A vmm-gfx's memory: past its memory.max the kernel kills the
+	 * whole group, never a thread of it alone, which would leave
+	 * fences that never signal; and in a global OOM it is the first
+	 * taken, before dom0.
 	 */
 	if (cfg->kind == SESSION_KIND_GFX) {
 		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.oom.group",
@@ -6267,7 +6261,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 * nor for a VM given a card: its guest RAM is pinned for the card's
 	 * DMA, so swap could only take the VMM's own pages, and at the
 	 * bound a swap-out still in flight holds its page, the reclaim
-	 * fails and the kernel kills the VM (a Meteor Lake laptop, the Lexar stick, boot
+	 * fails and the kernel kills the VM.
 	 */
 	if (cfg->kind == SESSION_KIND_GFX || cfg->vfio_container != 0) {
 		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.swap.max",
@@ -6310,9 +6304,8 @@ session_bus_pair(const struct session_config *cfg, int sv[2])
 	 * fork.  A VM's
 	 * carries its framebuffer's descriptor to the compositor, whose end
 	 * takes it; the VMM's end takes none, which a VMM on a 3D GPU path
-	 * checks (doc/design-vmm-gfx.md, decision 1).  A container's or a
-	 * daemon's end takes the frame buffers dom0 gives it, each beside
-	 * its BUF_GIVE (doc/design-dom0-buffers.md); dom0 sends no other.
+	 * checks.  A container's or a daemon's end takes the frame buffers
+	 * dom0 gives it, each beside its BUF_GIVE; dom0 sends no other.
 	 */
 	if (cfg->net == SESSION_NET_TRUNK || cfg->backup)
 		return (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_BOTH, sv));
@@ -6323,12 +6316,15 @@ session_bus_pair(const struct session_config *cfg, int sv[2])
 pid_t
 session_launch(struct session_config *cfg)
 {
-	pid_t	pid;
-	int	sv[2];
-	int	sync_fd[2];
-	int	do_cgroup;
-	int	root = -1;
-	char	errbuf[256];
+	sigset_t	set, oset, pend;
+	pid_t		pid;
+	ssize_t		nw;
+	int		sv[2];
+	int		sync_fd[2];
+	int		root = -1;
+	int		sig;
+	char		errbuf[256];
+	char		byte;
 
 	errbuf[0] = '\0';
 	if (session_config_validate(cfg, errbuf, sizeof(errbuf)) != 0) {
@@ -6353,14 +6349,6 @@ session_launch(struct session_config *cfg)
 	}
 
 	/*
-	 * Every session gets a cgroup, limits or not: it is the one
-	 * handle that can always kill whatever the namespace still
-	 * holds — the backstop for the instants before PID 1 arms its
-	 * parent-death signal.  The limit writes stay conditional.
-	 */
-	do_cgroup = 1;
-
-	/*
 	 * Create a socketpair for bus communication.  sv[0] stays
 	 * with the compositor (caller), sv[1] goes to the daemon
 	 * via fd inheritance + execve -f.
@@ -6369,7 +6357,7 @@ session_launch(struct session_config *cfg)
 	 * into subsequent sessions.  The child clears CLOEXEC on
 	 * its end before execve.  A vmm-gfx has no bus: it speaks only
 	 * to its VM, on -R.  Nor has the gfx VM: no one reads it, and its
-	 * ports and trunk are its own (doc/design-gfx-vm.md).
+	 * ports and trunk are its own.
 	 */
 	sv[0] = sv[1] = -1;
 	if (cfg->kind != SESSION_KIND_GFX && !cfg->gfxvm &&
@@ -6385,15 +6373,11 @@ session_launch(struct session_config *cfg)
 	 * cgroup, written limits, and moved the child into it.
 	 * One byte means proceed; EOF means cgroup setup failed.
 	 */
-	sync_fd[0] = -1;
-	sync_fd[1] = -1;
-	if (do_cgroup) {
-		if (pipe2(sync_fd, O_CLOEXEC) != 0) {
-			close_bus_pair(sv);
-			if (root >= 0)
-				(void)close(root);
-			return (-1);
-		}
+	if (pipe2(sync_fd, O_CLOEXEC) != 0) {
+		close_bus_pair(sv);
+		if (root >= 0)
+			(void)close(root);
+		return (-1);
 	}
 
 	cfg->bus_fd = sv[1];
@@ -6404,18 +6388,15 @@ session_launch(struct session_config *cfg)
 		(void)close(root);
 	if (pid < 0) {
 		close_bus_pair(sv);
-		if (sync_fd[0] >= 0)
-			(void)close(sync_fd[0]);
-		if (sync_fd[1] >= 0)
-			(void)close(sync_fd[1]);
+		(void)close(sync_fd[0]);
+		(void)close(sync_fd[1]);
 		return (-1);
 	}
 
 	if (pid == 0) {
 		if (sv[0] >= 0)		/* the compositor's end, not ours */
 			(void)close(sv[0]);
-		if (sync_fd[1] >= 0)
-			(void)close(sync_fd[1]);
+		(void)close(sync_fd[1]);
 		/*
 		 * Standard error into the monitor's pipe (mon_log.h), before
 		 * anything is said: every line of the session goes through
@@ -6436,66 +6417,59 @@ session_launch(struct session_config *cfg)
 	if (sv[1] >= 0)
 		(void)close(sv[1]);
 	sv[1] = -1;			/* closed; not closed again */
-	if (sync_fd[0] >= 0)
-		(void)close(sync_fd[0]);
+	(void)close(sync_fd[0]);
 
 	/*
-	 * Set up cgroup resource limits before signaling the child
-	 * to proceed.  On failure, close the sync pipe without
-	 * writing — the child sees EOF and exits SESSION_EXIT_CGROUP.
+	 * Every session gets a cgroup, limits or not: it is the one handle
+	 * that can always kill whatever the namespace still holds — the
+	 * backstop for the instants before PID 1 arms its parent-death
+	 * signal.  The limit writes stay conditional.
+	 *
+	 * Set up cgroup resource limits before signaling the child to
+	 * proceed.  On failure, close the sync pipe without writing — the
+	 * child sees EOF and exits SESSION_EXIT_CGROUP.
 	 */
-	if (do_cgroup) {
-		if (cgroup_setup(cfg, pid) != 0) {
-			(void)close(sync_fd[1]);
-			(void)waitpid(pid, NULL, 0);
-			(void)cgroup_remove(session_cfg_cgroup_root(cfg),
-			    cfg->name);
-			close_bus_pair(sv);
-			return (-1);
-		}
-		/*
-		 * Signal child to proceed.  Block SIGPIPE so a
-		 * broken pipe (child died) yields EPIPE instead
-		 * of killing the compositor.  Per-thread mask
-		 * via sigprocmask — safe even if compositor
-		 * becomes multi-threaded (on Linux, sigprocmask
-		 * is per-thread when linked against glibc).
-		 */
-		{
-			sigset_t	set, oset, pend;
-			ssize_t		nw;
-			int		sig;
-			char		byte;
-
-			sigemptyset(&set);
-			sigaddset(&set, SIGPIPE);
-			(void)sigprocmask(SIG_BLOCK, &set, &oset);
-
-			byte = 1;
-			for (;;) {
-				nw = write(sync_fd[1], &byte, 1);
-				if (nw < 0 && errno == EINTR)
-					continue;
-				break;
-			}
-
-			/* Drain pending SIGPIPE before restoring mask. */
-			sigpending(&pend);
-			if (sigismember(&pend, SIGPIPE))
-				(void)sigwait(&set, &sig);
-			(void)sigprocmask(SIG_SETMASK, &oset, NULL);
-
-			if (nw != 1) {
-				(void)close(sync_fd[1]);
-				(void)waitpid(pid, NULL, 0);
-				(void)cgroup_remove(
-				    session_cfg_cgroup_root(cfg), cfg->name);
-				close_bus_pair(sv);
-				return (-1);
-			}
-		}
+	if (cgroup_setup(cfg, pid) != 0) {
 		(void)close(sync_fd[1]);
+		(void)waitpid(pid, NULL, 0);
+		(void)cgroup_remove(session_cfg_cgroup_root(cfg), cfg->name);
+		close_bus_pair(sv);
+		return (-1);
 	}
+
+	/*
+	 * Signal child to proceed.  Block SIGPIPE so a broken pipe (child
+	 * died) yields EPIPE instead of killing the compositor.  Per-thread
+	 * mask via sigprocmask — safe even if compositor becomes
+	 * multi-threaded (on Linux, sigprocmask is per-thread when linked
+	 * against glibc).
+	 */
+	sigemptyset(&set);
+	sigaddset(&set, SIGPIPE);
+	(void)sigprocmask(SIG_BLOCK, &set, &oset);
+
+	byte = 1;
+	for (;;) {
+		nw = write(sync_fd[1], &byte, 1);
+		if (nw < 0 && errno == EINTR)
+			continue;
+		break;
+	}
+
+	/* Drain pending SIGPIPE before restoring mask. */
+	sigpending(&pend);
+	if (sigismember(&pend, SIGPIPE))
+		(void)sigwait(&set, &sig);
+	(void)sigprocmask(SIG_SETMASK, &oset, NULL);
+
+	if (nw != 1) {
+		(void)close(sync_fd[1]);
+		(void)waitpid(pid, NULL, 0);
+		(void)cgroup_remove(session_cfg_cgroup_root(cfg), cfg->name);
+		close_bus_pair(sv);
+		return (-1);
+	}
+	(void)close(sync_fd[1]);
 
 	cfg->bus_fd = sv[0];
 

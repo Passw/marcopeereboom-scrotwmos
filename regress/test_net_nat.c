@@ -791,7 +791,7 @@ test_fwd_bytes(void)
 	cap.on = 0;
 }
 
-/* --- the clients' resolver (net_nat_dns, 3c) ------------------------------ */
+/* --- the clients' resolver (net_nat_dns) -------------------------------- */
 
 /*
  * dns, nat at prerouting: a DNAT a protocol, UDP then TCP, to the
@@ -846,7 +846,7 @@ test_dns(void)
 	    "dns: 0 empties both, the chains kept");
 }
 
-/* --- the conntrack flush (net_nat_ct_flush, 3b) ------------------------- */
+/* --- the conntrack flush (net_nat_ct_flush) ----------------------------- */
 
 /* A tuple nest: src and dst (network order), UDP, the two ports. */
 static void

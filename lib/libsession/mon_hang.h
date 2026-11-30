@@ -18,14 +18,12 @@
 #define _MON_HANG_H_
 
 /*
- * mon_hang -- GPU hang blame's parser and join (doc/design-gpu-blame.md,
- * "Where the records come from", "The forms", "One hang from several
- * records", "From a pid to an owner"): a /dev/kmsg record's bytes, the
- * display GPU's address and driver in, a hang record or none out; hang
- * records joined into hangs; a pid into its owner.  The parse and the
- * join are pure code: no I/O, no clock, no global state; the owner map
- * reads <proc>/<pid> only.  The monitor reads the records and holds the
- * join's state and the grace table.
+ * mon_hang -- GPU hang blame's parser and join: a /dev/kmsg record's
+ * bytes, the display GPU's address and driver in, a hang record or none
+ * out; hang records joined into hangs; a pid into its owner.  The parse
+ * and the join are pure code: no I/O, no clock, no global state; the owner
+ * map reads <proc>/<pid> only.  The monitor reads the records and holds
+ * the join's state and the grace table.
  */
 
 #include "lib/libsession/session.h"	/* SESSION_NAME_MAX */
@@ -174,8 +172,7 @@ struct mon_hang_sess {
 	uint32_t	 gfx;		/* its vmm-gfx not reaped; 0: none */
 	/*
 	 * A client of the gfx VM: its slot, 1 to GFXVM_GFX_UIDS, and gfx
-	 * that slot's vmm-gfx in dom0 (doc/design-gfx-vm.md, decision 9);
-	 * 0 none.
+	 * that slot's vmm-gfx in dom0; 0 none.
 	 */
 	int		 gfxvm;
 };
@@ -198,7 +195,7 @@ struct mon_hang_owner {
 };
 
 /*
- * The owner of pid at once, as the record is read (decision 3): a
+ * The owner of pid at once, as the record is read: a
  * vmm-gfx of s the monitor has not reaped, that VM; else the one line of
  * <proc>/<pid>/cgroup: "0::/scrotwm-gfx/<name>" that VM when its
  * vmm-gfx is live and <proc>/<pid>/status's Tgid: is its pid,
@@ -208,9 +205,9 @@ struct mon_hang_owner {
  * <proc>/<pid> at all, a vmm-gfx reaped within MON_HANG_GRACE_MS of now
  * its VM; else no one.  pid 0 is no one.  Never the comm, never a uid.
  * At most two reads, each bounded.  The screen VM's vmm-gfx, screen (0:
- * none; doc/design-gfx-all-vm.md, "Hangs"), is MON_HANG_SCREEN the same
- * three ways: its pid, "0::/scrotwm-gfx/screen-gfx" with its Tgid:, and
- * the grace table's SCREEN_NAME.
+ * none), is MON_HANG_SCREEN the same three ways: its pid,
+ * "0::/scrotwm-gfx/screen-gfx" with its Tgid:, and the grace table's
+ * SCREEN_NAME.
  */
 void	mon_hang_owner(const char *proc, uint32_t pid,
 	    const struct mon_hang_sess *s, size_t ns, uint32_t screen,
@@ -218,11 +215,10 @@ void	mon_hang_owner(const char *proc, uint32_t pid,
 	    struct mon_hang_owner *o);
 
 /*
- * What a hang does ("What a hang does", "The take", "The trip"): on the
- * records' kernel time (decision 10), a hang's time its first record's.
- * A VM's third hang within MON_HANG_MINUTE_US, or its sixth within
- * MON_HANG_TEN_US, takes its GPU; dom0's and no one's third within
- * MON_HANG_MINUTE_US, or a wedge, trips every VM's shared path.
+ * What a hang does: on the records' kernel time, a hang's time its first
+ * record's.  A VM's third hang within MON_HANG_MINUTE_US, or its sixth
+ * within MON_HANG_TEN_US, takes its GPU; dom0's and no one's third
+ * within MON_HANG_MINUTE_US, or a wedge, trips every VM's shared path.
  */
 #define MON_HANG_MINUTE_US	60000000ULL
 #define MON_HANG_TEN_US		600000000ULL

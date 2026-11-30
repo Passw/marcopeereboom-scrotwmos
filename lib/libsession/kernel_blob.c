@@ -295,9 +295,8 @@ out:
 
 /*
  * The archives a guest's kernel unpacks over the blob's own initramfs
- * (session.h): the guest's native-context Mesa (nctx-mesa,
- * doc/design-vm-guest-gpu.md) and NVIDIA's GSP firmware for a VM with a
- * whole GPU (gpu-fw, doc/design-vfio-copyout.md).  An entry named init
+ * (session.h): the guest's native-context Mesa (nctx-mesa) and NVIDIA's
+ * GSP firmware for a VM with a whole GPU (gpu-fw).  An entry named init
  * there would be PID 1, and the unpacker writes through any link a name
  * runs into.  Each is read as the kernel reads newc: a header of 110
  * bytes, the name with its NUL, then the data, each padded to 4; after

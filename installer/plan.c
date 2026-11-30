@@ -168,19 +168,18 @@ plan_byol_paths(const struct install_session *s, char *root, char *home,
  * The hook runs on a kernel's install and, by a link of the same name in
  * post-remove, its removal (a removal names its kernel, or is refused).
  * An ESP that is not mounted is refused: the files would land in the
- * root's empty /boot/efi.  The ESP is made from the root, never trusted
- * (doc/design-byol-tpm.md, "What the seal trusts"): the root's newest
- * PLAN_PREBOOT_KEEP kernels (/boot/vmlinuz-<v>) are listed, each made
- * again (its kernel copied, its initrd by dracut) when its ESP files are
- * not the sums the hook took when it made them (INSTALL_BYOL_ESP_SUMS),
- * each one named always; then the command line and the stub; every
- * other version directory goes, one the root has no kernel for said.  A
- * kernel not made keeps its ESP copy and the hook exits 2; none made,
- * 1.  A run cut short never leaves a kernel without files, and the next
- * run makes again what is not its sums.  With the TPM on, each kernel
- * listed is sealed again last
- * (swmtool preboot tpm seal): a kernel, an initrd or a command line
- * changed is a boot the TPM must learn.
+ * root's empty /boot/efi.  The ESP is made from the root, never trusted:
+ * the root's newest PLAN_PREBOOT_KEEP kernels (/boot/vmlinuz-<v>) are
+ * listed, each made again (its kernel copied, its initrd by dracut) when
+ * its ESP files are not the sums the hook took when it made them
+ * (INSTALL_BYOL_ESP_SUMS), each one named always; then the command line
+ * and the stub; every other version directory goes, one the root has no
+ * kernel for said.  A kernel not made keeps its ESP copy and the hook
+ * exits 2; none made, 1.  A run cut short never leaves a kernel without
+ * files, and the next run makes again what is not its sums.  With the TPM
+ * on, each kernel listed is sealed again last (swmtool preboot tpm seal):
+ * a kernel, an initrd or a command line changed is a boot the TPM must
+ * learn.
  */
 #define PLAN_PREBOOT_KEEP	"3"
 /* The swap's mapper, opened by runit at each boot under a new key. */
@@ -539,16 +538,15 @@ static const char	update_hook_script[] =
 /*
  * byol's store (install.h): its root image mapped as the root's own
  * device on a loop with direct I/O and 4 KiB sectors (no second page
- * cache of the root), through its LUKS2 by the disk key (a dm-crypt,
- * decision 6), so a point's freeze is dom0's dm suspend.  attach takes
- * again the loop a run before it left on the image, so a rerun leaks
- * none; close frees each loop on the image, the one its dm names and any
- * a half-done attach left.  boot, the initramfs's attach alone, runs
- * swm-exchange first (a rollback staged, decision 8 of
- * doc/design-byol-timetravel.md); one that fails boots the root as it
- * was.  cancel, each stick open's (plan_byol_open), removes a staged
- * one (a clone: a point's, or of the root before), so the root it
- * updates boots.
+ * cache of the root), through its LUKS2 by the disk key (a dm-crypt),
+ * so a point's freeze is dom0's dm suspend.  attach takes again the
+ * loop a run before it left on the image, so a rerun leaks none; close
+ * frees each loop on the image, the one its dm names and any a half-done
+ * attach left.  boot, the initramfs's attach alone, runs swm-exchange
+ * first (a rollback staged); one that fails boots the root as it was.
+ * cancel, each stick open's (plan_byol_open), removes a staged one (a
+ * clone: a point's, or of the root before), so the root it updates
+ * boots.
  */
 #define STORE_ROOT	"\"$2" SESSION_STORE_ROOT_SUFFIX "\""
 const char	plan_store_script[] =
@@ -562,7 +560,7 @@ const char	plan_store_script[] =
 	"\tmountpoint -q \"$3\" ||\n"
 	"\t    mount -o noexec,nosuid,nodev \"$1\" \"$3\"\n"
 	"}\n"
-	"# No key, no root: never a keyless map (decision 6), checked first.\n"
+	"# No key, no root: never a keyless map, checked first.\n"
 	"haskey() {\n"
 	"\t[ -r \"${4:-}\" ] ||\n"
 	"\t    { echo \"store $1: no root key\" >&2; exit 1; }\n"
@@ -707,8 +705,7 @@ plan_store_dracut(const char *target, struct plan *p)
 	    " ]; then\n"
 	    "\tu=$(getarg rd.luks.uuid=)\n"
 	    "\t# The root only by the stub's key: dracut's own prompt opened\n"
-	    "\t# the store alone, and that boot stops here, said (decision\n"
-	    "\t# 6).\n"
+	    "\t# the store alone, and that boot stops here, said.\n"
 	    "\t[ -b \"/dev/mapper/luks-$u\" ] && [ ! -r " KEYS_ROOTKEY_PATH
 	    " ] && die \"no root key: boot through the scrotwmos stub\"\n"
 	    "\t[ -b \"/dev/mapper/luks-$u\" ] && sh "
@@ -796,9 +793,9 @@ step_head(struct plan *p, char *heading)
 }
 
 /*
- * An install's root filled, a restore's not (decision 10 of
- * doc/design-byol-timetravel.md): the kernel pinned, the root filled as
- * a world root is, the compositor's config and its record, the sessions.
+ * An install's root filled, a restore's not: the kernel pinned, the root
+ * filled as a world root is, the compositor's config and its record,
+ * the sessions.
  */
 static void
 plan_byol_fill(const struct install_answer *ans, const char *target,
@@ -854,7 +851,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
     const char *root_uuid, const char *esp_id, unsigned long swap_mib,
     const char *swap_uuid, struct plan *p)
 {
-	/* A restore's root comes from its place, filled (decision 10). */
+	/* A restore's root comes from its place, filled. */
 	int		 fresh = ans->restore == NULL;
 	char		*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
 	char		*own = xasprintf("%s/" APPLIANCE_REPO_NAME, rel);
@@ -1014,11 +1011,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 */
 	made = p->n;
 	/*
-	 * The mapper is the store, as a dom0's swmdata
-	 * (doc/design-byol-timetravel.md): XFS with reflink, and the root
-	 * a thin image in it as large as it, its points clones beside it
-	 * (swmtool store make, provision_store_make).  The root's XFS keeps
-	 * its pinned UUID.
+	 * The mapper is the store, as a dom0's swmdata: XFS with reflink,
+	 * and the root a thin image in it as large as it, its points clones
+	 * beside it (swmtool store make, provision_store_make).  The root's
+	 * XFS keeps its pinned UUID.
 	 */
 	if (fresh)
 		step_cmd(p, "make the store and the root's image in it (xfs)",
@@ -1221,11 +1217,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		 * sealed: the install boots the stick, whose PCRs are not
 		 * the disk's boot's.  The
 		 * first boot asks the password, says why, and the target's
-		 * seal service seals (doc/design-byol-tpm.md).  password:
-		 * the TPM and the password's slots and the recovery
-		 * phrase's, the login and the password on stdin; the first
-		 * boot's stub shows the phrase, and its seal takes the
-		 * password slots out.
+		 * seal service seals.  password: the TPM and the
+		 * password's slots and the recovery phrase's, the login
+		 * and the password on stdin; the first boot's stub shows
+		 * the phrase, and its seal takes the password slots out.
 		 */
 		if (strcmp(ans->tpm, "yes") == 0) {
 			step_cmd(p, "TPM's slot (swmtool preboot tpm ready)",

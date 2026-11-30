@@ -15,10 +15,10 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 #
-# test_ttd -- byol's time travel (doc/design-byol-timetravel.md): ttd,
-# libtt's second host, on a store as the install makes it (swmtool store
-# make), its root mapped as a byol's (swmstore-root) and the store at
-# /swmdata, in a mount namespace of its own; swmtool tt asks it:
+# test_ttd -- byol's time travel: ttd, libtt's second host, on a store
+# as the install makes it (swmtool store make), its root mapped as a
+# byol's (swmstore-root) and the store at /swmdata, in a mount namespace
+# of its own; swmtool tt asks it:
 #   off       a fresh store: off, no point, a take refused
 #   on        on, a take makes a point, the root's image cloned beside it
 #   kept      the switch kept across ttd's restart (its record)
@@ -178,7 +178,7 @@ L=$(losetup --show -f "$D/disk.img") || { fail "no loop"; tally_done; }
     dd if=/dev/urandom of="$W/root/a" bs=1M count=$AMIB conv=fsync \
     status=none ||
     { sed 's/^/    /' "$W/make.log"; fail "no store"; tally_done; }
-# The root's key (the disk key, decision 6), as ttd reads it: from its live
+# The root's key (the disk key), as ttd reads it: from its live
 # mapping, into a file of this test's own for its attaches.
 dmsetup table --showkeys swmstore-root | LC_ALL=C awk '{ h = "0123456789abcdef"
     for (i = 1; i < length($5); i += 2) printf "%c", (index(h, substr($5, i,
@@ -670,7 +670,7 @@ done
     pass "trim: a deleted file's 256 MiB back to the store" ||
     { sed 's/^/    /' "$W/ttd.log"; fail "trim: the store kept them"; }
 
-# --- full: the space rule (decision 5, lib/libtt/tt.c monitor_points_room,
+# --- full: the space rule (lib/libtt/tt.c monitor_points_room,
 # libsession's points_room): under 1% free the root before the rollback
 # goes first, then, still under 1%, every point; under 5%, no new point ---
 room() {	# size|avail: the store's, in bytes
@@ -715,8 +715,7 @@ rm -f /swmdata/fill
     pass "full: off, no point left" ||
     fail "full: off, a point left"
 
-# --- bare: tt, no daemon, no VM (doc/design-byol-timetravel.md, "The
-# tools"): one writer, its verbs, its record ttd's ---
+# --- bare: tt, no daemon, no VM: one writer, its verbs, its record ttd's ---
 "$TT" status > "$W/out" 2>&1; rc=$?
 [ $rc = 3 ] && grep -q "ttd runs: swmtool tt is its way in" "$W/out" &&
     pass "bare tt beside ttd: refused, 3" ||

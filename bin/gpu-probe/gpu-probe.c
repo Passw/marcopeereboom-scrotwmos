@@ -15,15 +15,14 @@
  */
 
 /*
- * gpu-probe -- the compute proof of a VM with a whole NVIDIA GPU
- * (doc/design-gpu-compute.md, decision 4): CUDA's driver API, opened at
- * run time from the root's libcuda (no toolkit, no header), adds two
- * vectors of PROBE_N floats on the GPU with a kernel written in PTX
- * here, and checks every sum.  One line on stdout, the proof or the
- * step that failed with CUDA's own error code; exit 0 or 1.  Built for
- * glibc in the glibc root, as the archive's compositor is, and carried
- * in the gpu-fw archive; PID 1 runs it as the session's user, once,
- * in a compute session.
+ * gpu-probe -- the compute proof of a VM with a whole NVIDIA GPU:
+ * CUDA's driver API, opened at run time from the root's libcuda (no
+ * toolkit, no header), adds two vectors of PROBE_N floats on the GPU
+ * with a kernel written in PTX here, and checks every sum.  One line on
+ * stdout, the proof or the step that failed with CUDA's own error code;
+ * exit 0 or 1.  Built for glibc in the glibc root, as the archive's
+ * compositor is, and carried in the gpu-fw archive; PID 1 runs it as
+ * the session's user, once, in a compute session.
  */
 
 #include <dlfcn.h>

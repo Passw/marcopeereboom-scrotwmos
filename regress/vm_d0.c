@@ -15,14 +15,13 @@
  */
 
 /*
- * vm_d0 -- the stand-in for dom0 in the measure
- * (doc/design-vfio-copyout.md, "The measure", decision 11), linked into
+ * vm_d0 -- the stand-in for dom0 in the copy-out measure, linked into
  * vm_wire_test's hold mode as vm_d0.  It does what swm-wl does with a
  * VM's window on a display GPU with no LLC (Intel Meteor Lake):
  * at each of its own 60 Hz output frames, when a FRAME_DAMAGE came since
  * the last, the whole frame uploaded into a texture from the window and
  * drawn, and glFinish; the time of that is its ms a frame, set against
- * the bench's d0 (doc/gpu.md).  It neither paces the guest nor answers a
+ * the bench's d0.  It neither paces the guest nor answers a
  * frame.
  *
  * The test page (regress/vm_d0.html) draws its frame counter in a strip

@@ -261,7 +261,6 @@ if [ "${2:-}" = inner ]; then
 	# seen MARK SENDER HEX: the frames H takes holding MARK while
 	# SENDER's namespace sends HEX on its link, three times.
 	seen() {
-		_m=$(txt "$1")
 		at "$H" "$B/frame_send" -r hg0 "$1" 3 > "$W/seen.out" 2>&1 &
 		_r=$!
 		sleep 0.5

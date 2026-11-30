@@ -295,8 +295,8 @@ serial "tty0 ttyS0" /dev/console && serial "ttyS0 tty0" /dev/console &&
     serial ttyS0 /dev/console && serial "hvc0 tty0" /dev/console &&
     pass "console: a serial port up: its lines to /dev/console" ||
     fail "console: a serial port's lines go nowhere"
-# The NUC: /dev/console is the screen, so SERIAL is the screen's file
-# only when serial_of says so.  Then a done line and its screen words.
+# /dev/console the screen: SERIAL is the screen's file only when
+# serial_of says so.  Then a done line and its screen words.
 printf 'tty0\n' > "$W/active"
 : > "$W/screen"
 : > "$W/log"

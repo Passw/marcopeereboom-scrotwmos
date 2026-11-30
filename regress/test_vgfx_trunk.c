@@ -23,9 +23,8 @@
  * is what the gfx VM would read, and what the test feeds vgt_down is
  * what it would write.  The trunk's rx chains are three segments of one
  * buffer, so every record is written across them.  The clock is the
- * test's, so the buckets are proved to the byte (doc/design-gfx-vm.md,
- * decision 20).  The last case is the gfx VM's VMM's filter: setsockopt
- * kills it.
+ * test's, so the buckets are proved to the byte.  The last case is the
+ * gfx VM's VMM's filter: setsockopt kills it.
  */
 
 #include "vmm/vmm.h"

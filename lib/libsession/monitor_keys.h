@@ -21,12 +21,12 @@
 #include <stdint.h>
 
 /*
- * Monitor-held world master (M7 Design A).  The world master is the one
- * long-lived secret, and it lives ONLY in the root privsep MONITOR -- the TCB
- * that opens the dm-crypt images and never drops privilege.  The compositor
- * never holds it: the monitor derives each session's layer-2 key itself at
- * image-open, so no key crosses the privsep wire, and the monitor answers
- * screen-unlock checks on the compositor's behalf.
+ * Monitor-held world master.  The world master is the one long-lived secret,
+ * and it lives ONLY in the root privsep MONITOR -- the TCB that opens the
+ * dm-crypt images and never drops privilege.  The compositor never holds it:
+ * the monitor derives each session's layer-2 key itself at image-open, so no
+ * key crosses the privsep wire, and the monitor answers screen-unlock checks
+ * on the compositor's behalf.
  *
  * The master is read from the stub's boot handoff AFTER the privsep fork (so the
  * compositor child never inherits it), held mlock'd + MADV_DONTDUMP, and wiped
@@ -61,12 +61,12 @@ int	monitor_keys_have(void);
 int	monitor_keys_session_key(const char *id, uint8_t *out, size_t outlen);
 
 /*
- * A world's file for rec's place (keys_world_seal, doc/design-points-
- * later.md, F) into out, its plaintext on the held pages alone: rec, the
- * world's settings and Wi-Fi networks from its record in storefd, and its
- * config, KEYS_CONFIG_CONF_FILE and KEYS_CONFIG_HOST_FILE beneath rootfd,
- * each whole; the master sealed under key, the one the place's header
- * holds (KEYS_HOME_KEY_LEN), and under the phrase's, the body under the
+ * A world's file for rec's place (keys_world_seal) into out, its
+ * plaintext on the held pages alone: rec, the world's settings and Wi-Fi
+ * networks from its record in storefd, and its config,
+ * KEYS_CONFIG_CONF_FILE and KEYS_CONFIG_HOST_FILE beneath rootfd, each
+ * whole; the master sealed under key, the one the place's header holds
+ * (KEYS_HOME_KEY_LEN), and under the phrase's, the body under the
  * master, with gen.  KEYS_WORLD_LEN, or 0 (no master held, a record or
  * config not read, one too long, a key of zeros).
  */
@@ -107,10 +107,10 @@ int	monitor_keys_take_disk_key(uint8_t *out, size_t outlen);
  */
 int	monitor_keys_home_key(uint8_t *out, size_t outlen);
 /*
- * A flat point's name of the store of parts 1 and 2 (keys_point_name)
- * under the held master, for its move into its session's directory:
- * into out (KEYS_POINT_NAME_LEN hex and a NUL); the master never leaves.
- * 0, or -1 with no master held or the label and hour refused.
+ * A flat point's name in the old flat store (keys_point_name) under the
+ * held master, for its move into its session's directory: into out
+ * (KEYS_POINT_NAME_LEN hex and a NUL); the master never leaves.  0, or
+ * -1 with no master held or the label and hour refused.
  */
 int	monitor_keys_point_name(const char *label, const char *hour,
 	    char *out);
@@ -188,13 +188,12 @@ int	monitor_keys_kernels(char *name, uint8_t *key, size_t keylen);
 
 struct keys_place_rec;
 /*
- * A session's record (doc/design-libtt.md): PLACE_REC in its
- * directory dirfd, named dir in the store's tt/, sealed under its own
- * master (keys_tt_master), into *r.  0 with r's kind not
- * KEYS_PLACE_NONE; 1 for "none", no file, or no master held (no world),
- * r's flags then F11's switch (KEYS_PLACE_TM_*) a none record keeps, r
- * zeroed but for them; -1 for one that does not open or is not
- * KEYS_PLACE_REC_LEN, r zeroed.  Caller wipes r.
+ * A session's record: PLACE_REC in its directory dirfd, named dir in the
+ * store's tt/, sealed under its own master (keys_tt_master), into *r.  0
+ * with r's kind not KEYS_PLACE_NONE; 1 for "none", no file, or no master
+ * held (no world), r's flags then F11's switch (KEYS_PLACE_TM_*) a none
+ * record keeps, r zeroed but for them; -1 for one that does not open or
+ * is not KEYS_PLACE_REC_LEN, r zeroed.  Caller wipes r.
  */
 int	monitor_keys_rec(int dirfd, const char *dir, struct keys_place_rec *r);
 /*
@@ -211,7 +210,7 @@ int	monitor_keys_rec_write(int dirfd, const char *dir,
 int	monitor_keys_rec_reseal(int dirfd, const char *dir);
 /*
  * The world's record (KEYS_BLOB_PLACE), named by the held master, in the
- * image store open as storefd: its settings (F12), and of parts 1 and 2
+ * image store open as storefd: its settings (F12), and of the old flat store
  * the place and F11's switch, for the move into a session's directory.
  * monitor_keys_rec's 0, 1 and -1.
  */
@@ -224,8 +223,8 @@ int	monitor_keys_place(int storefd, struct keys_place_rec *r);
 int	monitor_keys_place_write(int storefd, const struct keys_place_rec *r);
 /*
  * The world's record sealed again as it is, a new salt: at each point,
- * so the store shows no world's settings changing and another's not
- * (D21).  0; 1 when there is none to seal (no file, no master); -1.
+ * so the store shows no world's settings changing and another's not.
+ * 0; 1 when there is none to seal (no file, no master); -1.
  */
 int	monitor_keys_place_reseal(int storefd);
 /*

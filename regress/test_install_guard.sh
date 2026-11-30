@@ -273,7 +273,7 @@ rc=$?
 	&& pass "--passwords with no worlds is a misuse (exit 2)" \
 	|| fail "--passwords with no worlds exited $rc, not 2" "$out"
 
-# 4a: --log: with no file a misuse (2); a file that cannot be opened is
+# --log: with no file a misuse (2); a file that cannot be opened is
 #     refused before anything (3) -- a dry run, which otherwise succeeds;
 #     one that can is made 0600, and a dry run runs no tool into it.
 "$SWMTOOL" install -S "$WORK/sys" --dry-run --log > /dev/null 2>&1
@@ -296,7 +296,7 @@ rc=$?
 	pass "--log is made 0600; a dry run's plan is not in it" ||
 	fail "--log was not made 0600, or took the plan (rc $rc)" "$out"
 
-# 4a': --log is a regular file of the user's alone.  One already there,
+# --log is a regular file of the user's alone.  One already there,
 #      of another mode, is made 0600 and kept; a symlink, a directory, a
 #      FIFO (none reading it: the open must not wait for one), a FIFO this
 #      shell holds open to read, or a second link to a file is refused
@@ -341,7 +341,7 @@ for _l in sym dir fifo rfifo link; do
 done
 exec 7>&-
 
-# 4a'': swmtool started with its stderr closed: 0-2 are opened first (on
+# swmtool started with its stderr closed: 0-2 are opened first (on
 #       /dev/null), so the log is never one of them and swmtool's own
 #       words -- here the loop guard's refusal -- never go into it.  (A
 #       closed stdout is the same fix; a dry run cannot show it: its plan
@@ -430,8 +430,8 @@ rc=$?
 	&& pass "a 4 GiB disk: no room for the root, before the password" \
 	|| fail "a 4 GiB disk was not refused before the password" "$out"
 
-# 6: a short passphrase is taken, said (no floor past one character,
-# 305f18f): the install goes on to the disk's checks, which refuse this one.
+# 6: a short passphrase is taken, said (no floor past one character):
+# the install goes on to the disk's checks, which refuse this one.
 answer short "$WORK/enc"
 out=$(pw short -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?

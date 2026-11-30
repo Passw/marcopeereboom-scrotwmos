@@ -16,20 +16,19 @@
 
 /*
  * test_libtt_root -- two homes for real, through libtt's API with the
- * fake host (doc/design-libtt.md, decision 2): a store on a loop XFS with
- * reflink, in a mount namespace of the test's, sessions a and b each a
- * home image in it mapped by dmcrypt_open with an XFS mounted, and each a
- * mount namespace of its own with /points.  Each home gets its hour's
- * point, in its directory alone, its blocks the home's; a point mounts in
- * its own session and no other at /points/<hour>, both at once, each
- * read-only with its own files, the point's bytes as they were; six of
- * a session's mounted at once, no limit, each mapped; one mounted again
- * refused; a page (signals landing in its wait) and a look read the
- * session's own; an unmount takes that one and leaves the rest; a delete
- * takes one home's points and leaves the other's.  At
- * the end no mapping, mount or loop.
- * Root, mkfs.xfs and the dm-crypt target, or SKIP (FAIL_ON_SKIP=1 in
- * check-root).  As root it runs under e2e_watch.
+ * fake host: a store on a loop XFS with reflink, in a mount namespace of
+ * the test's, sessions a and b each a home image in it mapped by
+ * dmcrypt_open with an XFS mounted, and each a mount namespace of its own
+ * with /points.  Each home gets its hour's point, in its directory alone,
+ * its blocks the home's; a point mounts in its own session and no other
+ * at /points/<hour>, both at once, each read-only with its own files, the
+ * point's bytes as they were; six of a session's mounted at once, no
+ * limit, each mapped; one mounted again refused; a page (signals landing
+ * in its wait) and a look read the session's own; an unmount takes that
+ * one and leaves the rest; a delete takes one home's points and leaves
+ * the other's.  At the end no mapping, mount or loop.  Root, mkfs.xfs and
+ * the dm-crypt target, or SKIP (FAIL_ON_SKIP=1 in check-root).  As root
+ * it runs under e2e_watch.
  */
 
 #include "lib/libsession/dmcrypt.h"
@@ -101,8 +100,8 @@ static uint8_t		 key[KEYS_HOME_KEY_LEN];
 /*
  * v and w VM sessions' disks: mapped, their file systems never mounted
  * here; v's guest says hello and quiesces, w's would but never says it.
- * r a container's root (doc/design-points-later.md, D): mounted
- * read-only, its points in its label's directory, "root:r".
+ * r a container's root: mounted read-only, its points in its label's
+ * directory, "root:r".
  */
 static struct home	 homes[6] = { { .session = "a", .holder = -1 },
 			    { .session = "b", .holder = -1 },
@@ -1003,10 +1002,10 @@ suite(int argc, char **argv)
 	    "mounted in dom0") == 0, "a VM's disk: no look for a file's "
 	    "versions either");
 	/*
-	 * The quiesce (doc/design-points-later.md, A1): v's guest said
-	 * hello, so its point was cloned frozen, after its freeze's mark
-	 * and before its thaw's, and is marked clean; w's never did, so it
-	 * was never asked and its point has no mark.
+	 * The quiesce: v's guest said hello, so its point was cloned
+	 * frozen, after its freeze's mark and before its thaw's, and is
+	 * marked clean; w's never did, so it was never asked and its point
+	 * has no mark.
 	 */
 	point_mark(v, hour, mark, sizeof(mark));
 	tally_check(point_has(v, hour, QZ_FROZEN_OFF, "FROZEN!!") &&
@@ -1120,9 +1119,9 @@ suite(int argc, char **argv)
 		    "in no point; the user's own: its version");
 	}
 	/*
-	 * The share (decision 32): its points the world's, mounted, paged
-	 * and looked in through a, in its group, as a's user, beside a's
-	 * own; b, not in the group, has none of it.
+	 * The share: its points the world's, mounted, paged and looked
+	 * in through a, in its group, as a's user, beside a's own; b,
+	 * not in the group, has none of it.
 	 */
 	tt_status(t, "a", 1, &s);
 	tally_check(s.home == 1 && s.share_there && s.npoints == 2 &&
@@ -1195,10 +1194,9 @@ suite(int argc, char **argv)
 	stray_down(&stray);
 
 	/*
-	 * No limit (decision 26, changed): a's point of the hour before,
-	 * then eight older ones, ten mounted at once (past the eight the
-	 * monitor's list starts with), each at its own /points/<hour>, each
-	 * mapped.
+	 * No limit: a's point of the hour before, then eight older ones,
+	 * ten mounted at once (past the eight the monitor's list starts
+	 * with), each at its own /points/<hour>, each mapped.
 	 */
 	ok = 1;
 	for (i = 1; i <= MOUNT_MORE; i++)
@@ -1312,14 +1310,14 @@ suite(int argc, char **argv)
 	    "deleted, the rest kept");
 
 	/*
-	 * Power-down (doc/design-points-later.md, E): the box going down
-	 * (the share by the host's quitting, SIGTERM; b by tt_ending, the
-	 * compositor's END), b and the share written after their hour's
-	 * point, then closed as a session's end and the share's close close
-	 * them; the last points, at the next tick, while a's session runs on
-	 * past the end's wait: each hour's point replaced by the image as it
-	 * was closed, the late file in it; a's open image none.  (The
-	 * unchanged case is test_mon_points's, on plain files.)
+	 * Power-down: the box going down (the share by the host's quitting,
+	 * SIGTERM; b by tt_ending, the compositor's END), b and the share
+	 * written after their hour's point, then closed as a session's end
+	 * and the share's close close them; the last points, at the next
+	 * tick, while a's session runs on past the end's wait: each hour's
+	 * point replaced by the image as it was closed, the late file in it;
+	 * a's open image none.  (The unchanged case is test_mon_points's, on
+	 * plain files.)
 	 */
 	{
 		uint64_t	bs;

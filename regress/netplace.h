@@ -18,12 +18,11 @@
 #define REGRESS_NETPLACE_H
 
 /*
- * The network place's rig (doc/design-timemachine-place.md, build step
- * 8): the temporary NFS and Samba server (make -C regress netplace-vm) on
- * a bridge, br0 at 100.127.250.1, of the caller's own network namespace,
- * made here; its export an XFS with n (NFS's) and s (SMB's), the share
- * "place" for the account backup.  ttvms on tap1 and tap2, no
- * localhost anywhere.  Root and KVM.
+ * The network place's rig: the temporary NFS and Samba server (make -C
+ * regress netplace-vm) on a bridge, br0 at 100.127.250.1, of the caller's
+ * own network namespace, made here; its export an XFS with n (NFS's)
+ * and s (SMB's), the share "place" for the account backup.  ttvms on
+ * tap1 and tap2, no localhost anywhere.  Root and KVM.
  */
 
 #include <sys/types.h>

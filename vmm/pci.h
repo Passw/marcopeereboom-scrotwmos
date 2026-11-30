@@ -25,10 +25,10 @@
 #include <stdint.h>
 
 /*
- * pci.c — the VM's PCI bus (doc/design-vm-pci.md): bus 0 alone, its
- * config space reached through the ECAM, its functions fixed before the
- * guest runs and kept until it ends.  00:00.0 is kept for a host bridge
- * function and takes none of these.
+ * pci.c — the VM's PCI bus: bus 0 alone, its config space reached
+ * through the ECAM, its functions fixed before the guest runs and kept
+ * until it ends.  00:00.0 is kept for a host bridge function and takes
+ * none of these.
  */
 #define PCI_FN_MAX	16		/* functions a VM */
 #define PCI_BAR_MAX	6		/* BARs a function, memory only */
@@ -56,10 +56,10 @@ _Static_assert(PCI_MSIX_PBA_OFF + PCI_MSIX_MAX / 8 <= PCI_MSIX_BAR,
     "the PBA runs past its BAR");
 
 /*
- * A passed-through function's interrupts (vfio.c; doc/design-vm-vfio.md,
- * "Interrupts"): its INTx line, plain MSI with up to PCI_MSI_MAX vectors,
- * or MSI-X, one at a time, as the guest enables them.  Its vectors are
- * the device's: VFIO writes their eventfds, the bus never fires them.
+ * A passed-through function's interrupts (vfio.c): its INTx line, plain
+ * MSI with up to PCI_MSI_MAX vectors, or MSI-X, one at a time, as the
+ * guest enables them.  Its vectors are the device's: VFIO writes their
+ * eventfds, the bus never fires them.
  */
 #define PCI_MSI_MAX	32
 #define PCI_IRQ_INTX	0
@@ -73,8 +73,7 @@ _Static_assert(PCI_MSIX_PBA_OFF + PCI_MSIX_MAX / 8 <= PCI_MSIX_BAR,
  * sleeps until the debt is paid before the exit does anything, holding
  * no lock; an exit begun under it makes its changes whole, at most
  * PCI_BURST, and the next seconds pay what it made past the budget, so
- * over time a function makes PCI_BUDGET a second
- * (doc/design-vm-vfio.md, decision 8).
+ * over time a function makes PCI_BUDGET a second.
  * A function of the VMM's own has its route commits counted and said.
  */
 #define PCI_BUDGET	100
@@ -82,12 +81,11 @@ _Static_assert(PCI_MSIX_PBA_OFF + PCI_MSIX_MAX / 8 <= PCI_MSIX_BAR,
 /*
  * The most the exits begun under the budget make: one config write's,
  * two a vector it arms, one a vector it stops and the switch's three,
- * and a table write's two.  doc/design-vm-vfio.md states it, in its
- * Bounds row and decision 8: a change of PCI_MSIX_MAX or PCI_MSI_MAX
- * changes it there too.
+ * and a table write's two.  The assert below pins it, so a change of
+ * PCI_MSIX_MAX or PCI_MSI_MAX is seen.
  */
 #define PCI_BURST	(2 * PCI_MSIX_MAX + PCI_MSI_MAX + 3 + 2)
-_Static_assert(PCI_BURST == 293, "the burst doc/design-vm-vfio.md states");
+_Static_assert(PCI_BURST == 293, "the burst the budget allows");
 
 /*
  * INTx: a line of its own for each function with a pin, a GSI of the
@@ -124,9 +122,8 @@ _Static_assert(PCI_SLOT_BASE + PCI_SLOT_FNS * PCI_SLOT_FN <= PCI_SLOT_END,
 /*
  * Mapped host blobs a GPU device, at most, each a memslot (virtio_gpu.c):
  * slots 0 and 1 are RAM and the window, so a client's device, instance 0,
- * has 2 to 4097 (doc/design-vm-gpu.md, "Bounds"), and the gfx VM's slots'
- * devices 1 to 3 have the 4096 each past the BARs' (doc/design-gfx-vm.md,
- * decision 36), under the 32764 KVM gives a VM.
+ * has 2 to 4097, and the gfx VM's slots' devices 1 to 3 have the 4096
+ * each past the BARs', under the 32764 KVM gives a VM.
  */
 #define VGPU_MAPS_MAX	4096
 #define VGPU_MAP_SLOT	2
@@ -234,16 +231,16 @@ struct pci_bar {
  * passed-through function's: it hears the command register's three
  * writable bits, for the device.
  *
- * irq, or NULL, makes the function's vectors a passed-through device's
- * (doc/design-vm-vfio.md, "Interrupts"): they get eventfds and GSIs at
- * pci_add but an irqfd only while deliverable, so a masked vector's
- * interrupts count in its eventfd, which a read of its pending bit
- * polls; and irq hears each change of mode.  Such a function may have
- * plain MSI: msi vectors, a power of two to PCI_MSI_MAX, its capability
- * after its own, 64-bit with msi64, with per-vector masking with
- * msi_mask.  Its MSI-X table is at msix_tab in BAR msix_bar and its PBA
- * at msix_pba in BAR msix_pba_bar, inside the device's own BARs, whose
- * other offsets reach io; without irq the bus's own BAR holds both.
+ * irq, or NULL, makes the function's vectors a passed-through device's:
+ * they get eventfds and GSIs at pci_add but an irqfd only while
+ * deliverable, so a masked vector's interrupts count in its eventfd, which
+ * a read of its pending bit polls; and irq hears each change of mode.
+ * Such a function may have plain MSI: msi vectors, a power of two to
+ * PCI_MSI_MAX, its capability after its own, 64-bit with msi64, with
+ * per-vector masking with msi_mask.  Its MSI-X table is at msix_tab in BAR
+ * msix_bar and its PBA at msix_pba in BAR msix_pba_bar, inside the
+ * device's own BARs, whose other offsets reach io; without irq the bus's
+ * own BAR holds both.
  */
 struct pci_func {
 	uint8_t		 dev;		/* 0 to 31 */

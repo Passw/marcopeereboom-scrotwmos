@@ -18,13 +18,12 @@
 #define _GUEST_MESA_H_
 
 /*
- * The guest's native-context Mesa for the root's programs, the overlay
- * (doc/design-vm-guest-gpu.md): a signed archive the VMM gives
- * a VM on native context beside its kernel, which the kernel unpacks
- * into the initramfs as GMESA_DIR.  PID 1 holds that directory across
- * the root switch, and binds its files over the root's own Mesa before
- * any program of the root runs.  Everything is by descriptor, so a test
- * runs it on fake roots.  No wlroots here.
+ * The guest's native-context Mesa for the root's programs, the overlay:
+ * a signed archive the VMM gives a VM on native context beside its kernel,
+ * which the kernel unpacks into the initramfs as GMESA_DIR.  PID 1 holds
+ * that directory across the root switch, and binds its files over the
+ * root's own Mesa before any program of the root runs.  Everything is
+ * by descriptor, so a test runs it on fake roots.  No wlroots here.
  */
 
 /* The overlay's directory in the initramfs, and in it: */
@@ -68,13 +67,12 @@ void	initramfs_delete(int oldroot, const char *keep);
 int	gmesa_bind(int mesa, int root);
 
 /*
- * NVIDIA's GSP firmware for a VM with a whole GPU
- * (doc/design-vfio-copyout.md): a second signed archive the VMM gives in
- * place of the overlay, unpacked into the initramfs as GFW_DIR/nvidia/.
- * The kernel finds it there until the switch; the driver may ask again
- * later, after a recovery, and the loader then looks in the root.  So
- * PID 1 holds the directory across the switch and binds it over the
- * root's own, before the initramfs is deleted.
+ * NVIDIA's GSP firmware for a VM with a whole GPU: a second signed archive
+ * the VMM gives in place of the overlay, unpacked into the initramfs
+ * as GFW_DIR/nvidia/.  The kernel finds it there until the switch; the
+ * driver may ask again later, after a recovery, and the loader then
+ * looks in the root.  So PID 1 holds the directory across the switch
+ * and binds it over the root's own, before the initramfs is deleted.
  */
 #define GFW_DIR		"lib/firmware"
 

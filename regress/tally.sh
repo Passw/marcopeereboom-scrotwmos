@@ -81,8 +81,8 @@ skip() {
 # cgroup under the root holds a process, a live session is up and this
 # test must not touch the tree.  Every suite that boots a compositor or
 # writes the cgroup hierarchy calls this right after its root check,
-# before it starts anything.  It skips (does not fail): a dev box with a
-# live desktop is simply not where these run -- the test box is.
+# before it starts anything.  It skips (does not fail): these run on a
+# box with no live desktop.
 cgroup_guard() {
 	_root=/sys/fs/cgroup/scrotwm
 	[ -d "$_root" ] || return 0

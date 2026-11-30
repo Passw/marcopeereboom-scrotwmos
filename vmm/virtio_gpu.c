@@ -15,8 +15,8 @@
  */
 
 /*
- * virtio_gpu -- the VM's GPU device (doc/design-vm-gpu.md): one device
- * whatever path the monitor named (-G), offering only that path.
+ * virtio_gpu -- the VM's GPU device: one device whatever path the
+ * monitor named (-G), offering only that path.
  *
  * The no-GPU path ("none", 2D).  The guest's kernel makes resources,
  * images in its own RAM described by a scatter list, sets one on the
@@ -34,33 +34,33 @@
  * it can and sends the rest to vmm-gfx on a SOCK_SEQPACKET socket (-R),
  * as the messages of vgpu_wire.h: ids only it made live, a context named
  * by its own handle and never the guest's id, host blobs only (vmm-gfx
- * never gets guest RAM, decision 5), and SUBMIT_3D's bytes from its own
- * copy.  It never sends a descriptor: the socket is written with write(2)
- * alone.  A fenced command is held until vmm-gfx signals its fence;
- * CTX_CREATE and BLOB_CREATE until vmm-gfx replies, and a context or blob
- * vmm-gfx refused is forgotten.  A guest that accepts a feature not
- * offered never gets FEATURES_OK.
+ * never gets guest RAM), and SUBMIT_3D's bytes from its own copy.  It
+ * never sends a descriptor: the socket is written with write(2) alone.  A
+ * fenced command is held until vmm-gfx signals its fence; CTX_CREATE and
+ * BLOB_CREATE until vmm-gfx replies, and a context or blob vmm-gfx
+ * refused is forgotten.  A guest that accepts a feature not offered never
+ * gets FEATURES_OK.
  *
- * Mapped host blobs (doc/design-vmm-gfx.md, "MAP_BLOB").  RESOURCE_MAP_BLOB
- * of a range no other mapping of the guest's overlaps sends MAP and holds
- * the chain; vmm-gfx answers MAP_REPLY with one descriptor, the only one
- * that ever crosses the socket, and only that way: -R is the one socket
- * of the VMM that takes descriptors.  After setup the io thread reads it
- * with recvmsg alone, room for one descriptor; the setup's CAPSET is
- * read with read(2), which drops any descriptor.
- * The descriptor must be a dma-buf, or a memfd sealed against shrinking
- * and growing, at least the blob's size; it is mapped MAP_FIXED_NOREPLACE
- * into the host-visible region's address space, which is kept free for
- * it between two PROT_NONE guard pages, made a memslot, and closed.  The
- * VMM never touches the mapped memory: the guest does, through KVM.
- * UNMAP_BLOB, the blob's RESOURCE_UNREF, a reset and the device's stop
- * delete the memslot and unmap it; the device's end does not (gfx_end).
+ * Mapped host blobs.  RESOURCE_MAP_BLOB of a range no other mapping of
+ * the guest's overlaps sends MAP and holds the chain; vmm-gfx answers
+ * MAP_REPLY with one descriptor, the only one that ever crosses the
+ * socket, and only that way: -R is the one socket of the VMM that takes
+ * descriptors.  After setup the io thread reads it with recvmsg alone,
+ * room for one descriptor; the setup's CAPSET is read with read(2), which
+ * drops any descriptor.  The descriptor must be a dma-buf, or a memfd
+ * sealed against shrinking and growing, at least the blob's size; it is
+ * mapped MAP_FIXED_NOREPLACE into the host-visible region's address
+ * space, which is kept free for it between two PROT_NONE guard pages,
+ * made a memslot, and closed.  The VMM never touches the mapped memory:
+ * the guest does, through KVM.  UNMAP_BLOB, the blob's RESOURCE_UNREF, a
+ * reset and the device's stop delete the memslot and unmap it; the
+ * device's end does not (gfx_end).
  *
  * A vmm-gfx that fails at setup -- hangs up, gives no CAPSET in time, or
- * one the VMM refuses -- costs the guest its GPU, not its boot (decision
- * 11): the device serves the no-GPU path instead, and -R and -E are
- * closed before the guest runs.  -E is the end pipe's write end, which
- * the device closes as it ends, so the monitor learns of it.
+ * one the VMM refuses -- costs the guest its GPU, not its boot: the
+ * device serves the no-GPU path instead, and -R and -E are closed before
+ * the guest runs.  -E is the end pipe's write end, which the device
+ * closes as it ends, so the monitor learns of it.
  *
  * Served as the disk is: on the vcpu that wrote QueueNotify, under the
  * device's mutex.  The ring is the guest's and hostile: each chain's
@@ -78,11 +78,11 @@
  * send buffer and then takes the chains a full buffer left on the ring,
  * and ends the device when a chain is held 10 seconds.  No vcpu waits on
  * vmm-gfx.  A vmm-gfx that breaks the protocol, hangs up or stops
- * answering ends the device, not the VM (decision 7): NEEDS_RESET, every
- * held chain answered ERR_UNSPEC, the socket closed, one line said.  The
- * guest's kernel never resets the device, so an ended device still takes
- * every chain and answers it ERR_UNSPEC at once, its fence echoed: no
- * guest thread waits for ever on a ring nobody reads.
+ * answering ends the device, not the VM: NEEDS_RESET, every held chain
+ * answered ERR_UNSPEC, the socket closed, one line said.  The guest's
+ * kernel never resets the device, so an ended device still takes every
+ * chain and answers it ERR_UNSPEC at once, its fence echoed: no guest
+ * thread waits for ever on a ring nobody reads.
  */
 
 #define _GNU_SOURCE	/* pipe2(2), F_GET_SEALS, MAP_FIXED_NOREPLACE */
@@ -129,7 +129,7 @@
 #define VGPU_PATH_NCTX	1
 #define VGPU_PATH_VENUS	2
 
-/* Bounds (doc/design-vm-gpu.md, "Bounds"). */
+/* Bounds. */
 #define VGPU_RES_MAX		64		/* 2D resources a VM */
 #define VGPU_DIM_MAX		8192
 #define VGPU_RES_BYTES_MAX	(64ULL << 20)
@@ -562,7 +562,7 @@ blob_del(struct vgpu_dev *vg, uint32_t at)
  * longer reaches it, then its range unmapped and free address space
  * again; its blob unmapped.  A memslot KVM will not delete is said: the
  * range is unmapped all the same, and a guest access to it then fails
- * KVM_RUN (Risk 5).
+ * KVM_RUN.
  */
 static void
 map_drop(struct vgpu_dev *vg, uint32_t i)
@@ -780,7 +780,7 @@ cmd_attach(struct vgpu_dev *vg, struct vm *vm, const uint8_t *c, uint32_t clen,
 		memcpy(&e, c + sizeof(*a) + (size_t)i * sizeof(e), sizeof(e));
 		if (e.length == 0)
 			return (VGPU_RESP_ERR_INVALID_PARAMETER);
-		/* Outside guest RAM: the guest lied (decision 6). */
+		/* Outside guest RAM: the guest lied. */
 		if (vm_gpa(vm, e.addr, e.length) == NULL) {
 			*hostile = 1;
 			return (VGPU_RESP_ERR_INVALID_PARAMETER);
@@ -1133,7 +1133,7 @@ tl_answer(struct vgpu_dev *vg, struct vm *vm, struct vgpu_tl *tl)
 }
 
 /*
- * vmm-gfx failed the device (decision 7): it ends, not the VM.
+ * vmm-gfx failed the device: it ends, not the VM.
  * NEEDS_RESET, every held chain answered ERR_UNSPEC, nothing more sent,
  * the io thread told to close the socket and the end pipe, one line
  * said; each chain after is answered ERR_UNSPEC as it comes (chain_3d).
@@ -1311,14 +1311,14 @@ cmd_ctx_res(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h,
 }
 
 /*
- * RESOURCE_CREATE_BLOB: host memory only (decision 5).  A blob of guest
- * memory -- GUEST, HOST3D_GUEST, GUEST_VRAM, a type not known, or HOST3D
- * with scatter entries -- is refused, counted, said once, and nothing of
- * it is sent, not an entry read: vmm-gfx never gets guest RAM.  (A fenced
- * one is still held behind its FENCE, which carries ids alone: fences
- * signal in order.)  Then a live context, a new id, flags within MAPPABLE
- * and SHAREABLE, whole pages within the bound; the chain waits for the
- * reply, the blob's id in *obj.
+ * RESOURCE_CREATE_BLOB: host memory only.  A blob of guest memory --
+ * GUEST, HOST3D_GUEST, GUEST_VRAM, a type not known, or HOST3D with
+ * scatter entries -- is refused, counted, said once, and nothing of it is
+ * sent, not an entry read: vmm-gfx never gets guest RAM.  (A fenced one
+ * is still held behind its FENCE, which carries ids alone: fences signal
+ * in order.)  Then a live context, a new id, flags within MAPPABLE and
+ * SHAREABLE, whole pages within the bound; the chain waits for the reply,
+ * the blob's id in *obj.
  */
 static uint32_t
 cmd_blob(struct vgpu_dev *vg, const struct vgpu_ctrl_hdr *h, const uint8_t *c,
@@ -2266,14 +2266,13 @@ io_thread(void *arg)
  * -1: the monitor gave a socket it never makes.  Then HELLO with the
  * path's capset, and vmm-gfx's CAPSET within 5 seconds, of that id and
  * its length; a Venus capset that holds any byte of use_guest_vram set
- * asks for guest VRAM, and is refused: vmm-gfx gets no guest RAM
- * (decision 5).  A vmm-gfx that fails here is 1: the device falls
- * through to the no-GPU path (decision 11); a gfx VM slot's is dead
- * (doc/design-gfx-vm.md, decision 33).  The CAPSET is read with
- * read(2), which drops any descriptor beside it.  The capset is cached:
- * no guest query waits on vmm-gfx.  In two halves, so the gfx VM's four
- * devices send their HELLOs first and wait for the CAPSETs together, to
- * one deadline end.
+ * asks for guest VRAM, and is refused: vmm-gfx gets no guest RAM.  A
+ * vmm-gfx that fails here is 1: the device falls through to the no-GPU
+ * path; a gfx VM slot's is dead.  The CAPSET is read with read(2),
+ * which drops any descriptor beside it.  The capset is cached: no guest
+ * query waits on vmm-gfx.  In two halves, so the gfx VM's four devices
+ * send their HELLOs first and wait for the CAPSETs together, to one
+ * deadline end.
  */
 static int
 gfx_hello(struct vgpu_dev *vg, int fd, uint32_t capset)
@@ -2458,8 +2457,8 @@ vgs_init(void)
 
 /*
  * An MMIO exit: 1 inside an instance's window and handled, 0 not ours.
- * The windows are back to back (decision 36): the address names the
- * instance, and only its lock is taken.
+ * The windows are back to back: the address names the instance, and
+ * only its lock is taken.
  */
 int
 vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
@@ -2606,16 +2605,15 @@ vgpu_start(struct vm *vm, const char *path, int fd, int efd)
 }
 
 /*
- * -Y: the gfx VM's slots' devices (doc/design-gfx-vm.md, decisions 33
- * and 35), instance n slot n + 1's, each on the native context path to
- * its dom0 vmm-gfx: rfd[n] its socket, efd[n] its end pipe; ffd[n], its
- * frame channel, checked here and then the trunk's (vcon_frames,
- * decision 41).  No scanout, no 2D, no pixel
- * window.  Every HELLO goes first, then the CAPSETs are waited for to
- * one deadline: four slow vmm-gfx cost 5 seconds, not 20.  A slot whose
- * vmm-gfx fails there is dead, its descriptors closed: its guest driver
- * finds NEEDS_RESET, and it never falls back to 2D.  0, every device on
- * its path or dead, the descriptors then the devices'; -1, a socket the
+ * -Y: the gfx VM's slots' devices, instance n slot n + 1's, each on the
+ * native context path to its dom0 vmm-gfx: rfd[n] its socket, efd[n]
+ * its end pipe; ffd[n], its frame channel, checked here and then the
+ * trunk's (vcon_frames).  No scanout, no 2D, no pixel window.  Every
+ * HELLO goes first, then the CAPSETs are waited for to one deadline:
+ * four slow vmm-gfx cost 5 seconds, not 20.  A slot whose vmm-gfx fails
+ * there is dead, its descriptors closed: its guest driver finds
+ * NEEDS_RESET, and it never falls back to 2D.  0, every device on its
+ * path or dead, the descriptors then the devices'; -1, a socket the
  * monitor never makes or no thread, said: the caller exits, the slots
  * before the one that failed holding theirs.
  */
@@ -2708,8 +2706,8 @@ hv_make(uint8_t **hvp)
  * brk, which grows up until it meets a mapping, stops at a low guard.
  * Last, so no thread's stack lands in one.  Each served instance's -R
  * number into gfx[], for the filter's tail; an instance serves no 3D path
- * on the no-GPU path and when it has ended (decision 7).  How many, or -1
- * when an address space is not there to have, said.
+ * on the no-GPU path and when it has ended.  How many, or -1 when an
+ * address space is not there to have, said.
  */
 int
 vgpu_region(int *gfx)
@@ -2776,17 +2774,16 @@ vgpu_stop(void)
 }
 
 /*
- * The trunk's look at the slots' devices (vmm/vgpu_trunk.h, vgt_ops;
- * doc/design-gfx-vm.md, decision 43), on the console's thread with the
- * trunk's lock held, each device's taken after it.  slot is 1 to
- * VGPU_DEVS, instance slot - 1.  A blob of the table is HOST3D: cmd_blob
- * refuses every other kind.  Both the blob and the context it was made
- * in must be made after the ADD's mark: a blob id names an object of its
- * context in vmm-gfx, so a new resource in a context older than the
- * client could name memory a client before it had.  A G may be larger
- * than the client's MAP: anv puts its compression data behind the memory
- * on Meteor Lake and later (alloc_aux_tt_mem), and the client maps only
- * its own size of it (doc/design-gfx-vm.md, decision 43).
+ * The trunk's look at the slots' devices (vmm/vgpu_trunk.h, vgt_ops),
+ * on the console's thread with the trunk's lock held, each device's
+ * taken after it.  slot is 1 to VGPU_DEVS, instance slot - 1.  A blob of
+ * the table is HOST3D: cmd_blob refuses every other kind.  Both the blob
+ * and the context it was made in must be made after the ADD's mark: a
+ * blob id names an object of its context in vmm-gfx, so a new resource
+ * in a context older than the client could name memory a client before
+ * it had.  A G may be larger than the client's MAP: anv puts its
+ * compression data behind the memory on Meteor Lake and later
+ * (alloc_aux_tt_mem), and the client maps only its own size of it.
  */
 static uint64_t
 slot_mark(uint32_t slot)
@@ -2823,7 +2820,7 @@ slot_gem(uint32_t slot, uint32_t res, uint64_t size,
 	return (rv);
 }
 
-/* An EXPORT's G (decision 55): SHAREABLE, of any size. */
+/* An EXPORT's G: SHAREABLE, of any size. */
 static int
 slot_exp(uint32_t slot, uint32_t res, uint64_t mark)
 {

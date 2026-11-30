@@ -15,12 +15,12 @@
  */
 
 /*
- * gfx -- vmm-gfx's server (doc/design-vmm-gfx.md, "Serving the wire"):
- * the wire of vmm/vgpu_wire.h on one side; on the other, virglrenderer's
- * public API for native context, and vkr's, as the render server's state
- * code calls it, for Venus (decision 9).  The path is -G's, one for the
- * life of the process.  It never sees a virtqueue, a guest address or
- * guest RAM: what comes is ids, sizes and command bytes the VMM copied.
+ * gfx -- vmm-gfx's server: the wire of vmm/vgpu_wire.h on one side; on
+ * the other, virglrenderer's public API for native context, and vkr's,
+ * as the render server's state code calls it, for Venus.  The path is
+ * -G's, one for the life of the process.  It never sees a virtqueue, a
+ * guest address or guest RAM: what comes is ids, sizes and command bytes
+ * the VMM copied.
  *
  * One message is read at a time, checked with vgw_check, and run to its
  * end before the next is read, so every message is done in the order
@@ -34,9 +34,9 @@
  * signaled at once.  A CTX_CREATE of the same slot, or a BLOB_CREATE or
  * RES_UNREF of the same id, clears it.  Only a message that fails
  * vgw_check, or names an id never named, ends the server: that is a
- * broken VMM (decision 7).  Blob tombstones are bounded as the wire says:
- * one older than VGW_HOLD_MAX creates can no longer be named, and those
- * go when the table of them fills.
+ * broken VMM.  Blob tombstones are bounded as the wire says: one older
+ * than VGW_HOLD_MAX creates can no longer be named, and those go when
+ * the table of them fills.
  *
  * Fences.  virglrenderer calls fence_cb from its own threads, one for
  * each native-context timeline.  It never blocks: under the mutex it
@@ -55,50 +55,49 @@
  * kept, with its kind, cache type and creating context: MAP sends a copy,
  * and an attach to another context imports it there.  The creating
  * context's own attach and detach make no call: a second import of the
- * id there would add a second record of it (decision 9).  A memfd vkr
- * makes is never sealed; it is sealed here, as the render server's proxy
- * seals it, before the BLOB_CREATE is answered.  The descriptors the
- * blobs hold, here and in vkr, are counted, and kept GFX_FD_SLACK short
- * of the table's limit (gfx.h).  In the gfx VM's build every one is a
- * dma-buf of the slot's device, its ring and streams too (vkr's own
- * memory there is anv's), and MAP sends no copy: it sends G, the
- * resource the blob is on that device, for dom0 to make the client's
- * descriptor from (doc/design-gfx-vm.md, decisions 37 and 52).
+ * id there would add a second record of it.  A memfd vkr makes is never
+ * sealed; it is sealed here, as the render server's proxy seals it,
+ * before the BLOB_CREATE is answered.  The descriptors the blobs hold,
+ * here and in vkr, are counted, and kept GFX_FD_SLACK short of the
+ * table's limit (gfx.h).  In the gfx VM's build every one is a dma-buf of
+ * the slot's device, its ring and streams too (vkr's own memory there is
+ * anv's), and MAP sends no copy: it sends G, the resource the blob is on
+ * that device, for dom0 to make the client's descriptor from.
  *
- * The frame channel (vmm/vgpu_frame.h, doc/design-vm-frames.md), when
- * -F gives one: the compositor's EXPORT of a guest's buffer by its
- * resource id, answered with its dma-buf.  It is polled with the wire,
- * one message read at a time between the wire's, each run to its end.
- * The id is the guest's word, through the compositor: one that names no
- * live blob is answered, never the server's end.  A message that fails
- * vgf_check, or a hang-up, closes the channel alone; the wire is served
- * on.  Only a live SHAREABLE blob whose descriptor is a dma-buf is
- * exported, its pages faulted in first, as MAP's are, so they are
- * charged to vmm-gfx; no record of an export is kept.
+ * The frame channel (vmm/vgpu_frame.h), when -F gives one: the
+ * compositor's EXPORT of a guest's buffer by its resource id, answered
+ * with its dma-buf.  It is polled with the wire, one message read at a
+ * time between the wire's, each run to its end.  The id is the guest's
+ * word, through the compositor: one that names no live blob is
+ * answered, never the server's end.  A message that fails vgf_check, or
+ * a hang-up, closes the channel alone; the wire is served on.  Only a
+ * live SHAREABLE blob whose descriptor is a dma-buf is exported, its
+ * pages faulted in first, as MAP's are, so they are charged to vmm-gfx;
+ * no record of an export is kept.
  *
- * A gfx VM slot's vmm-gfx (-S, gfx_set_slot; doc/design-gfx-vm.md,
- * decision 40) takes MAPX on that channel instead, from the gfx VM's
- * VMM, and never EXPORT: a live MAPPABLE blob of at least the size, its
- * dma-buf made as MAP makes it, the size's pages faulted in, with its cache
- * type, for a client of the gfx VM to map.  A channel that is not a
- * slot's closes at a MAPX, as a slot's does at an EXPORT.
+ * A gfx VM slot's vmm-gfx (-S, gfx_set_slot) takes MAPX on that channel
+ * instead, from the gfx VM's VMM, and never EXPORT: a live MAPPABLE blob of
+ * at least the size, its dma-buf made as MAP makes it, the size's pages
+ * faulted in, with its cache type, for a client of the gfx VM to map.  A
+ * channel that is not a slot's closes at a MAPX, as a slot's does at an
+ * EXPORT.
  *
- * The screen's vmm-gfx (-I, gfx_set_screen; doc/design-gfx-all-vm.md,
- * decisions 5 and 11) has a third socket, the import channel, whose end
- * alone takes descriptors: swm-wl's IMPORT of a dma-buf it checked, by
- * an id of its own, and its DROP.  Each IMPORT is checked here again,
- * by itself: exactly one descriptor and no control data cut, a dma-buf
- * by fstatfs, its lseek size IMPORT's; its exporter is swm-wl's check
- * alone.  Anything else, or a DROP of an id not held, closes the import
- * channel alone, as the frame channel closes.  The table of
- * imports keeps the dma-buf's descriptor by id, at most VGF_IMPORTS_MAX.
- * virglrenderer takes one, once (imp_take), when the guest makes a blob
- * of blob id id | VGF_IMPORT_BLOB, and imports it into the context's
- * i915 file (virglrenderer.patch).  DROP unreferences that blob, so the
- * guest's resource id is dead to it and a later SUBMIT naming it is
- * refused, keeps it as a tombstone for the guest's own RES_UNREF, and
- * closes the descriptor.  EXPORT and MAP refuse an import.  The screen
- * serves one guest context: a second CTX_CREATE is refused.
+ * The screen's vmm-gfx (-I, gfx_set_screen) has a third socket, the
+ * import channel, whose end alone takes descriptors: swm-wl's IMPORT of
+ * a dma-buf it checked, by an id of its own, and its DROP.  Each IMPORT
+ * is checked here again, by itself: exactly one descriptor and no
+ * control data cut, a dma-buf by fstatfs, its lseek size IMPORT's; its
+ * exporter is swm-wl's check alone.  Anything else, or a DROP of an id
+ * not held, closes the import channel alone, as the frame channel
+ * closes.  The table of imports keeps the dma-buf's descriptor by id, at
+ * most VGF_IMPORTS_MAX.  virglrenderer takes one, once (imp_take), when
+ * the guest makes a blob of blob id id | VGF_IMPORT_BLOB, and imports it
+ * into the context's i915 file (virglrenderer.patch).  DROP unreferences
+ * that blob, so the guest's resource id is dead to it and a later SUBMIT
+ * naming it is refused, keeps it as a tombstone for the guest's own
+ * RES_UNREF, and closes the descriptor.  EXPORT and MAP refuse an
+ * import.  The screen serves one guest context: a second CTX_CREATE is
+ * refused.
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -160,13 +159,10 @@
  * anv's driconf option, set in the environment before vkr starts: memory
  * allocated for one image with COLOR_ATTACHMENT usage (a dedicated
  * allocation), exported and not WSI's, gets a write fence from each draw
- * (Mesa's src/intel/vulkan/anv_device.c:1795-1815;
- * doc/design-vm-frames.md, "Venus's write fences").  Other memory gets
+ * (Mesa's src/intel/vulkan/anv_device.c:1795-1815).  Other memory gets
  * none.  A constant, not a setting.
  */
 #define GFX_IMPLICIT_SYNC	"anv_external_memory_implicit_sync"
-
-/* An import's check (decision 5): a dma-buf. */
 
 _Static_assert((GFX_BLOB_HASH & (GFX_BLOB_HASH - 1)) == 0,
     "the blob table is not a power of two");
@@ -512,9 +508,9 @@ import_reply(uint64_t seq, uint32_t code, uint32_t id)
 }
 
 /*
- * IMPORT's descriptor, checked by itself (decision 5): a dma-buf whose
- * lseek size is size.  Its exporter is swm-wl's check alone: its name is
- * in /proc, which this root has none of.  0, or -1.
+ * IMPORT's descriptor, checked by itself: a dma-buf whose lseek size is
+ * size.  Its exporter is swm-wl's check alone: its name is in /proc,
+ * which this root has none of.  0, or -1.
  */
 static int
 imp_check(int fd, uint64_t size)
@@ -896,11 +892,10 @@ static const struct vkr_renderer_callbacks gfx_vkr_cbs = {
 
 /*
  * Venus's probe: vkr's capset is a static table that proves nothing of
- * the driver (doc/design-vmm-gfx.md, "The probe").  So an anv instance
- * with no extension is made, and among its physical devices one must sit
- * on the render node of fd, by its DRM render major and minor
- * (VK_EXT_physical_device_drm).  The instance is destroyed again.  0, or
- * -1 said.
+ * the driver.  So an anv instance with no extension is made, and among
+ * its physical devices one must sit on the render node of fd, by its DRM
+ * render major and minor (VK_EXT_physical_device_drm).  The instance is
+ * destroyed again.  0, or -1 said.
  */
 static int
 venus_probe(int fd)
@@ -1088,7 +1083,7 @@ hello(const uint8_t *buf)
 #else
 	{
 		virgl_set_log_callback(virgl_log_cb, NULL, NULL);
-		/* The screen role, before the first context (decision 5). */
+		/* The screen role, before the first context. */
 		if (g.screen)
 			virgl_renderer_screen_role(imp_take);
 		if (virgl_renderer_init(NULL, VIRGL_RENDERER_NO_VIRGL |
@@ -1153,8 +1148,8 @@ ctx_create(const uint8_t *buf)
 	c->handle = m.ctx;
 	/*
 	 * The screen's context is i915's native context and no other: this
-	 * vmm-gfx has Venus until Mesa leaves it (doc/design-gfx-all-vm.md),
-	 * and the screen's role never reaches it (decision 19).
+	 * vmm-gfx carries Venus until Mesa leaves it, and the screen's role
+	 * never reaches it.
 	 */
 	if (g.screen && m.capset != VGPU_CAPSET_DRM) {
 		g.st.refused++;
@@ -1166,7 +1161,7 @@ ctx_create(const uint8_t *buf)
 		g.st.refused++;
 		return (reply(m.hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER));
 	}
-	/* The screen serves one guest context (decision 3). */
+	/* The screen serves one guest context. */
 	if (g.screen && ctx_live() != 0) {
 		g.st.refused++;
 		return (reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC));
@@ -1660,12 +1655,12 @@ map_blob(const uint8_t *buf, struct vgw_map *m, int *rv)
 
 #ifdef GFXVM
 /*
- * The gfx VM's (doc/design-gfx-vm.md, decision 52): G, the blob's
- * resource on the slot's device, found at its first MAP and kept.  vkr's
- * dma-buf of it is imported into the slot's node (PRIME: the GEM object
- * anv made, a handle of this file's), the handle's resource read
- * (RESOURCE_INFO), and the handle closed: vkr's dma-buf keeps the object
- * and its resource while the blob lives.  0, or -1: no G.
+ * The gfx VM's: G, the blob's resource on the slot's device, found at
+ * its first MAP and kept.  vkr's dma-buf of it is imported into the
+ * slot's node (PRIME: the GEM object anv made, a handle of this file's),
+ * the handle's resource read (RESOURCE_INFO), and the handle closed:
+ * vkr's dma-buf keeps the object and its resource while the blob lives.
+ * 0, or -1: no G.
  */
 static int
 blob_gem(struct gfx_blob *b)
@@ -1693,9 +1688,9 @@ blob_gem(struct gfx_blob *b)
 
 /*
  * The gfx VM's MAP: answered with MAP_GEM, G and the size, and no
- * descriptor (decisions 34 and 39); dom0 makes the client's from G
- * (decision 37).  Every blob vkr makes on this build is a dma-buf: one
- * that is not, or whose G cannot be read, is a MAP_REPLY not OK.
+ * descriptor; dom0 makes the client's from G.  Every blob vkr makes on
+ * this build is a dma-buf: one that is not, or whose G cannot be read,
+ * is a MAP_REPLY not OK.
  */
 static int
 map(const uint8_t *buf)
@@ -1724,10 +1719,10 @@ map(const uint8_t *buf)
 }
 
 /*
- * The gfx VM's EXPORT, its agent's (decision 54): a frame buffer the
- * compositor named, R, answered with EXPORT_GEM, its code and G, and no
+ * The gfx VM's EXPORT, its agent's: a frame buffer the compositor
+ * named, R, answered with EXPORT_GEM, its code and G, and no
  * descriptor, as MAP is with MAP_GEM; dom0 makes the compositor's
- * dma-buf from G (decision 55).  As dom0's EXPORT: an id never named,
+ * dma-buf from G.  As the frame channel's EXPORT: an id never named,
  * a tombstone or a blob gone, UNKNOWN; not SHAREABLE, or not a dma-buf,
  * KIND; G not read, FAILED.  Only the reply's send can fail this.
  */
@@ -1787,7 +1782,7 @@ map(const uint8_t *buf)
 
 	if ((b = map_blob(buf, &m, &rv)) == NULL)
 		return (rv);
-	/* An import is never mapped (decision 5). */
+	/* An import is never mapped. */
 	if (b->import != 0)
 		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
 	if (virgl_renderer_resource_get_map_info(m.res, &info) != 0 ||
@@ -1824,9 +1819,9 @@ map(const uint8_t *buf)
  * tombstone or a blob gone: UNKNOWN.  Not SHAREABLE, or a descriptor
  * not a dma-buf (a memfd, as native context's shared page is; a Venus
  * memfd or opaque descriptor): KIND.  An export or a fault-in that
- * fails: FAILED.  A gfx VM slot's EXPORTX the same (decision 55), its
- * reply EXPORTX_REPLY (type), the two of one shape.
- * Only the reply's send can fail this: -1, errno says why.
+ * fails: FAILED.  A gfx VM slot's EXPORTX the same, its reply
+ * EXPORTX_REPLY (type), the two of one shape.  Only the reply's send can
+ * fail this: -1, errno says why.
  */
 static int
 frame_export(const uint8_t *buf, uint32_t rtype)
@@ -1841,7 +1836,7 @@ frame_export(const uint8_t *buf, uint32_t rtype)
 	if ((b = blob_find(m.res, NULL)) == NULL || !b->live)
 		return (export_reply(rtype, m.hdr.seq, VGF_UNKNOWN, m.res,
 		    -1));
-	/* An import never goes back to dom0 (decision 5). */
+	/* An import never goes back to dom0. */
 	if (!(b->flags & VGPU_BLOB_FLAG_SHAREABLE) || b->import != 0)
 		return (export_reply(rtype, m.hdr.seq, VGF_KIND, m.res,
 		    -1));
@@ -1863,14 +1858,13 @@ frame_export(const uint8_t *buf, uint32_t rtype)
 }
 
 /*
- * MAPX, a gfx VM slot's VMM's (decision 40): the dma-buf of a live
- * MAPPABLE blob of at least the size, with its cache type, made as MAP
- * makes its descriptor, the size's pages faulted in.  The blob may be
- * larger: anv puts its compression data behind a client's memory on
- * Meteor Lake and later, and the client maps its own size alone
- * (doc/design-gfx-vm.md, decision 40).  An id never named or a blob
- * gone: UNKNOWN; not MAPPABLE, no size, a larger one, or no dma-buf: KIND;
- * the export or the fault-in failed: FAILED.
+ * MAPX, a gfx VM slot's VMM's: the dma-buf of a live MAPPABLE blob of at
+ * least the size, with its cache type, made as MAP makes its descriptor,
+ * the size's pages faulted in.  The blob may be larger: anv puts its
+ * compression data behind a client's memory on Meteor Lake and later, and
+ * the client maps its own size alone.  An id never named or a blob gone:
+ * UNKNOWN; not MAPPABLE, no size, a larger one, or no dma-buf: KIND; the
+ * export or the fault-in failed: FAILED.
  */
 static int
 frame_mapx(const uint8_t *buf)
@@ -1891,7 +1885,7 @@ frame_mapx(const uint8_t *buf)
 	 * object's type only once virglrenderer maps it, which this server
 	 * never asks, so a mode the guest sets after its MAP (Mesa's
 	 * GEM_SET_MMAP_MODE comes async) would give the client another type
-	 * than the guest's own map has (doc/design-gfx-vm.md, decision 52).
+	 * than the guest's own map has.
 	 */
 	if (b->cache != 0)
 		info = b->cache;
@@ -2051,7 +2045,7 @@ gfx_start(int fd, int ffd, uint32_t capset, const char *name)
 #ifndef GFXVM
 	/*
 	 * dom0's: native context alone, the screen's too; Venus runs in the
-	 * gfx VM (doc/design-gfx-all-vm.md).
+	 * gfx VM.
 	 */
 	if (capset != VGPU_CAPSET_DRM) {
 		gfx_log("dom0's vmm-gfx serves native context alone, not "

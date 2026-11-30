@@ -91,14 +91,13 @@
 #define BUS_MINOR_GPU_FRAME	6
 /*
  * The minor of dom0 buffers: a session of it picks a modifier (BUF_PICK)
- * and renders into the buffers dom0 gives it (BUF_GIVE), never its own
- * (doc/design-dom0-buffers.md).
+ * and renders into the buffers dom0 gives it (BUF_GIVE), never its own.
  */
 #define BUS_MINOR_GPU_GIVE	7
 /*
- * The minor of the scene (doc/design-gfx-all-vm.md): dom0
- * sends the screen what to draw (SCREEN_OUTPUT, SRC_ADD, SRC_DROP,
- * SCENE_ITEMS, SCENE).  Only to the screen, never to a session.
+ * The minor of the scene: dom0 sends the screen what to draw
+ * (SCREEN_OUTPUT, SRC_ADD, SRC_DROP, SCENE_ITEMS, SCENE).  Only to
+ * the screen, never to a session.
  */
 #define BUS_MINOR_SCENE		9
 
@@ -179,19 +178,19 @@
 #define BUS_MSG_SHM_DESTROY	0x0401	/* unmap region */
 
 /*
- * GPU buffers, between dom0 and a container session at minor 5 or more
- * (doc/design-containers-gpu.md): the session's composited frames as
- * dma-bufs dom0 shows in place.  BUF_FORMATS (to the session) opens an
- * epoch: its size and the modifiers dom0 can import, n 0 for none (the
- * session copies).  BUF_ADD (to dom0, the dma-buf's fd beside it) gives
- * a buffer of that epoch a serial; BUF_FRAME names the serial of a
- * finished frame and its damage; BUF_REMOVE takes a serial back; and
- * BUF_RELEASE (to the session) hands back the serials dom0 no longer
- * shows.  At minor 7 dom0 makes the buffers: BUF_PICK (to dom0) names
- * the one modifier of the epoch the session renders, and BUF_GIVE (to
- * the session, the dma-buf's fd beside it, BUF_ADD's payload) gives it
- * each buffer of the epoch and its serial; the session sends no BUF_ADD.
- * Fixed sizes, every field bounded: the validators below.
+ * GPU buffers, between dom0 and a container session at minor 5 or more:
+ * the session's composited frames as dma-bufs dom0 shows in place.
+ * BUF_FORMATS (to the session) opens an epoch: its size and the
+ * modifiers dom0 can import, n 0 for none (the session copies).  BUF_ADD
+ * (to dom0, the dma-buf's fd beside it) gives a buffer of that epoch a
+ * serial; BUF_FRAME names the serial of a finished frame and its damage;
+ * BUF_REMOVE takes a serial back; and BUF_RELEASE (to the session) hands
+ * back the serials dom0 no longer shows.  At minor 7 dom0 makes the
+ * buffers: BUF_PICK (to dom0) names the one modifier of the epoch the
+ * session renders, and BUF_GIVE (to the session, the dma-buf's fd beside
+ * it, BUF_ADD's payload) gives it each buffer of the epoch and its
+ * serial; the session sends no BUF_ADD.  Fixed sizes, every field
+ * bounded: the validators below.
  */
 #define BUS_MSG_BUF_FORMATS	0x0410	/* dom0 -> session */
 #define BUS_MSG_BUF_ADD		0x0411	/* session -> dom0, a dma-buf fd */
@@ -202,13 +201,12 @@
 #define BUS_MSG_BUF_GIVE	0x0416	/* dom0 -> session, a dma-buf fd */
 
 /*
- * The scene (doc/design-gfx-all-vm.md, "The scene"), between
- * dom0 and the screen, which composites every output's frame:
- * SCREEN_OUTPUT opens an output's epoch, as BUF_FORMATS a session's (its
- * size and the modifiers dom0 shows; epochs are unique across outputs,
- * so a BUF_ADD's epoch names its output); SRC_ADD gives the screen a
- * source to draw by id, its dma-buf or a read-only memfd beside it;
- * SRC_DROP takes it back; a frame is SCENE_ITEMS, up to
+ * The scene, between dom0 and the screen, which composites every
+ * output's frame: SCREEN_OUTPUT opens an output's epoch, as BUF_FORMATS
+ * a session's (its size and the modifiers dom0 shows; epochs are unique
+ * across outputs, so a BUF_ADD's epoch names its output); SRC_ADD gives
+ * the screen a source to draw by id, its dma-buf or a read-only memfd
+ * beside it; SRC_DROP takes it back; a frame is SCENE_ITEMS, up to
  * BUS_SCENE_CHUNK items each, in order, then SCENE, its count and its
  * damage.  The screen answers with BUF_ADD and BUF_FRAME, as a session.
  * Fixed sizes, every field bounded: the validators below.
@@ -237,12 +235,11 @@
  * The receiver, the net VM's agent: an ADD whose tag is past the ports,
  * or one it holds (the sender sends DEL first, so a lost DEL shows), or
  * whose address is not its tag's plan, or whose reach is none of the
- * three, is refused and logged, with no reply; refusing an address the
- * uplink's lease meets is stage 3's.
+ * three, is refused and logged, with no reply.  An address the uplink's
+ * lease meets is taken as any other.
  * Every valid DEL -- a tag within the switch's ports -- held or not, is
- * answered with one DROPPED once no
- * state keyed on the tag or its /30 remains -- its device, address,
- * routes and neighbours today, and from stage 3 its conntrack and NAT --
+ * answered with one DROPPED once no state keyed on the tag or its /30
+ * remains -- its device, address, routes, neighbours, conntrack and NAT --
  * so a slot or an address that comes back inherits no one's flows, and a
  * replay to a fresh net VM, which holds nothing, is only ADDs.  It keeps
  * IPv6 off on each port's VLAN until a record carries IPv6, a type of its
@@ -482,7 +479,7 @@ struct bus_surface_close {
  * BUS_MSG_FRAME_DAMAGE — full composited output frame, at buf_offset in
  * the shared region: 0, or one frame's bytes on, when the session
  * alternates two frames there so that it never writes the one it last
- * named (doc/design-vfio-copyout.md, decision 16).
+ * named.
  */
 struct bus_frame_damage {
 	uint64_t	buf_offset;	/* offset into shared region */
@@ -643,9 +640,9 @@ struct bus_buf_release {
 #define BUS_SRC_DMABUF		1
 #define BUS_SRC_SHM		2
 /*
- * An import (doc/design-gfx-all-vm.md, decision 5): no descriptor, the id
- * one dom0 imported into the screen's vmm-gfx, 1 to 2^31 - 1, and size
- * the dma-buf's, IMPORT's, a multiple of the page.
+ * An import: no descriptor, the id one dom0 imported into the screen's
+ * vmm-gfx, 1 to 2^31 - 1, and size the dma-buf's, IMPORT's, a multiple
+ * of the page.
  */
 #define BUS_SRC_IMPORT		3
 #define BUS_SRC_IMPORT_MAX	(1ULL << 31)	/* ids 1 to 2^31 - 1 */

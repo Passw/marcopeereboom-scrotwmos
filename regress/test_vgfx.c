@@ -17,8 +17,7 @@
 /*
  * test_vgfx -- vmm-gfx's server (bin/vmm-gfx/gfx.c) on a fake
  * virglrenderer (regress/vgfx_virgl.c, every call recorded), and its
- * seccomp list (bin/vmm-gfx/seccomp_gfx.c) on this kernel
- * (doc/design-vmm-gfx.md, the Tests table's row 2).
+ * seccomp list (bin/vmm-gfx/seccomp_gfx.c) on this kernel.
  *
  * Each case runs the server in a child of its own, as vmm-gfx runs, its
  * list installed at HELLO; this process is the VMM on the other end of
@@ -1106,8 +1105,7 @@ srv_fds(void)
 
 
 /*
- * The frame channel (doc/design-vm-frames.md, the Tests table's row 1):
- * this process the compositor on the other end of -F too.
+ * The frame channel: this process the compositor on the other end of -F too.
  */
 
 /* An EXPORT of res sent, its reply's code; 0 not one of res, whole. */
@@ -1194,9 +1192,9 @@ memfd_of(uint64_t size, int seals)
 }
 
 /*
- * dom0's vmm-gfx serves native context alone (doc/design-gfx-all-vm.md):
- * on Venus the server does not start, nothing is called, and it
- * says why.  Venus runs in the gfx VM's build.
+ * dom0's vmm-gfx serves native context alone: on Venus the server does
+ * not start, nothing is called, and it says why.  Venus runs in the gfx
+ * VM's build.
  */
 static void
 test_no_venus(void)
@@ -1329,7 +1327,7 @@ mapx(uint32_t res, uint64_t size, struct vgf_mapx_reply *r, int *fd)
 	return (r->code);
 }
 
-/* An EXPORTX of res sent (decision 55): its reply's code, 0 none whole. */
+/* An EXPORTX of res sent: its reply's code, 0 none whole. */
 static uint32_t
 exportx(uint32_t res, int *fd)
 {
@@ -1376,12 +1374,12 @@ slot_on(void)
 }
 
 /*
- * A gfx VM slot's vmm-gfx (-S; doc/design-gfx-vm.md, decision 40), on
- * native context: MAPX answered with a MAPPABLE blob's dma-buf of exactly
- * the size, its pages faulted in, and its cache type; every other blob
- * refused; EXPORTX answered with a SHAREABLE blob's dma-buf, as EXPORT
- * is (decision 55); an EXPORT on its channel closes it.  And MAPX or
- * EXPORTX on a channel that is not a slot's closes it too.
+ * A gfx VM slot's vmm-gfx (-S), on native context: MAPX answered with a
+ * MAPPABLE blob's dma-buf of exactly the size, its pages faulted in, and
+ * its cache type; every other blob refused; EXPORTX answered with a
+ * SHAREABLE blob's dma-buf, as EXPORT is; an EXPORT on its channel
+ * closes it.  And MAPX or EXPORTX on a channel that is not a slot's
+ * closes it too.
  */
 static void
 test_mapx(void)
@@ -1427,7 +1425,7 @@ test_mapx(void)
 	fd = -1;
 	/*
 	 * Its VM's own MAP of it got cached; the guest's mode set after,
-	 * write-combined: MAPX still says the MAP's (decision 52).
+	 * write-combined: MAPX still says the MAP's.
 	 */
 	vf->map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
 	tally_check(map(7, 1 << 20, &mr, &fd) &&
@@ -1465,7 +1463,7 @@ test_mapx(void)
 	vf->export_fd = -1;
 	tally_check(mapx_is(7, 1 << 20, VGF_FAILED),
 	    "an export that fails: FAILED");
-	/* EXPORTX, a slot's EXPORT (decision 55): a SHAREABLE blob's. */
+	/* EXPORTX, a slot's EXPORT: a SHAREABLE blob's. */
 	vf->export_fd = efd;
 	tally_check(exportx(8, &fd) == VGF_OK && fd >= 0 &&
 	    resident(fd) == 1 << 20,
@@ -1818,11 +1816,10 @@ start_screen(void)
 }
 
 /*
- * The screen's vmm-gfx (-I; doc/design-gfx-all-vm.md, decision 5): an
- * IMPORT of a dma-buf held by id and taken by the guest's blob of that
- * id's half once; DROP takes it back; EXPORT and MAP refuse it; every
- * malformed IMPORT closes the import channel alone; the screen serves
- * one context; the bound.
+ * The screen's vmm-gfx (-I): an IMPORT of a dma-buf held by id and taken
+ * by the guest's blob of that id's half once; DROP takes it back; EXPORT
+ * and MAP refuse it; every malformed IMPORT closes the import channel
+ * alone; the screen serves one context; the bound.
  */
 static void
 test_import(void)
@@ -2041,11 +2038,11 @@ test_import(void)
 }
 
 /*
- * The screen's role takes i915's native context alone (decision 19):
- * this vmm-gfx carries Venus until Mesa leaves it, and the screen never
- * reaches it.  A Venus context, as its first or after the native one,
- * is refused with nothing called; a screen's vmm-gfx started on Venus
- * does not start at all.
+ * The screen's role takes i915's native context alone: this vmm-gfx
+ * carries Venus until Mesa leaves it, and the screen never reaches it.
+ * A Venus context, as its first or after the native one, is refused
+ * with nothing called; a screen's vmm-gfx started on Venus does not
+ * start at all.
  */
 static void
 test_screen_venus(void)
@@ -2314,10 +2311,10 @@ test_list(void)
 }
 
 /*
- * The screen's refusals (doc/design-gfx-all-vm.md, decision 11): its
- * vmm-gfx keeps CAP_SYS_NICE, so every call outside the GPU drivers that
- * tests it fails EPERM under its list, aimed at itself or at another
- * process, and the process lives; a VM's vmm-gfx is killed for the same.
+ * The screen's refusals: its vmm-gfx keeps CAP_SYS_NICE, so every call
+ * outside the GPU drivers that tests it fails EPERM under its list, aimed
+ * at itself or at another process, and the process lives; a VM's vmm-gfx
+ * is killed for the same.
  */
 static void
 test_screen_refused(void)

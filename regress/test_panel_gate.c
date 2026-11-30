@@ -15,11 +15,11 @@
  */
 
 /*
- * test_panel_gate -- the keyboard an asked act takes (bin/swm-wl/wl_gate.h;
- * doc/design-timemachine.md, "Turning points on and off", decision 14):
+ * test_panel_gate -- the keyboard an asked act takes (bin/swm-wl/wl_gate.h):
  * F2's end and F11's "on" act only on a real keyboard's key, F11's off,
- * d (every point deleted) and place only on a kept keyboard's, on a panel a real keyboard
- * opened and drew.  Every other row of the table acts on nothing.
+ * d (every point deleted) and place only on a kept keyboard's, on a panel
+ * a real keyboard opened and drew.  Every other row of the table acts on
+ * nothing.
  */
 
 #include "bin/swm-wl/wl_gate.h"

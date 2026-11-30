@@ -178,14 +178,14 @@ OPT_libnl = --disable-cli --disable-debug CFLAGS="$(CFLAGS) -fPIE"
 OPT_wpa_supplicant =
 WANT_wpa_supplicant = config $(shell sha256sum $(dir $(PINS))wpa_supplicant.config | \
 	cut -c1-16)
-# dom0's vmm-gfx's: native context alone, no Venus
-# (doc/design-gfx-all-vm.md); Venus runs in the gfx VM's build below.
+# dom0's vmm-gfx's: native context alone, no Venus; Venus runs in the gfx
+# VM's build below.
 OPT_virglrenderer = -Dvenus=false \
 	-Ddrm-renderers=i915-experimental -Dplatforms= -Dtests=false
-# The gfx VM's vmm-gfx's (doc/design-gfx-vm.md, decisions 38 and 47): Venus
-# alone, no native-context renderer, built again from the same patched
-# source (GFXVM_V, below); SWM_GFXVM, in its CFLAGS, the patch's gfx VM
-# lines.  -Dc_args would drop the exported CFLAGS, and their section gc.
+# The gfx VM's vmm-gfx's: Venus alone, no native-context renderer, built
+# again from the same patched source (GFXVM_V, below); SWM_GFXVM, in its
+# CFLAGS, the patch's gfx VM lines.  -Dc_args would drop the exported
+# CFLAGS, and their section gc.
 # render-server-worker=thread: vkr frees each context's driver objects
 # (its instance, devices, memory) at the context's end, as it does when the
 # render server's contexts share a process; they share vmm-gfx's.  The
@@ -268,11 +268,10 @@ ISL_ONCE = src/intel/isl/meson.build
 ISL_SAME = 120:125:isl_gfx12 200:300:isl_gfx20 200:350:isl_gfx20
 
 # And for virglrenderer.patch, one line each: every commit it backports
-# from virglrenderer's main branch, then each change of its own
-# (doc/design-vmm-gfx.md, "virglrenderer.patch").  what:file:text, the
-# text a piece of the patched source not in 1.3.0's, an @ for each
-# space and a ^ for each line break: d4ffc44e moves lines, and only their
-# new neighbors show it.
+# from virglrenderer's main branch, then each change of its own:
+# what:file:text, the text a piece of the patched source not in
+# 1.3.0's, an @ for each space and a ^ for each line break: d4ffc44e
+# moves lines, and only their new neighbors show it.
 VIRGL_LINES = \
 	d4ffc44e:src/virglrenderer.c:EINVAL;^^@@@enum@virgl_resource_fd_type@f \
 	8cb58e47:src/drm/drm_context.c:if@((blob_size@<@shmem_size)@|| \
@@ -337,28 +336,26 @@ VIRGL_LINES = \
 	loader:meson.build:No@Vulkan@loader:@vkr@compiles@against@its@own \
 	loader:meson.build:with_programs@=@not@with_venus@or@get_option(
 
-# And the audit's mechanical pass (doc/design-vmm-gfx.md, "The audit"):
-# every line of the patched source that names memory a guest maps, the
-# shared page of native context and Venus's rings and blobs, must be one
-# virglrenderer.audit beside the pin file keys, at its line; each there
-# must be in the source, as cited; and each key must be own or a row of
-# the design's audit table (its Key cells, VIRGL_AUDIT_KEYS).  The drm
-# backends that -Ddrm-renderers=i915-experimental leaves unbuilt are
-# left out.  The pin's digest, the lines' and the keys' are in
-# virglrenderer's want line, so an edit to any checks again.
+# And the audit's mechanical pass: every line of the patched source that
+# names memory a guest maps, the shared page of native context and
+# Venus's rings and blobs, must be one virglrenderer.audit beside the pin
+# file keys, at its line; each there must be in the source, as cited;
+# and each key must be own or one of virgl-audit.keys, a read of that
+# memory found and judged (VIRGL_AUDIT_KEYS).  The drm backends that
+# -Ddrm-renderers=i915-experimental leaves unbuilt are left out.  The
+# pin's digest, the lines' and the keys' are in virglrenderer's want
+# line, so an edit to any checks again.
 VIRGL_AUDIT = $(dir $(PINS))virglrenderer.audit
 VIRGL_AUDIT_RE = $(VIRGL_AUDIT_MEM)|$(VIRGL_AUDIT_RING)|$(VIRGL_AUDIT_GFXVM)
 VIRGL_AUDIT_MEM = dctx->shmem|shmem->|rsp_mem|u\.data
 VIRGL_AUDIT_RING = ring->(control|buffer|extra)
 # The gfx VM's build's own memory for Venus's ring and streams, which a
-# client maps (doc/design-gfx-vm.md, decision 52): its handle, its make
-# and its free.
+# client maps: its handle, its make and its free.
 VIRGL_AUDIT_GFXVM = gfxvm_mem|vkr_gfxvm_(alloc|free)
 VIRGL_AUDIT_SKIP = ^src/drm/(amdgpu|asahi|msm|panfrost)/
-VIRGL_AUDIT_KEYS := own $(shell sed -n \
-	's/^| \([a-z-]*\) | src\/.*/\1/p' \
-	$(TOP)/doc/design-vmm-gfx.md | sort -u)
-DEPS_virglrenderer = $(VIRGL_AUDIT)
+VIRGL_AUDIT_KEYFILE = $(TOP)/mk/virgl-audit.keys
+VIRGL_AUDIT_KEYS := own $(shell grep -v -e '^\#' -e '^$$' $(VIRGL_AUDIT_KEYFILE))
+DEPS_virglrenderer = $(VIRGL_AUDIT) $(VIRGL_AUDIT_KEYFILE)
 WANT_virglrenderer = audit $(shell sha256sum $(VIRGL_AUDIT) | cut -c1-16) \
 	lines $(shell printf '%s' '$(VIRGL_LINES)' | sha256sum | cut -c1-16) \
 	keys $(shell printf '%s' '$(VIRGL_AUDIT_KEYS)' | sha256sum | cut -c1-16)
@@ -447,7 +444,7 @@ define DO_INSTALL_mesa_clc
 	    $(CLC)/bin/mesa_clc $(CLC)/bin/vtn_bindgen2 > $(CLC_NATIVE)
 endef
 
-# --- the overlay: the guest's own Mesa (doc/design-vm-guest-gpu.md) --------
+# --- the overlay: the guest's own Mesa ---------------------------------------
 
 # The guest's programs draw on native context with a Mesa of their own,
 # the overlay: a second build of the same pinned tarball and patch, whose
@@ -939,8 +936,8 @@ endef
 
 # Each backported commit's line and each change of virglrenderer.patch's
 # own, in the patched source; then the lines that name memory a guest
-# maps, held to virglrenderer.audit, each keyed to a row of the design's
-# audit table.
+# maps, held to virglrenderer.audit, each keyed to one of
+# virgl-audit.keys.
 define POST_PATCH_virglrenderer
 	@printf '%s\n' '$(VIRGL_LINES)' | tr ' ' '\n' | grep . | \
 	    while IFS=: read -r what f line; do \
@@ -967,8 +964,8 @@ define POST_PATCH_virglrenderer
 	    grep -vxF $(addprefix -e ,$(VIRGL_AUDIT_KEYS)) \
 	    > $(SRC)/audit.keys || [ $$? -eq 1 ]
 	@[ ! -s $(SRC)/audit.keys ] || { echo "agent: virglrenderer:" \
-	    "$(notdir $(VIRGL_AUDIT)) keys lines to no row of the" \
-	    "design's audit table (doc/design-vmm-gfx.md):" >&2; \
+	    "$(notdir $(VIRGL_AUDIT)) keys lines to no key of" \
+	    "$(notdir $(VIRGL_AUDIT_KEYFILE)):" >&2; \
 	    cat $(SRC)/audit.keys >&2; exit 1; }
 	rm -f $(SRC)/audit.got $(SRC)/audit.want $(SRC)/audit.diff \
 	    $(SRC)/audit.keys
@@ -1077,8 +1074,7 @@ all: $(STACK)
 # --- wlroots again, for swm-wl: no renderer, no allocator --------------------
 
 # A flavor of wlroots: the patched source as the stack built it, built
-# again with no renderer and no allocator named
-# (doc/design-gfx-all-vm.md, decision 19): wlroots then builds pixman,
+# again with no renderer and no allocator named: wlroots then builds pixman,
 # dumb buffers and shared memory alone, which it always builds, and no
 # EGL, GBM or GLES2, so nothing of Mesa's.  Installed in a prefix of its
 # own, which swm-wl's static link reads before the stack's
@@ -1122,9 +1118,8 @@ endif
 
 # A flavor of virglrenderer: the patched source as the stack built it,
 # built again with the gfx VM's options, not installed:
-# bin/vmm-gfx/Makefile links it into the gfx VM's vmm-gfx
-# (doc/design-gfx-vm.md, decision 47), and dom0's vmm-gfx never has its
-# lines.
+# bin/vmm-gfx/Makefile links it into the gfx VM's vmm-gfx, and dom0's
+# vmm-gfx never has its lines.
 GFXVM_V = $(OUT)/gfxvm-virgl
 ifneq ($(filter virglrenderer,$(NAMES)),)
 FLAVORS += gfxvm-virgl
@@ -1229,16 +1224,16 @@ FLAVOR_SUM := $(shell printf '%s' '$(subst ','\'',$(value flavor_rules) \
 # Flavors of virglrenderer (above): the patched source as the stack built
 # it, built again with clang under ASan, UBSan and libFuzzer's coverage,
 # the same options, not installed: bin/vmm-gfx/Makefile links it into
-# fuzz_vgfx_race (doc/design-vmm-gfx.md, "The fuzzers").  And once more
-# for each line of FUZZ_UNDO, from a source of its own with that line
-# alone undone, for the leg that proves the fuzzer finds what it fixed:
-# unmap, the shared page's unmap sized as 1.3.0 sizes it, from a field of
-# the page (9368c896); dupid, vkr_context_remove_object_locked freeing
-# what the table holds under an object's id, the live object when the one
-# removed is a duplicate the table refused (the patch's own).  Each is a
-# file, its line, and what the line becomes.  And gfxvm, as the gfx VM's
-# vmm-gfx has it (GFXVM_V's options and SWM_GFXVM, nothing undone), for
-# the gfx VM's fuzz_vgfx_race (doc/design-gfx-vm.md).
+# fuzz_vgfx_race.  And once more for each line of FUZZ_UNDO, from a
+# source of its own with that line alone undone, for the leg that proves
+# the fuzzer finds what it fixed: unmap, the shared page's unmap sized as
+# 1.3.0 sizes it, from a field of the page (9368c896); dupid,
+# vkr_context_remove_object_locked freeing what the table holds under an
+# object's id, the live object when the one removed is a duplicate the
+# table refused (the patch's own).  Each is a file, its line, and what
+# the line becomes.  And gfxvm, as the gfx VM's vmm-gfx has it (GFXVM_V's
+# options and SWM_GFXVM, nothing undone), for the gfx VM's
+# fuzz_vgfx_race.
 FUZZ_V = $(OUT)/fuzz
 FUZZ_BUILDS = asan unmap dupid gfxvm
 FUZZ_UNDO = unmap dupid

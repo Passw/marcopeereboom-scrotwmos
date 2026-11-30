@@ -15,13 +15,13 @@
  */
 
 /*
- * test_monitor_keys -- the monitor's held-master module (M7 Design A).  We
- * drive the ingest/derive/verify core with a hand-built handoff blob, confirm
- * it fails closed before ingest, then the handoff file read
- * (monitor_keys_load): good and missing; wrong size, bad payload and open
- * mode (refused, destroyed); wrong owner, hard link, symlink and non-regular
- * files (refused, left alone).  The qemu boot tests prove the kernel side:
- * the stub's initrd unpacked to KEYS_HANDOFF_PATH.
+ * test_monitor_keys -- the monitor's held-master module.  We drive the
+ * ingest/derive/verify core with a hand-built handoff blob, confirm it fails
+ * closed before ingest, then the handoff file read (monitor_keys_load): good
+ * and missing; wrong size, bad payload and open mode (refused, destroyed);
+ * wrong owner, hard link, symlink and non-regular files (refused, left
+ * alone).  The qemu boot tests prove the kernel side: the stub's initrd
+ * unpacked to KEYS_HANDOFF_PATH.
  *
  * The world's share: its blob in the store opens under the held master to
  * its key and label; no master, no blob or one that says none is none;
@@ -655,12 +655,12 @@ put_file(const char *path, const void *p, size_t len)
 }
 
 /*
- * The world's file as the monitor seals it (monitor_keys_world_seal,
- * doc/design-points-later.md, F): a session's place record, the world's
- * settings and Wi-Fi networks from the world's record in the store, the
- * dom0's config read whole off its root; opened by the place header's
- * home key to the master and all of them.  A dom0.conf too long, or no
- * hostname, or no master held: none sealed.
+ * The world's file as the monitor seals it (monitor_keys_world_seal):
+ * a session's place record, the world's settings and Wi-Fi networks
+ * from the world's record in the store, the dom0's config read whole
+ * off its root; opened by the place header's home key to the master and
+ * all of them.  A dom0.conf too long, or no hostname, or no master held:
+ * none sealed.
  */
 static void
 test_world_seal(const uint8_t blob[KEYS_HANDOFF_LEN],

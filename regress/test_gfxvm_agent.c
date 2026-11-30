@@ -15,16 +15,15 @@
  */
 
 /*
- * test_gfxvm_agent -- the gfx VM's agent (lib/libsession/gfxvm_agent.c;
- * doc/design-gfx-vm.md), on bytes as its VMM and each vmm-gfx
- * send them, its callbacks faked: PID 1's spawn and kill counted, each
- * vmm-gfx a number and what it was sent kept.  ADD and DEL kept; a tag
- * that gets no vmm-gfx ended by its END at once; a client's message to
- * its tag's vmm-gfx and none other; each vmm-gfx message held to what
- * vmm-gfx sends, a MAP_GEM made the trunk's GEM record and a MAP_REPLY
- * not OK sent, no descriptor ever (decisions 34 and 39, which replace
- * decision 30's answer); every bad one, a hang-up or a full socket ends
- * that vmm-gfx alone; every record the VMM never writes refused.
+ * test_gfxvm_agent -- the gfx VM's agent (lib/libsession/gfxvm_agent.c),
+ * on bytes as its VMM and each vmm-gfx send them, its callbacks faked:
+ * PID 1's spawn and kill counted, each vmm-gfx a number and what it was
+ * sent kept.  ADD and DEL kept; a tag that gets no vmm-gfx ended by its
+ * END at once; a client's message to its tag's vmm-gfx and none other;
+ * each vmm-gfx message held to what vmm-gfx sends, a MAP_GEM made the
+ * trunk's GEM record and a MAP_REPLY not OK sent, no descriptor ever;
+ * every bad one, a hang-up or a full socket ends that vmm-gfx alone; every
+ * record the VMM never writes refused.
  */
 
 #include "lib/libsession/gfxvm_agent.h"
@@ -305,7 +304,7 @@ test_relay(void)
 	    fk.closes == 2 && a.slot[1].fd == -1 && fk.kills == 1 &&
 	    a.slot[0].fd == 101,
 	    "a MAP_REPLY OK with a descriptor, dom0's shape: closed, that "
-	    "vmm-gfx alone ended (decision 30's answer is gone)");
+	    "vmm-gfx alone ended");
 	fresh(1);
 	n = add(b, 0, 1);
 	(void)feed(b, n);
@@ -410,7 +409,7 @@ test_refused(void)
 	n += del(b + n, GFXVM_SLOTS);
 	n += add(b + n, 0, 1);
 	tally_check(feed(b, n) == -1, "refused: an ADD of a tag older than the "
-	    "slot's last (decision 22)");
+	    "slot's last");
 	fresh(1);
 	n = del(b, 0);
 	tally_check(feed(b, n) == -1, "refused: a DEL of a tag not live");
@@ -455,10 +454,9 @@ test_refused(void)
 }
 
 /*
- * The EXPORT relay (doc/design-gfx-vm.md, decision 54): the VMM's
- * frame-channel EXPORT to its tag's vmm-gfx as the wire's EXPORT; its
- * EXPORT_GEM back as the trunk's EXPORT_REPLY of kind GEM; what breaks
- * either.
+ * The EXPORT relay: the VMM's frame-channel EXPORT to its tag's vmm-gfx
+ * as the wire's EXPORT; its EXPORT_GEM back as the trunk's EXPORT_REPLY
+ * of kind GEM; what breaks either.
  */
 static void
 test_export(void)

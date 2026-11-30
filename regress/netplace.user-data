@@ -1,6 +1,6 @@
 #cloud-config
 # The NFS and Samba server test_net_place copies to (make -C regress
-# netplace-vm; doc/design-timemachine-place.md), made once
+# netplace-vm), made once
 # on Alpine's cloud image with qemu's own network, then booted offline on
 # the test's private bridge: eth0 100.127.250.2/24 there.  Its export is the
 # second disk, an XFS the test makes (reflink, so NFS 4.2 clones), at

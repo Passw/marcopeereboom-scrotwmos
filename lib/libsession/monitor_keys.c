@@ -15,13 +15,12 @@
  */
 
 /*
- * Monitor-held world master (M7 Design A).  See monitor_keys.h.  The master,
- * the screen hash, the disk key and the home key live in one struct on pages
- * of their own
- * (mmap), mlock'd, MADV_DONTDUMP and MADV_WIPEONFORK, in the root monitor
- * only.  The stub hands them to the kernel as an appended initrd; the kernel
- * unpacks it to KEYS_HANDOFF_PATH in the rootfs.  This reads the file once
- * (post-fork), then zeroes and unlinks it.
+ * Monitor-held world master.  See monitor_keys.h.  The master, the screen
+ * hash, the disk key and the home key live in one struct on pages of their
+ * own (mmap), mlock'd, MADV_DONTDUMP and MADV_WIPEONFORK, in the root
+ * monitor only.  The stub hands them to the kernel as an appended initrd;
+ * the kernel unpacks it to KEYS_HANDOFF_PATH in the rootfs.  This reads the
+ * file once (post-fork), then zeroes and unlinks it.
  */
 
 #include "lib/libsession/monitor_keys.h"

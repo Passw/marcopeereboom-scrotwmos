@@ -14,11 +14,10 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# gpu-probe: the compute proof of a VM with a whole NVIDIA GPU
-# (doc/design-gpu-compute.md, decision 4), built dynamic for glibc in the
-# glibc root as the archive's compositor is, and carried beside it in the
-# gpu-fw archive.  It opens the root's libcuda at run time: no library of
-# NVIDIA's is linked here.
+# gpu-probe: the compute proof of a VM with a whole NVIDIA GPU, built
+# dynamic for glibc in the glibc root as the archive's compositor is, and
+# carried beside it in the gpu-fw archive.  It opens the root's libcuda at
+# run time: no library of NVIDIA's is linked here.
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)

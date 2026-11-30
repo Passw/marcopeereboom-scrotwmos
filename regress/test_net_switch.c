@@ -1989,7 +1989,7 @@ test_ctl_send(void)
 }
 
 
-/* --- a container's tap (stage 5) --------------------------------------- */
+/* --- a container's tap ----------------------------------------------- */
 
 /*
  * The tap rows run in a user namespace and a netns of their own: its root

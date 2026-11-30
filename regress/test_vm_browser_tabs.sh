@@ -29,13 +29,6 @@
 #     "Aw, Snap" is ever written, since chromium's crashpad catches those
 #     before the guest kernel would print anything;
 #   - --enable-logging=stderr so the child processes actually log there;
-#   - the guest's own resource ceilings printed once (RLIMIT_NOFILE /
-#     NPROC), because a guest whose PID 1 is the compositor -- not an
-#     init that raises them -- inherits the kernel's stingy defaults, and
-#     a browser under many tabs walks straight into them;
-#   - a MemAvailable/Shmem poll on the guest console, so occupancy at the
-#     moment a renderer dies is on the record, not inferred from the
-#     balloon's cumulative counter;
 #   - sustained keyboard drive (tab-cycle + scroll), because a page
 #     painted once and left idle uses a fraction of one being used.
 #
@@ -228,7 +221,8 @@ fi
 if grep -q "session $SESSION: surface .* created" "$LOG" 2>/dev/null; then
 	pass "chromium maps a window in the VM"
 else
-	grep -aE "CRLIMITS|Max open files|error while loading|No such file|not found" "$LOG" 2>/dev/null | tail -6 | sed 's/^/    /'
+	grep -aE "error while loading|No such file|not found" "$LOG" \
+	    2>/dev/null | tail -6 | sed 's/^/    /'
 	tail -4 "$LOG" | sed 's/^/    /'
 	fail "chromium mapped no window in the VM"
 fi
@@ -237,16 +231,12 @@ fi
 #    chromium's own stderr (a hard signal, a failed CHECK, EMFILE, a GPU
 #    process gone, "Aw, Snap"), plus an OOM-kill the guest kernel prints.
 #    Benign bus/GCM/OOM-score noise is excluded by name so it cannot mask
-#    or fake a real crash.  On a hit the run's guest limits and the last
-#    occupancy poll are printed too -- they name which ceiling was hit.
+#    or fake a real crash.
 _crash=$(grep -aE "Received signal [0-9]|SIGSEGV|SIGABRT|SIGTRAP|SIGBUS|SIGSYS|:FATAL:|Check failed|Too many open files|EMFILE|GPU process exited|GpuProcessHost|vkCreateInstance|Aw, ?Snap|RENDER_PROCESS_GONE|Out of memory|oom-kill|Killed process" "$LOG" 2>/dev/null | \
     grep -avE "dbus/(bus|object_proxy|property)\.cc|gcm/engine|freedesktop\.(DBus|UPower)|OOM score of renderer|Could not create README" | head -12)
 if [ -z "$_crash" ]; then
 	pass "no renderer or GPU process died under $TABS real tabs"
 else
-	echo "    --- guest ceilings and last occupancy ---"
-	grep -aE "CRLIMITS|Max open files|Max processes" "$LOG" 2>/dev/null | head -3 | sed 's/^/    /'
-	grep -aE "MEMPOLL" "$LOG" 2>/dev/null | tail -2 | sed 's/^/    /'
 	echo "    --- death lines ---"
 	printf '%s\n' "$_crash" | sed 's/^/    /'
 	echo "    (full log kept at $KEEP)"

@@ -1,12 +1,12 @@
 i915: a GPU hang names the live process
 
 A hang's records leave four holes, and the monitor blames a hang on
-whom they name (doc/design-gpu-blame.md): a closed context's hang on
-GuC has no record, one on execlists only a best-effort error state's
-line; the guilty notice names the thread that made the context, as it
-was when the context was made, so its pid can be stale and its name
-cut at 24 bytes; and a context whose maker thread ended names no live
-pid, which a guest on Venus can bring about.
+whom they name: a closed context's hang on GuC has no record, one on
+execlists only a best-effort error state's line; the guilty notice
+names the thread that made the context, as it was when the context
+was made, so its pid can be stale and its name cut at 24 bytes; and
+a context whose maker thread ended names no live pid, which a guest
+on Venus can bring about.
 
 A context now keeps its maker's process, not its thread
 (PIDTYPE_TGID), and the error state's line looks that process up.

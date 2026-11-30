@@ -15,15 +15,14 @@
  */
 
 /*
- * gl_probe -- what a guest's own program draws with
- * (doc/design-vm-guest-gpu.md).  Dynamic, against the guest root's
- * glibc, so it loads the Mesa the root's loader finds: the overlay's on
- * native context, the root's own elsewhere.  It makes a GLES2 context on
- * an EGL window of the session's Wayland display and prints
- * "GL_RENDERER: <string>".  With -v it first opens VA-API on the render
- * node (libva, loaded with dlopen, so a root without it still probes)
- * and says its vendor, as a browser does before it draws: the renderer
- * must be the same after it.  0 when a renderer is printed, 1 when not.
+ * gl_probe -- what a guest's own program draws with.  Dynamic, against the
+ * guest root's glibc, so it loads the Mesa the root's loader finds: the
+ * overlay's on native context, the root's own elsewhere.  It makes a GLES2
+ * context on an EGL window of the session's Wayland display and prints
+ * "GL_RENDERER: <string>".  With -v it first opens VA-API on the render node
+ * (libva, loaded with dlopen, so a root without it still probes) and says its
+ * vendor, as a browser does before it draws: the renderer must be the same
+ * after it.  0 when a renderer is printed, 1 when not.
  *
  * usage: gl_probe [-v] [render-node]
  */

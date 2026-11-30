@@ -118,10 +118,10 @@ hand_write(const struct mon_scrub *s, char *text, const char *rel,
 }
 
 /*
- * The take: check 5's word into each reset_method when it passed by FLR
- * (doc/design-vm-vfio.md), then each function's override
- * vfio-pci, its unbind from pci-stub, its bind, each read back; then the
- * container and the group opened, and both sent back.
+ * The take: check 5's word into each reset_method when it passed by FLR,
+ * then each function's override vfio-pci, its unbind from pci-stub, its
+ * bind, each read back; then the container and the group opened, and
+ * both sent back.
  */
 static void
 take_child(const struct mon_scrub *s, int ch)
@@ -172,7 +172,7 @@ take_child(const struct mon_scrub *s, int ch)
 		 * Kept in D0: vfio-pci's bind allows runtime PM, and an idle
 		 * function suspends, its root port after it; a NIC there
 		 * answers no config read, and the hold's bus reset waits 69 s
-		 * on it and is refused (a Rocket Lake desktop's QCA9377 and RTL8111).
+		 * on it and is refused (seen with a QCA9377 and an RTL8111).
 		 */
 		(void)snprintf(rel, sizeof(rel),
 		    "bus/pci/devices/%s/power/control", s->job.fn[i]);
@@ -298,11 +298,11 @@ link_late(const struct mon_scrub *s, char *text)
 }
 
 /*
- * The reset after (doc/design-gpu-handoff.md, "The reset after stop and
- * the hold"): 1 into each function's reset when check 5 passed by FLR;
- * then 1 into the bridge's reset_subordinate when the probe found the
- * card alone on its bus, and always without FLR, its EAGAIN (the
- * kernel's trylock) tried again HAND_EAGAIN_TRIES times.  0, or -1.
+ * The reset after stop and the hold: 1 into each function's reset when
+ * check 5 passed by FLR; then 1 into the bridge's reset_subordinate when
+ * the probe found the card alone on its bus, and always without FLR, its
+ * EAGAIN (the kernel's trylock) tried again HAND_EAGAIN_TRIES times.  0,
+ * or -1.
  */
 static int
 hold_reset(const struct mon_scrub *s, char *text)
@@ -1270,7 +1270,7 @@ hand_fork(struct mon_scrub *s, void (*fn)(const struct mon_scrub *, int),
 	if (pid == 0) {
 		/*
 		 * Its answer's end alone, before any other code: none of the
-		 * monitor's descriptors (doc/design-dom0-priority.md, Rule 3).
+		 * monitor's descriptors.
 		 */
 		if ((fd = fcntl(sv[1], F_DUPFD_CLOEXEC, 10)) < 0 ||
 		    (vfio && ((c = fcntl(s->vfio[0], F_DUPFD_CLOEXEC,
@@ -1447,9 +1447,9 @@ hold_done(struct mon_scrub *s)
 	/*
 	 * After its guest, the card held for the rest of the boot: its
 	 * memory holds what the guest left there, which a reset does not
-	 * clear, and nothing wipes it (doc/gpu.md, rule 5).  A NIC goes
-	 * only to the net VM and keeps no guest's data past its reset: to
-	 * check again, for the trunk's next start.
+	 * clear, and nothing wipes it.  A NIC goes only to the net VM and
+	 * keeps no guest's data past its reset: to check again, for the
+	 * trunk's next start.
 	 */
 	if (s->held == GPU_HELD_NONE && s->job.net) {
 		o->hand = GPU_HAND_CHECK;
@@ -1494,9 +1494,8 @@ job_alone(const struct dev_box *box, const struct dev_one *o,
 }
 
 /*
- * The hold after a guest's end (doc/design-gpu-handoff.md, "When the VMM
- * ends"): no take, no probe; the hold child, then held for the boot,
- * used, or for the end's reason with its alert.
+ * The hold after a guest's end: no take, no probe; the hold child, then
+ * held for the boot, used, or for the end's reason with its alert.
  */
 static void
 hold_after(struct mon_scrub *s, struct dev_box *box, size_t g)
@@ -1689,9 +1688,9 @@ decide(struct mon_scrub *s)
 	ans = gpu_rom_judge(rc, &rec, &seen, has ? &note : NULL);
 	say(s, "the ROM: %s", gpu_rom_words(ans));
 	/*
-	 * The note (doc/design-gpu-handoff.md, "The note"): its guest's use
-	 * checked, removed; a change after it, written again with the
-	 * changed digest, so a later boot's approval can match it.
+	 * The note: its guest's use checked, removed; a change after
+	 * it, written again with the changed digest, so a later
+	 * boot's approval can match it.
 	 */
 	if (has && ans == GPU_ROM_APPROVED && s->ops->note_drop != NULL)
 		s->ops->note_drop(&s->job.id);

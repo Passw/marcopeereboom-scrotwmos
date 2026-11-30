@@ -17,12 +17,11 @@
 /*
  * trunk_answer -- a fake vmm-gfx's answer to one wire message, the one
  * code trunk_echo runs inside the gfx VM and trunk_bench runs on a direct
- * socket pair, so the two differ by the trunk alone (doc/design-gfx-vm.md,
- * decision 19).  HELLO gets the capset it names, as vgfx_fake gives it
- * (a DRM capset of Intel Rocket Lake, or a Venus one); CTX_CREATE and
- * BLOB_CREATE a REPLY OK_NODATA; FENCE its FENCE_SIGNALED; MAP a
- * MAP_REPLY that is not OK, since no descriptor crosses the trunk;
- * the rest nothing.
+ * socket pair, so the two differ by the trunk alone.  HELLO gets the
+ * capset it names, as vgfx_fake gives it (a DRM capset of Intel Rocket
+ * Lake, or a Venus one); CTX_CREATE and BLOB_CREATE a REPLY OK_NODATA;
+ * FENCE its FENCE_SIGNALED; MAP a MAP_REPLY that is not OK, since no
+ * descriptor crosses this trunk; the rest nothing.
  */
 
 #ifndef _TRUNK_ANSWER_H_

@@ -15,34 +15,31 @@
  */
 
 /*
- * vmm-gfx -- one VM's GPU commands on the display GPU
- * (doc/design-vmm-gfx.md): the peer of swm-vmm's GPU device on a 3D
- * path, one process a VM, in a jail of its own.
+ * vmm-gfx -- one VM's GPU commands on the display GPU: the peer of
+ * swm-vmm's GPU device on a 3D path, one process a VM, in a jail of
+ * its own.
  *
  *	vmm-gfx -G nctx -R fd [-F fd [-S | -I fd]] -n name
  *	vmm-gfx -G venus -R fd -n name		(the gfx VM's)
  *
  * -G is the one path, the word the VMM gets: dom0's build serves native
- * context alone, the gfx VM's Venus alone; -R the socket to the VMM,
- * a connected SOCK_SEQPACKET end that takes no descriptor; -F the frame
+ * context alone, the gfx VM's Venus alone; -R the socket to the VMM, a
+ * connected SOCK_SEQPACKET end that takes no descriptor; -F the frame
  * channel to the compositor (vmm/vgpu_frame.h), an end of the same kind
- * on another socket, without which the wire is served alone; -S makes
- * it a gfx VM slot's (doc/design-gfx-vm.md, decision 40), whose frame
- * channel goes to the gfx VM's VMM and takes MAPX, never EXPORT; -I
- * makes it the screen's (doc/design-gfx-all-vm.md, decisions 5 and 11),
- * with the import channel from swm-wl, an end of the same kind on a
- * third socket that alone takes descriptors; -n the session's name, for
- * the log lines alone.  There is no other option:
- * every bound is a constant or the VM's own (decision 6).  The gfx VM's
- * build (GFXVM; doc/design-gfx-vm.md, decision 47) runs one client's
- * Venus on its slot's device, with no -F, -S or -I.  The server is
- * gfx.c; it ends when the VMM hangs up, 0, or breaks the protocol, 1.
+ * on another socket, without which the wire is served alone; -S makes it
+ * a gfx VM slot's, whose frame channel goes to the gfx VM's VMM and takes
+ * MAPX, never EXPORT; -I makes it the screen's, with the import channel
+ * from swm-wl, an end of the same kind on a third socket that alone takes
+ * descriptors; -n the session's name, for the log lines alone.  There is
+ * no other option: every bound is a constant or the VM's own.  The gfx
+ * VM's build (GFXVM) runs one client's Venus on its slot's device, with
+ * no -F, -S or -I.  The server is gfx.c; it ends when the VMM hangs up,
+ * 0, or breaks the protocol, 1.
  *
  * In the gfx VM's build anv is found without a Vulkan loader: vkr asks
  * for vkGetInstanceProcAddr by name (its src/venus/vkr_library.h, built
  * without vulkan-dload), and that is anv's own vk_icdGetInstanceProcAddr;
- * gfx.c's Venus probe calls it too.  dom0's build has no anv and no vkr
- * (doc/design-gfx-all-vm.md).
+ * gfx.c's Venus probe calls it too.  dom0's build has no anv and no vkr.
  */
 
 #include "bin/vmm-gfx/gfx.h"
@@ -133,8 +130,8 @@ main(int argc, char **argv)
 		errx(1, "-S needs -F: a slot's MAPX comes on its frame "
 		    "channel");
 	/*
-	 * -I: the screen's vmm-gfx (doc/design-gfx-all-vm.md, decision 5),
-	 * native context, its composited frames on -F, never a slot's.
+	 * -I: the screen's vmm-gfx, native context, its composited
+	 * frames on -F, never a slot's.
 	 */
 	if (ifd != -1 && (ffd == -1 || slot || strcmp(path, "nctx") != 0))
 		errx(1, "-I needs -G nctx and -F, and no -S");

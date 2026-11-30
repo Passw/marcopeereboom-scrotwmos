@@ -1960,7 +1960,7 @@ case "${SUMOWNER:-}" in
 *)
 	fail "sum: an owner changed: ${SUMOWNER:-?}" ;;
 esac
-# disk (doc/design-byol-containers.md, "Disk")
+# disk
 QL=268435456
 if [ -n "${QSKIP:-}" ]; then
 	skip_note "disk: $QSKIP" 9

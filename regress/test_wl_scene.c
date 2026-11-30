@@ -16,14 +16,14 @@
 
 /*
  * test_wl_scene -- the desktop tree walked into SCENE (bin/swm-wl/
- * wl_scene.c, doc/design-gfx-all-vm.md, decision 4).  The witness is
- * wlroots itself: a tree drawn by its own scene on a headless output, on
- * the pixman renderer, and the same tree's items drawn by the screen's
- * executor (bin/scrotwmd/screen_draw.c) give the same pixels, for an
- * output placed in the layout, scaled, turned and flipped, and for
- * buffers cropped, scaled, turned and clipped at the output's edge.
- * Then the items themselves: an item under an opaque one left out; more
- * than the frame holds said; and the damage: none for the same frame, a
+ * wl_scene.c).  The witness is wlroots itself: a tree drawn by its own
+ * scene on a headless output, on the pixman renderer, and the same
+ * tree's items drawn by the screen's executor
+ * (bin/scrotwmd/screen_draw.c) give the same pixels, for an output
+ * placed in the layout, scaled, turned and flipped, and for buffers
+ * cropped, scaled, turned and clipped at the output's edge.  Then the
+ * items themselves: an item under an opaque one left out; more than
+ * the frame holds said; and the damage: none for the same frame, a
  * moved rectangle's two boxes, a source's own damage in the frame, the
  * whole for the first frame, the extents for more than SCENE carries.
  */

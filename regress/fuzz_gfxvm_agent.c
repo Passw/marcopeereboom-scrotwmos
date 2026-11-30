@@ -15,24 +15,22 @@
  */
 
 /*
- * fuzz_gfxvm_agent -- the gfx VM's agent (lib/libsession/gfxvm_agent.c;
- * doc/design-gfx-vm.md) under libFuzzer, both directions and PID
- * 1's answers.  The input is steps, each a byte then its bytes: 0, the
- * trunk's bytes (a length of two bytes, then them); 1, a vmm-gfx's read
- * (its slot, its descriptors, 0 to 3, a length, then the bytes; a
- * length of 0 its hang-up, of 0xffff a read cut short, -1); 2, PID 1's
- * next answers, modelled as given or not (bit 2 set: spawn gives no
- * socket; bit 3 set: a vmm-gfx takes nothing it is sent).  It must never
- * read out of bounds, never crash, and keep its promises: what it puts
- * is within its room; each record a trunk message, END, a GEM record
- * of its exact shape or an EXPORT_REPLY of kind GEM of its
- * exact shape, G with OK alone, or a wire message of what vmm-gfx
- * sends, never a MAP_REPLY OK; what it sends a vmm-gfx a client's type
- * or the wire's EXPORT; no tag's END twice; each
- * descriptor given closed once, and none it was not given.  A promise
- * broken is abort(); a refusal of the trunk ends the input, as it ends
- * the agent.  PID 1's side (gfx_serve, gfx_ask) is not run here; check-vm
- * runs it.
+ * fuzz_gfxvm_agent -- the gfx VM's agent (lib/libsession/gfxvm_agent.c)
+ * under libFuzzer, both directions and PID 1's answers.  The input is steps,
+ * each a byte then its bytes: 0, the trunk's bytes (a length of two bytes,
+ * then them); 1, a vmm-gfx's read (its slot, its descriptors, 0 to 3, a
+ * length, then the bytes; a length of 0 its hang-up, of 0xffff a read cut
+ * short, -1); 2, PID 1's next answers, modelled as given or not (bit 2 set:
+ * spawn gives no socket; bit 3 set: a vmm-gfx takes nothing it is sent).  It
+ * must never read out of bounds, never crash, and keep its promises: what it
+ * puts is within its room; each record a trunk message, END, a GEM record of
+ * its exact shape or an EXPORT_REPLY of kind GEM of its exact shape, G
+ * with OK alone, or a wire message of what vmm-gfx sends, never a
+ * MAP_REPLY OK; what it sends a vmm-gfx a client's type or the wire's EXPORT;
+ * no tag's END twice; each descriptor given closed once, and none it was not
+ * given.  A promise broken is abort(); a refusal of the trunk ends the input,
+ * as it ends the agent.  PID 1's side (gfx_serve, gfx_ask) is not run here;
+ * check-vm runs it.
  */
 
 #include "lib/libsession/gfxvm_agent.h"

@@ -138,8 +138,8 @@ fi
 
 # 0. A run off PID 1 is byol: a nat VM keeps its NIC, its host owns the
 #    network, and only the appliance under dom0_net = none gives nat
-#    none.  A nat VM's ip= has its gateway as dns0 -- the monitor
-#    sends DNS on to the host's resolver -- so its PID 1 binds it.
+#    none.  A nat VM's ip= has its gateway as dns0 -- the monitor sends
+#    DNS on to the host's resolver -- so its PID 1 binds it.
 if grep -q "session vm: net tap .* up, guest" "$LOG" 2>/dev/null &&
     ! grep -q "takes no lease; no NIC" "$LOG" 2>/dev/null &&
     grep -a "cmdline: " "$LOG" |

@@ -276,7 +276,6 @@ if [ "${2:-}" = inner ]; then
 		eval "A_$1=\$(addr $1 vmfull0)"
 		eval "echo \"A_$1=\$A_$1\"" >> "$R"
 	done
-	df -h /var/tmp > "$W/df.out"
 	# Each VM's run, then its first tap in a bridge, the Kth seen.
 	_k=0
 	for _n in v f o b; do
@@ -440,8 +439,6 @@ done
 [ "$_n" = 3 ] && pass "build: each fragment's seed: 2" ||
     fail "build: $_n of 3 fragments with seed: 2"
 
-echo "  disk before qemu:"
-df -h /var/tmp | sed 's/^/    /'
 # KILL: the inner sh is PID 1 there, and takes no TERM it has no trap
 # for; --kill-child takes the namespace down with unshare.
 timeout -s KILL 5400 unshare --mount --net --pid --kill-child --mount-proc \
@@ -519,5 +516,4 @@ done
     fail "healed: flush ${FLUSH:-?}, relaid ${RELAID:-no}, out ${HEALED:-no}, \
     by ${HEALVM:-no VM up}" \
     "$(cat "$W/vmnat.log" "$W/${HEALVM:-v}.healed" 2>/dev/null)"
-cat "$W/df.out" 2>/dev/null | sed 's/^/  disk with the VMs: /'
 tally_done

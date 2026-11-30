@@ -15,8 +15,8 @@
  */
 
 /*
- * ntp_launch -- swm-ntp started as the net VM's PID 1 starts it (3d,
- * bin/scrotwmd/guest.c ntp_start), for test_swm_ntp_live.sh: the time
+ * ntp_launch -- swm-ntp started as the net VM's PID 1 starts it
+ * (bin/scrotwmd/guest.c ntp_start), for test_swm_ntp_live.sh: the time
  * socket on SWM_NTP_TIME_FD, SWM_NTP_CAPS alone, no_new_privs, TZ=UTC0.
  * It prints each record the socket carries, and how swm-ntp ended, or
  * TIMEOUT (and ends it) after SECONDS.

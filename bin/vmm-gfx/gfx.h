@@ -15,10 +15,10 @@
  */
 
 /*
- * vmm-gfx's pieces (doc/design-vmm-gfx.md): the server of the wire
- * (gfx.c), the render node (gfx_node.c) and the seccomp list
- * (seccomp_gfx.c).  regress/test_vgfx links gfx.c against fakes of
- * virglrenderer, vkr, anv's entry point and the node.
+ * vmm-gfx's pieces: the server of the wire (gfx.c), the render node
+ * (gfx_node.c) and the seccomp list (seccomp_gfx.c).
+ * regress/test_vgfx links gfx.c against fakes of virglrenderer, vkr,
+ * anv's entry point and the node.
  */
 
 #ifndef _VMM_GFX_GFX_H_
@@ -31,12 +31,12 @@
 #include <virglrenderer.h>
 
 /*
- * vkr's API, Venus's (doc/design-vmm-gfx.md, decision 9): what the
- * render server's state code calls, as virglrenderer 1.3.0's
- * src/venus/vkr_renderer.h and src/virgl_resource.h have it.  Neither
- * header is installed (the first includes the build's config.h), so the
- * calls vmm-gfx makes are declared here; virglrenderer.patch keeps them
- * global in the static library.
+ * vkr's API, Venus's: what the render server's state code calls, as
+ * virglrenderer 1.3.0's src/venus/vkr_renderer.h and
+ * src/virgl_resource.h have it.  Neither header is installed (the first
+ * includes the build's config.h), so the calls vmm-gfx makes are
+ * declared here; virglrenderer.patch keeps them global in the static
+ * library.
  */
 #define VKR_RENDERER_THREAD_SYNC	(1u << 0)
 #define VKR_RENDERER_ASYNC_FENCE_CB	(1u << 1)

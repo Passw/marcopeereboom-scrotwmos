@@ -16,8 +16,8 @@
 
 /*
  * vgfx_trunk -- the gfx VM's trunk on the VMM's side: its ports, their
- * buckets, the records each way (vmm/vgpu_trunk.h says what a record is;
- * doc/design-gfx-vm.md, "The gfx VM's VMM: ports and the trunk", why).
+ * buckets, the records each way (vmm/vgpu_trunk.h says what a record
+ * is).
  *
  * Port to trunk is the switch's shape (lib/libsession/net_switch.h): the
  * ports by round robin, one message a turn, each charged to its port's
@@ -36,25 +36,25 @@
  * gives each port (GFXVM_PORT_SNDBUF) only a client that broke the
  * protocol meets this.  The gfx VM's stream is read record by record
  * into msg, whole before any byte of it leaves, and every record is
- * checked by its tag (decision 22) and its channel (decision 13).
+ * checked by its tag and its channel.
  *
- * The GEM leg (doc/design-gfx-vm.md, decisions 37 to 45): a client's
- * MAP is kept with its size until its MAP_REPLY.  The gfx VM answers it
- * with a GEM record naming G, which must be a blob of the slot's device
- * (vgt_ops), made after the ADD, MAPPABLE, of at least the kept size;
- * the VMM then asks the slot's vmm-gfx in dom0 for G's dma-buf on the
- * slot's frame channel (MAPX), and sends the client its MAP_REPLY with
- * it.  One MAPX is out a slot; the tag's later records wait in its
- * port's queue, in order, and the others go on.  A G that is not one, a
- * reply's descriptor that is not a dma-buf of the size, or no reply in
- * GFXVM_MAPX_MS closes the port; a dead slot closes it with no strike;
- * a reply of UNKNOWN, KIND or FAILED, an honest race with the gfx VM's
- * unref, is a MAP_REPLY not OK to the client, its port kept.  So is an
- * OK reply whose cache type is not the one of the gfx VM's own live map
- * of G, when it has one (decision 52): the client maps the pages as the
- * gfx VM does, so the two maps are coherent; anv maps the memory it
- * exports write-combined, the host keeps an object's first type.  A
- * reply that answers no MAPX ends the slot's channel.
+ * The GEM leg: a client's MAP is kept with its size until its
+ * MAP_REPLY.  The gfx VM answers it with a GEM record naming G, which
+ * must be a blob of the slot's device (vgt_ops), made after the ADD,
+ * MAPPABLE, of at least the kept size; the VMM then asks the slot's
+ * vmm-gfx in dom0 for G's dma-buf on the slot's frame channel (MAPX),
+ * and sends the client its MAP_REPLY with it.  One MAPX is out a slot;
+ * the tag's later records wait in its port's queue, in order, and the
+ * others go on.  A G that is not one, a reply's descriptor that is not
+ * a dma-buf of the size, or no reply in GFXVM_MAPX_MS closes the port;
+ * a dead slot closes it with no strike; a reply of UNKNOWN, KIND or
+ * FAILED, an honest race with the gfx VM's unref, is a MAP_REPLY not OK
+ * to the client, its port kept.  So is an OK reply whose cache type is
+ * not the one of the gfx VM's own live map of G, when it has one: the
+ * client maps the pages as the gfx VM does, so the two maps are
+ * coherent; anv maps the memory it exports write-combined, the host
+ * keeps an object's first type.  A reply that answers no MAPX ends the
+ * slot's channel.
  *
  * The control socket's records come from the monitor alone, and so are
  * trusted for what they name, but not for their shape: a record of
@@ -155,11 +155,11 @@ strike(struct vgt_trunk *t, struct vgt_port *p)
 }
 
 /*
- * A trunk message owed the agent.  A DEL whose ADD has not gone yet
+ * A trunk message owed to the agent.  A DEL whose ADD has not gone yet
  * takes that ADD back: the agent never hears of the tag, and no record
  * of it went, since every record waits for the messages owed; and its
  * EXPORT owed, which the agent would take for a tag gone; and a new
- * EXPORT owed replaces its tag's older one.  So the owed are at most a
+ * EXPORT owed replaces its tag's older one.  So those owed are at most a
  * DEL, an ADD and an EXPORT a slot.
  */
 static void
@@ -255,7 +255,7 @@ sock_cookie(int fd)
 	return (cookie);
 }
 
-/* An ADD's checks, the take of its port and the ADD owed the agent. */
+/* An ADD's checks, the take of its port and the ADD owed to the agent. */
 static int
 ctl_add(struct vgt_trunk *t, const struct vgt_ctl *rec, const int *fds,
     int nfd, uint64_t now)
@@ -563,7 +563,7 @@ open_take(struct vgt_port *p, uint64_t seq, uint64_t *size)
 
 /*
  * A wire message of the gfx VM's: one vmm-gfx sends, and a MAP_REPLY
- * only with a code that is not OK, to a MAP still open (decision 16).
+ * only with a code that is not OK, to a MAP still open.
  */
 static int
 down_wire(struct vgt_port *p, const uint8_t *m, uint32_t len)
@@ -607,9 +607,9 @@ static void	exportx_done(struct vgt_trunk *, struct vgt_port *,
  * reach vmm-gfx before the BLOB_CREATE that makes G.  A G not the
  * slot's at the first look (again 0): bad content.  At a later look G
  * gone -- its BLOB_CREATE refused, or the gfx VM's unref -- is the
- * honest race decision 43 answers with no strike: the client a
+ * honest race, no strike: the client a
  * MAP_REPLY not OK, the compositor an EXPORT_REPLY UNKNOWN.  A dead
- * slot, or a channel gone: the port closed, no strike (decision 45).
+ * slot, or a channel gone: the port closed, no strike.
  */
 static void
 frame_send(struct vgt_trunk *t, struct vgt_port *p, int again)
@@ -676,10 +676,10 @@ frame_send(struct vgt_trunk *t, struct vgt_port *p, int again)
 }
 
 /*
- * A GEM record (decision 43): the MAP it answers kept, G a blob of the
- * slot's device, made after the ADD, MAPPABLE, of at least the kept
- * size; then MAPX on the slot's channel.  No -Y: bad content; the rest
- * is frame_send's.
+ * A GEM record: the MAP it answers kept, G a blob of the slot's
+ * device, made after the ADD, MAPPABLE, of at least the kept size;
+ * then MAPX on the slot's channel.  No -Y: bad content; the rest is
+ * frame_send's.
  */
 static void
 gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
@@ -732,12 +732,12 @@ export_reply_send(struct vgt_port *p, uint32_t code, int fd)
 }
 
 /*
- * An EXPORT_REPLY of kind GEM (decisions 54 and 55): the EXPORT out on
- * the port, or one past its deadline (dropped, no strike); a code not OK
- * to the compositor as it is; OK, G a blob of the slot's device, made
- * after the ADD, SHAREABLE, then EXPORTX on the slot's channel.  No -Y,
- * a reply to no EXPORT, or a G not the slot's: bad content.  A dead
- * slot, or a channel gone: the port closed, no strike (decision 45).
+ * An EXPORT_REPLY of kind GEM: the EXPORT out on the port, or one past
+ * its deadline (dropped, no strike); a code not OK to the compositor as
+ * it is; OK, G a blob of the slot's device, made after the ADD,
+ * SHAREABLE, then EXPORTX on the slot's channel.  No -Y, a reply to no
+ * EXPORT, or a G not the slot's: bad content.  A dead slot, or a channel
+ * gone: the port closed, no strike.
  */
 static void
 xgem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
@@ -968,7 +968,7 @@ slot_drain(struct vgt_trunk *t, int s, uint64_t now)
  * The slot's channel is over: closed, and its port with it, a MAPX out
  * or not.  Its vmm-gfx is gone or broke its channel, so the client has
  * no GPU: its device ends now, not when the gfx VM's own vmm-gfx for
- * it fails (decision 45: a dead slot, the port closed, no strike).
+ * it fails: a dead slot, the port closed, no strike.
  */
 static void
 frame_end(struct vgt_trunk *t, int s, uint64_t now)
@@ -1105,9 +1105,6 @@ frame_read(struct vgt_trunk *t, int s, uint64_t now)
 		} else if (map_reply_send(p, f->mapseq, VGPU_RESP_OK_NODATA,
 		    r.cache, f->size, fds[0]) != 0)
 			port_close(t, p);
-		else
-			t->mapx_ns = now - (f->deadline -
-			    GFXVM_MAPX_MS * NS_MS);
 	} else if ((r.code == VGF_UNKNOWN || r.code == VGF_KIND ||
 	    r.code == VGF_FAILED) && nfd == 0) {
 		if (map_reply_send(p, f->mapseq, VGPU_RESP_ERR_UNSPEC, 0, 0,
@@ -1131,7 +1128,7 @@ drop:
 
 /*
  * One message on the compositor's frame channel of port p: an EXPORT,
- * owed the agent as a record of the frame channel.  The compositor
+ * owed to the agent as a record of the frame channel.  The compositor
  * sends one at a time and drops it after its own wait, so a new one
  * replaces one still out, whose late reply is then dropped: the two can
  * meet here while the gfx VM boots, both queued.  Anything else, an

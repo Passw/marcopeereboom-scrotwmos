@@ -15,8 +15,8 @@
  */
 
 /*
- * test_net_dns -- the switch's clients' resolver, no root, no VM:
- * which address may be one (net_dns_ok); which is wanted, the operator's
+ * test_net_dns -- the switch's clients' resolver, no root, no VM: which
+ * address may be one (net_dns_ok); which is wanted, the operator's
  * net_dns or the lease's (net_dns_want), through a lease's life as the
  * net VM's PID 1 sees it -- bound, renewed, changed, lost, stopped --
  * with the rules written only on a change (net_dns_serve, a counting
@@ -511,7 +511,7 @@ test_watch(void)
 }
 
 /*
- * The net VM's time servers (3d, net_ntp_want): the lease's option 42,
+ * The net VM's time servers (net_ntp_want): the lease's option 42,
  * each held to net_dns_ok, in its order; and swm-ntp's -f list.
  */
 static void
@@ -562,7 +562,7 @@ test_ntp(void)
 }
 
 /*
- * The operator's servers (net_ntp, 3d-3): over the lease's, each held to
+ * The operator's servers (net_ntp): over the lease's, each held to
  * the lease as the lease's are; none passing is none, never the lease's;
  * no lease, none at all -- no route, and the boot's one step unspent.
  */

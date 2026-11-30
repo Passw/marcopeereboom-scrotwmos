@@ -106,8 +106,7 @@ static const int seccomp_app[] = {
 	/*
 	 * Vectored positional I/O: what the VMM's disk does (vmm/
 	 * virtio_blk.c, preadv/pwritev per request) and what any
-	 * program may do; the app filter refused it with EPERM until
-	 * a privsep VM's first disk request found it missing.
+	 * program may do.
 	 */
 	SYS_preadv, SYS_pwritev, SYS_preadv2, SYS_pwritev2,
 
@@ -136,7 +135,7 @@ static const int seccomp_app[] = {
 	SYS_inotify_init1, SYS_inotify_add_watch, SYS_inotify_rm_watch,
 
 	/* Sockets.  accept exists beside accept4 on BOTH arches and
-	 * glibc's accept() uses it directly — netprobe proved it. */
+	 * glibc's accept() uses it directly. */
 	SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_accept4,
 	SYS_accept, SYS_sendmsg, SYS_recvmsg, SYS_sendto, SYS_recvfrom,
 	SYS_sendmmsg, SYS_recvmmsg,
@@ -198,7 +197,7 @@ static const int seccomp_app[] = {
 	SYS_sched_getattr, SYS_sched_setattr,
 	SYS_setsid, SYS_setpgid, SYS_getpgid,
 
-	/* Time.  The POSIX timer family is how vim (E1286, seen) and
+	/* Time.  The POSIX timer family is how vim and
 	 * every glib main loop arm timeouts; setitimer is the classic
 	 * form the same programs fall back to. */
 	SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep,
@@ -352,10 +351,9 @@ static const int seccomp_app[] = {
 #endif
 #ifdef SYS_vfork
 	/*
-	 * Raw vfork exists on x86_64 and Void's toolchain emits it
-	 * (signify's chain under the VMM: "Cannot fork", EPERM from
-	 * this filter, one strace line to find it).  A vfork child
-	 * shares nothing an allowed clone+execve doesn't.
+	 * Raw vfork exists on x86_64 and some toolchains emit it.
+	 * A vfork child shares nothing an allowed clone+execve
+	 * doesn't.
 	 */
 	SYS_vfork,
 #endif

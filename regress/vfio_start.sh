@@ -14,15 +14,14 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# vfio_start.sh -- VFIO's M4 and M6 on a Meteor Lake laptop's Ada
-# (doc/design-vm-vfio.md, "The measure"), as root, on Void's kernel.
-# M4, read before the card is taken: its root port's slot, AER, DPC and
-# Root Control; the boot's _OSC lines; vfio's allow_unsafe_interrupts; an
-# "IRQ injection" line or none; the IOMMU unit that serves the card and
-# its Snoop Control bit.  M6: the card on vfio-pci with its power on,
-# then vfio_start's ten starts of swm-vmm with it: 3 GiB, 8 vCPUs, Void's
-# kernel KVER with an initramfs of pci_client alone, which says the
-# guest's bus and powers off.  The card goes back to nvidia on every
+# vfio_start.sh -- an NVIDIA card passed to swm-vmm on vfio-pci, as root, on
+# Void's kernel.  First, read before the card is taken: its root port's slot,
+# AER, DPC and Root Control; the boot's _OSC lines; vfio's
+# allow_unsafe_interrupts; an "IRQ injection" line or none; the IOMMU unit
+# that serves the card and its Snoop Control bit.  Then the card on vfio-pci
+# with its power on, then vfio_start's ten starts of swm-vmm with it: 3 GiB,
+# 8 vCPUs, Void's kernel KVER with an initramfs of pci_client alone, which
+# says the guest's bus and powers off.  The card goes back to nvidia on every
 # exit (regress/ada_hold.sh).
 #
 # usage: sudo sh regress/vfio_start.sh <pci address> <outdir>
@@ -35,23 +34,22 @@
 #   the guest held through vm_wire_test -s -H instead of the starts,
 #   its frames read for WIRE_S seconds, default 30, and WIRE_SPAWN,
 #   a command, spawned in the guest 5 s after the size, so something
-#   draws).  MEASURE (the measure of doc/design-vfio-copyout.md):
-#   the same held through vm_d0, the stand-in for dom0, at WIRE, on
-#   DISK made by regress/Makefile's measure-volume: browsers (M2: the
-#   page's three phases, or PHASES, a list of them, REPS runs, default
-#   3, of each of BROWSERS, default firefox chromium, RUN_MS each,
-#   default 8000), webgl (M1:
-#   its WebGL phase alone, RUN_MS default 40000), idle (M3: foot with a
-#   blinking cursor for IDLE_S, default 660) or stall (M4: vm_color_client
-#   -i beside the page's heavy phase, HEAVY its loops, default 400, for
-#   RUN_MS, default 60000); wire.log holds all, measure.log what it says,
-#   host.log the host's lines.
-#   sudo sh regress/vfio_start.sh gfxvm|ref <outdir>: the gfx VM's rows
-#   (doc/design-gfx-vm.md, decision 56), MEASURE and WIRE as above,
-#   DISK, KERNEL (default the index's guest-std), and GFX: dom0's
-#   vmm-gfx for the slots (gfxvm), or the baseline's, dom0's vmm-gfx of
-#   an older tree, which serves Venus (ref).
-#   sh regress/vfio_start.sh none <outdir>: M5's leg, as the user.
+#   draws).  MEASURE: the same held through vm_d0, the stand-in for
+#   dom0, at WIRE, on DISK made by regress/Makefile's measure-volume:
+#   browsers (the page's three phases, or PHASES, a list of them, REPS
+#   runs, default 3, of each of BROWSERS, default firefox chromium,
+#   RUN_MS each, default 8000), webgl (its WebGL phase alone, RUN_MS
+#   default 40000), idle (foot with a blinking cursor for IDLE_S,
+#   default 660) or stall (vm_color_client -i beside the page's heavy
+#   phase, HEAVY its loops, default 400, for RUN_MS, default 60000);
+#   wire.log holds all, measure.log what it says, host.log the host's
+#   lines.
+#   sudo sh regress/vfio_start.sh gfxvm|ref <outdir>: the gfx VM's rows,
+#   MEASURE and WIRE as above, DISK, KERNEL (default the index's
+#   guest-std), and GFX: dom0's vmm-gfx for the slots (gfxvm), or the
+#   baseline's, an older dom0 vmm-gfx that serves Venus itself (ref).
+#   sh regress/vfio_start.sh none <outdir>: no card, the host's Intel
+#   GPU, as the user.
 set -u
 DEV=${1:?pci address}
 OUT=${2:?outdir}
@@ -59,10 +57,10 @@ ME=vfio_start.sh
 INIT=${INIT:-pci_client}
 NEED="vfio_start $INIT vm_wire_test ${MEASURE:+vm_d0}"
 
-# The measure's parts (doc/design-vfio-copyout.md, "The measure"): the
-# guest's log, the pages run in the session, what vm_d0 is told and what
-# the run says.  D0DIR holds the page and its settings, TMPB the
-# browsers' profiles: the guest root's, or the host's (none, below).
+# The measure's parts: the guest's log, the pages run in the session,
+# what vm_d0 is told and what the run says.  D0DIR holds the page and
+# its settings, TMPB the browsers' profiles: the guest root's, or the
+# host's (none, below).
 LOG=$OUT/wire.log
 D0DIR=/usr/share/vm_d0
 TMPB=/tmp
@@ -221,7 +219,7 @@ measure_run() {
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${BUILDDIR:-$REPO/build}
 
-# This box's first render node on i915 or xe, or nothing.
+# The host's first render node on i915 or xe, or nothing.
 render_node() {
 	for _r in /sys/class/drm/renderD*; do
 		case $(basename "$(readlink "$_r/device/driver")") in
@@ -231,14 +229,13 @@ render_node() {
 }
 
 if [ "$DEV" = gfxvm ] || [ "$DEV" = ref ]; then
-	# The gfx VM's rows (doc/design-gfx-vm.md, decision 56), as root:
-	# one client VM, the tree's guest-std (KERNEL, default the index's)
-	# on DISK, made by regress/Makefile's measure-volume, on Venus, held
-	# through vm_d0 at WIRE with MEASURE run in it, as above.  gfxvm:
-	# through the gfx VM as the monitor starts it (trunk_bench -M, GFX
-	# dom0's vmm-gfx for its slots).  ref, the baseline: GFX the
-	# reference build, Venus on the host's render node with no hop, a
-	# bench's run alone.
+	# The gfx VM's rows, as root: one client VM, the tree's guest-std
+	# (KERNEL, default the index's) on DISK, made by regress/Makefile's
+	# measure-volume, on Venus, held through vm_d0 at WIRE with MEASURE
+	# run in it, as above.  gfxvm: through the gfx VM as the monitor
+	# starts it (trunk_bench -M, GFX dom0's vmm-gfx for its slots).
+	# ref, the baseline: GFX the reference build, Venus on the host's
+	# render node with no hop, a bench's run alone.
 	say() { echo "$ME: $*" | tee -a "$OUT/run.log"; }
 	mkdir -p "$OUT" && : > "$OUT/run.log"
 	[ "$(id -u)" -eq 0 ] || { say "$DEV: run as root"; exit 2; }
@@ -284,12 +281,12 @@ if [ "$DEV" = gfxvm ] || [ "$DEV" = ref ]; then
 fi
 
 if [ "$DEV" = none ]; then
-	# No card and no root.  SESSION, a compositor
-	# (the tree's scrotwmd, or an older build), runs on the host's Intel
-	# GPU through the none driver (vm_wire_test -C) in a runtime
-	# directory of its own; DISPLAY and the D-Bus session are not passed,
-	# so a browser it spawns reaches nothing of the desktop.  The page
-	# and its settings come from regress/Makefile's measure-files.
+	# On the host: no card and no root.  SESSION, a compositor (the
+	# tree's scrotwmd, or an older build), runs on the host's Intel GPU
+	# through the none driver (vm_wire_test -C) in a runtime directory of
+	# its own; DISPLAY and the D-Bus session are not passed, so a browser
+	# it spawns reaches nothing of the desktop.  The page and its
+	# settings come from regress/Makefile's measure-files.
 	say() { echo "$ME: $*" | tee -a "$OUT/run.log"; }
 	mkdir -p "$OUT" && : > "$OUT/run.log"
 	[ "$(id -u)" -ne 0 ] || { say "none: run as the user"; exit 2; }
@@ -322,7 +319,7 @@ VMM=$BUILD/vmm/swm-vmm
 
 ada_take
 
-# M4.  The root port above the card, and the IOMMU unit that serves it.
+# The root port above the card, and the IOMMU unit that serves it.
 port=$(basename "$(dirname "$(readlink -f "$SYS")")")
 {
 	echo "port $port"
@@ -344,10 +341,10 @@ port=$(basename "$(dirname "$(readlink -f "$SYS")")")
 		echo "iommu $(basename "$u") ecap $e" \
 		    "snoop_control $(( (0x$e >> 7) & 1 ))"
 	done
-} > "$OUT/m4.log" 2>&1
-say "M4: $(wc -l < "$OUT/m4.log") lines in m4.log"
+} > "$OUT/port.log" 2>&1
+say "port: $(wc -l < "$OUT/port.log") lines in port.log"
 
-# M6.  INIT, pci_client by default, as the guest's /init, alone.
+# INIT, pci_client by default, as the guest's /init, alone.
 if [ -z "${INITRD:-}" ]; then
 	rm -rf "$OUT/initrd" && mkdir -p "$OUT/initrd"
 	cp "$BUILD/regress/$INIT" "$OUT/initrd/init"
@@ -358,10 +355,10 @@ fi
 ada_vfio
 say "on vfio-pci: driver $(driver), reset_method" \
     "$(cat "$SYS/reset_method")"
-# Step 21's measure (doc/design-vfio-copyout.md, "The measure"): the
-# guest held through vm_d0, the stand-in for dom0, at the size WIRE, and
-# what MEASURE names run in it.  The guest's root is DISK's, made by
-# regress/Makefile's measure-volume, with the page and vm_color_client.
+# The measure: the guest held through vm_d0, the stand-in for dom0, at
+# the size WIRE, and what MEASURE names run in it.  The guest's root is
+# DISK's, made by regress/Makefile's measure-volume, with the page and
+# vm_color_client.
 if [ -n "${MEASURE:-}" ]; then
 	[ -n "${DISK:-}" ] || { say "MEASURE needs DISK"; exit 2; }
 	measure_run "$BUILD/regress/vm_d0" -s -H -K "$KERNEL" -I "$INITRD" \
@@ -382,6 +379,6 @@ if [ -n "${WIRE:-}" ]; then
 fi
 "$BUILD/regress/vfio_start" -n "${RUNS:-10}" ${GUEST_S:+-t "$GUEST_S"} \
     ${DISK:+-d "$DISK"} "$VMM" $DEV \
-    "$KERNEL" "$INITRD" > "$OUT/m6.log" 2>&1
-say "M6: exit $?, $(grep '^verdict' "$OUT/m6.log")"
+    "$KERNEL" "$INITRD" > "$OUT/starts.log" 2>&1
+say "starts: exit $?, $(grep '^verdict' "$OUT/starts.log")"
 exit 0

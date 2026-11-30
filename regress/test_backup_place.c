@@ -16,7 +16,7 @@
 
 /*
  * test_backup_place -- ttvm's work in a place, on the host
- * (lib/libtt/place.c, doc/design-timemachine-place.md, "Tests"): the
+ * (lib/libtt/place.c): the
  * wire's names and headers; the probe; the lock; the sweep; a small file
  * put, got, listed and unlinked; the fit rule; a whole copy and then a
  * delta, their runs from points_ranges, each read back byte for byte the

@@ -68,9 +68,9 @@ int	share_cmdline_peers(const char *line, char *out, size_t len);
 int	share_cmdline_present(const char *line);
 
 /*
- * Whether the machine's GPU is for computing too: the token
- * swm_gpu=compute, whole (doc/design-gpu-compute.md, decision 1).  The
- * guest inserts nvidia-uvm and makes its nodes only when this is set.
+ * Whether the machine's GPU is for computing too: the token swm_gpu=compute,
+ * whole.  The guest inserts nvidia-uvm and makes its nodes only when this is
+ * set.
  */
 int	gpu_cmdline_compute(const char *line);
 
@@ -88,11 +88,10 @@ int	net_role_cmdline(const char *line);
 
 /*
  * The gfx VM's role, from swm_gfx=<role>, which only the gfx VM's VMM
- * (-W) writes (doc/design-gfx-vm.md, decision 25): GFX_ROLE_NONE when
- * absent, GFX_ROLE_TRUNK for "trunk", -1 for anything else -- a role
- * unknown or with a tail, a second token, or beside a word only another
- * machine is given (swm_net, swm_dns, swm_ntp, swm_share, swm_user,
- * swm_fb): the guest powers off.
+ * (-W) writes: GFX_ROLE_NONE when absent, GFX_ROLE_TRUNK for "trunk", -1
+ * for anything else -- a role unknown or with a tail, a second token, or
+ * beside a word only another machine is given (swm_net, swm_dns,
+ * swm_ntp, swm_share, swm_user, swm_fb): the guest powers off.
  */
 #define GFX_ROLE_KEY		"swm_gfx="
 #define GFX_ROLE_TRUNK_WORD	"trunk"
@@ -101,7 +100,7 @@ int	net_role_cmdline(const char *line);
 int	gfx_role_cmdline(const char *line);
 
 /*
- * The clients' resolver the operator named (net_dns, 3c), from
+ * The clients' resolver the operator named (net_dns), from
  * swm_dns=<a.b.c.d>, which only the trunk's VMM writes: 0 when absent; 1
  * with *a, host order, for one well-formed address; -1 for anything else
  * -- empty, not an address, or twice (the net VM powers off).
@@ -110,10 +109,10 @@ int	gfx_role_cmdline(const char *line);
 int	net_dns_cmdline(const char *line, uint32_t *a);
 
 /*
- * The net VM's time servers the operator named (net_ntp, 3d-3), a list as
- * the trunk's VMM takes it (-P) and writes it: 1..NET_NTP_MAX dotted
- * quads, "," between, none 0.0.0.0 and none twice.  net_ntp_quads reads
- * one at *pp, into a (host order), *pp past it: the count, or -1.
+ * The net VM's time servers the operator named (net_ntp), a list as the
+ * trunk's VMM takes it (-P) and writes it: 1..NET_NTP_MAX dotted quads,
+ * "," between, none 0.0.0.0 and none twice.  net_ntp_quads reads one at
+ * *pp, into a (host order), *pp past it: the count, or -1.
  * net_ntp_cmdline reads swm_ntp=<list>: 0 when absent; the count for a
  * list that ends its token; -1 for anything else, or twice (the net VM
  * powers off).

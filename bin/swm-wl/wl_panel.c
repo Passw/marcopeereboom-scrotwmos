@@ -1357,20 +1357,18 @@ f6_keys_now(int *state)
  * interfaces' classes are shown, every configuration's, from its
  * descriptors as the kernel cached them at enumeration -- read without the
  * device's lock, a blocked one's too: what an accept binds.  A class not
- * known, or none read: "unknown".
- * Then the outputs, each its name, make and model, mode
- * and scale, and the one with the focus.  Nothing from inside a world.
- * Sampled on open.  The rows' words are wl_f7.c's, its keys too
- * (wl_fscreen.h): Up and Down select a USB device, PgUp and PgDn scroll.
- * r asks the monitor for a 30 s scan window: the USB devices plugged in
- * since the boot, unauthorized -- no driver -- are listed first as blocked,
- * sampled each tick while it lasts; a accepts the one selected, after its
- * popup ("an explict accept this device"); s stops the scan, and so does
- * Esc, closing F7.  d removes the one selected, after its popup: its
- * authorization off, shown removed until a scan brings it back.  A real
- * keyboard's alone.  F7 is not open under the lock, so neither is its scan
- * ("No, refused").  Enter on a USB row opens its detail ("Enter should
- * print more information about the usb device", wl_f7.c); Esc goes back.
+ * known, or none read: "unknown".  Then the outputs, each its name, make
+ * and model, mode and scale, and the one with the focus.  Nothing from
+ * inside a world.  Sampled on open.  The rows' words are wl_f7.c's, its
+ * keys too (wl_fscreen.h): Up and Down select a USB device, PgUp and PgDn
+ * scroll.  r asks the monitor for a 30 s scan window: the USB devices
+ * plugged in since the boot, unauthorized -- no driver -- are listed first
+ * as blocked, sampled each tick while it lasts; a accepts the one selected,
+ * after its popup; s stops the scan, and so does Esc, closing F7.  d
+ * removes the one selected, after its popup: its authorization off, shown
+ * removed until a scan brings it back.  A real keyboard's alone.  F7 is not
+ * open under the lock, so neither is its scan.  Enter on a USB row opens
+ * its detail (wl_f7.c); Esc goes back.
  */
 #define F7_USBS		32
 #define F7_OUTS		8
@@ -1757,8 +1755,8 @@ static struct f8_view	 f8v;
  * while F8 is open; f8ss_in the reply as it comes; f8s its rows, a row
  * each hwmon (wl_f8.c).  None read here: the
  * firmware runs through the EC for a battery's read and an ACPI zone's,
- * seconds on some boxes ("all acpi reads and sensor reads must be
- * async"); nor waited on: a monitor slow to answer holds no frame.
+ * seconds on some machines; nor waited on: a monitor slow to answer
+ * holds no frame.
  */
 static struct helper_sensor_status	 f8ss, f8ss_in;
 static bool				 f8ss_ok;
@@ -3388,9 +3386,8 @@ static int		f9_note_n;	/* the ME's note's lines, as last drawn */
 static int		f9_part_n = -1;	/* f9_part, as last said */
 
 /*
- * F9's approval (doc/design-gpu-approval.md): the last answer's words,
- * and the row they are of, on the sample after it (f9_answer_new), gone
- * at the next or at Enter.
+ * F9's approval: the last answer's words, and the row they are of, on
+ * the sample after it (f9_answer_new), gone at the next or at Enter.
  */
 static struct helper_gpu_status	 f9_gs;
 static bool			 f9_gs_ok;
@@ -3458,10 +3455,10 @@ f9_namecmp(const struct dirent **a, const struct dirent **b)
 }
 
 /*
- * The display GPU's preempt timeouts, each engine's, by name,
- * one line: how long a job has to give way to another before the kernel
- * resets the engine.  The display GPU is addr's DRM card; none on a
- * driver without them.
+ * The display GPU's preempt timeouts, each engine's, by name, one line:
+ * how long a job has to give way to another before the kernel resets
+ * the engine.  The display GPU is addr's DRM card; none on a driver
+ * without them.
  */
 static void
 f9_gpu_preempt(const char *addr)
@@ -4879,13 +4876,12 @@ panel_uniconify(bool real)
 }
 
 /*
- * F12 settings (doc/design-settings.md): the world's pointer and
- * keyboard, a row each, as in force now (settings_now); the rows' words
- * and steps in wl_f12.c.  Up and Down select; + and - change the row
- * selected, written to the world's record at once (decision 7) and set
- * on every device.  A change takes a real keyboard's key on an F12 a
- * real keyboard opened and drew (decision 5); a program's keys do
- * nothing.
+ * F12 settings: the world's pointer and keyboard, a row each, as in
+ * force now (settings_now); the rows' words and steps in wl_f12.c.  Up
+ * and Down select; + and - change the row selected, written to the
+ * world's record at once and set on every device.  A change takes a real
+ * keyboard's key on an F12 a real keyboard opened and drew, so a program
+ * cannot change a setting unseen; a program's keys do nothing.
  */
 static int		f12_sel;
 /* A failed save's reason, "" none: the body's first line says it. */

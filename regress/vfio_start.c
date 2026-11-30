@@ -15,19 +15,18 @@
  */
 
 /*
- * vfio_start -- M6 of VFIO (doc/design-vm-vfio.md, "The measure"): the
- * start of swm-vmm with a whole GPU, on the host, as root, n times.
- * Each start as check-vfio's root harness makes it (regress/vfio_init.c):
- * /dev/vfio/vfio, the function's group and /dev/kvm opened here,
- * RLIMIT_MEMLOCK the guest's RAM, the VMM run as uid 1000 with -C, -V,
- * -A, -M, a kernel and initramfs on -k and -i, -m and -c.  Its lines are
- * stamped from the exec, and from them: the reset's call and time, the
- * DMA map's size and time, DMA's coherence, the VMM's "booting" line and
- * the guest's first line; VmLck at "booting".  -t sets the guest's own
- * end, 30 s by default.  The function is on vfio-pci already
- * (regress/vfio_start.sh).  One "name value" line each,
- * then the medians.  The exit is 0 when every start reached the guest's
- * first line with VmLck equal to its RAM.
+ * vfio_start -- the measure of VFIO: the start of swm-vmm with a whole
+ * GPU, on the host, as root, n times.  Each start as check-vfio's root
+ * harness makes it (regress/vfio_init.c): /dev/vfio/vfio, the function's
+ * group and /dev/kvm opened here, RLIMIT_MEMLOCK the guest's RAM,
+ * the VMM run as uid 1000 with -C, -V, -A, -M, a kernel and initramfs
+ * on -k and -i, -m and -c.  Its lines are stamped from the exec, and
+ * from them: the reset's call and time, the DMA map's size and time,
+ * DMA's coherence, the VMM's "booting" line and the guest's first line;
+ * VmLck at "booting".  -t sets the guest's own end, 30 s by default.
+ * The function is on vfio-pci already (regress/vfio_start.sh).  One
+ * "name value" line each, then the medians.  The exit is 0 when every
+ * start reached the guest's first line with VmLck equal to its RAM.
  */
 
 #include <sys/ioctl.h>

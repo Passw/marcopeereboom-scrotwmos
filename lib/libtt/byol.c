@@ -15,12 +15,11 @@
  */
 
 /*
- * byol.c -- byol's host of libtt (byol.h, doc/design-byol-timetravel.md):
- * its one image byol's root in the store, taken as a dom0 takes a home's
- * points.  What time travel does is libtt's; this holds what only a host
- * has: the clock, the store, the end.  The record and a session's
- * directory are libtt's for a host with no world's master (tt_plain_*);
- * off holds no points (tt_off_none).
+ * byol.c -- byol's host of libtt (byol.h): its one image byol's root in
+ * the store, taken as a dom0 takes a home's points.  What time travel
+ * does is libtt's; this holds what only a host has: the clock, the store,
+ * the end.  The record and a session's directory are libtt's for a host
+ * with no world's master (tt_plain_*); off holds no points (tt_off_none).
  *
  * Its memory is locked: the host lives on the root it suspends for a
  * point, and a page of it read from there under the suspend would wait
@@ -73,9 +72,9 @@ static time_t			 trim_hour = -1;	/* the last one's */
 static int			 closing;
 
 /*
- * The root image's key, the disk key, read from its live
- * mapping at the open (dmcrypt_key_read) into a page of its own: locked,
- * in no core (MADV_DONTDUMP), and zeros in every child forked after
+ * The root image's key, the disk key, read from its live mapping at the
+ * open (dmcrypt_key_read) into a page of its own: locked, in no core
+ * (MADV_DONTDUMP), and zeros in every child forked after
  * (MADV_WIPEONFORK), as dom0's monitor keys are (monitor_keys.c).
  * libtt reads it in the host alone.  No key, no time travel.
  */
@@ -128,9 +127,9 @@ byol_store_open(void *arg)
 }
 
 /*
- * The store's one time (doc/design-timemachine.md): a dom0's is its
- * directory's, given back to every image so none tells which world was
- * used.  byol's has one world: its directory's time, nothing stamped.
+ * The store's one time: a dom0's is its directory's, given back to every
+ * image so none tells which world was used.  byol's has one world: its
+ * directory's time, nothing stamped.
  */
 static int
 byol_store_one(void *arg, time_t *t)
@@ -471,10 +470,10 @@ byol_trim_due(const struct tt *t)
 }
 
 /*
- * The root's FITRIM (decision 12): what the root deleted goes back to
- * the store, unless a point holds it.  It runs in a child, reaped by
- * byol_reap, the space check at its end; while it runs libtt holds its
- * images (byol_holds).
+ * The root's FITRIM: what the root deleted goes back to the store,
+ * unless a point holds it.  It runs in a child, reaped by byol_reap,
+ * the space check at its end; while it runs libtt holds its images
+ * (byol_holds).
  */
 static void
 byol_trim(void)

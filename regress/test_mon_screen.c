@@ -16,8 +16,7 @@
 
 /*
  * test_mon_screen -- the monitor's book for the screen VM
- * (lib/libsession/mon_screen.c; doc/design-gfx-all-vm.md, "The screen
- * VM", "When the screen ends"), with no monitor.  Its vmm-gfx's launch is
+ * (lib/libsession/mon_screen.c), with no monitor.  Its vmm-gfx's launch is
  * mon_gfx.c's, tested in test_mon_gfx.
  *
  *   the configs: the VMM's -- its name, uid, signed image, RAM, vCPUs,
@@ -345,7 +344,7 @@ test_named(void)
 }
 
 /*
- * Why it cannot start (decision 19): a test's init, quiet; no display GPU on
+ * Why it cannot start: a test's init, quiet; no display GPU on
  * i915, or none with a render node; the gate, its reason said; the
  * trip, the trip's own band; else it can.  The GPU is asked first.
  */

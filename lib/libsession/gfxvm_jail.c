@@ -160,12 +160,11 @@ cg_make(const char *root, int slot, uint64_t ram, uint32_t cpu)
 }
 
 /*
- * The slot's render node in the new root (doc/design-gfx-vm.md, decision
- * 48), as dom0's vmm-gfx root has its own (session.c, setup_gfx_root):
- * the node bound over an empty file, read-only, nosuid and noexec but
- * not nodev, on a root that stays nodev; and libdrm's sysfs subset for
- * it (sys_gfx_subset) on a tmpfs of its own at /sys, read-only.  No
- * /proc.  0, or -1.
+ * The slot's render node in the new root, as dom0's vmm-gfx root has its
+ * own (session.c, setup_gfx_root): the node bound over an empty file,
+ * read-only, nosuid and noexec but not nodev, on a root that stays
+ * nodev; and libdrm's sysfs subset for it (sys_gfx_subset) on a tmpfs of
+ * its own at /sys, read-only.  No /proc.  0, or -1.
  */
 static int
 jail_node(int minor)

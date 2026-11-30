@@ -16,7 +16,7 @@
 
 /*
  * buf_session -- a session that says a bus minor of its own and sends
- * frame buffers dom0 must refuse (doc/design-containers-gpu.md, dom0's
+ * frame buffers dom0 must refuse (dom0's
  * checks).  Its minor is the last character of its name: run as buf5 it
  * is minor 5, as buf6 minor 6 (BUS_MINOR_GPU_FRAME).  It says each
  * BUF_FORMATS on stderr, which is dom0's log, as

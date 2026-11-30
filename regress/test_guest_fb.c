@@ -16,7 +16,7 @@
 
 /*
  * test_guest_fb -- which card0 takes PID 1's frames (ggpu_fb_card, which
- * fb_open asks; doc/design-vfio-copyout.md, rule 5, "Tests"), on a
+ * fb_open asks), on a
  * fake DRM: libdrm's drmGetVersion and the scanout's probe (gkms_probe)
  * are this test's.  A card that is not virtio_gpu, with a connected
  * connector or none, is closed and the window mapped, with its line and

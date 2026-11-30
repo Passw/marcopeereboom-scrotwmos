@@ -119,9 +119,9 @@ $(SCROTWMD_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/scrotwmd && $(MAKE) BUILDDIR=$(BUILDDIR)
 scrotwmd: $(SCROTWMD_BIN)
 
-# The compute proof of a VM with a whole NVIDIA GPU (doc/design-gpu-
-# compute.md, decision 4): built for glibc in the glibc root, with the
-# compositor on NVIDIA's stack (gpu-compositor, below).
+# The compute proof of a VM with a whole NVIDIA GPU: built for glibc in
+# the glibc root, with the compositor on NVIDIA's stack (gpu-compositor,
+# below).
 gpu-probe:
 	cd bin/gpu-probe && $(MAKE) BUILDDIR=$(BUILDDIR)
 
@@ -130,8 +130,7 @@ $(NTP_BIN): $(LIBSESSION_A) $(LIBCOMPAT_A) FORCE
 	cd bin/swm-ntp && $(MAKE) BUILDDIR=$(BUILDDIR)
 swm-ntp: $(NTP_BIN)
 
-# ttvm's /init, swm-tt (doc/design-timemachine-place.md): static, for
-# its initramfs.
+# ttvm's /init, swm-tt: static, for its initramfs.
 $(SWMTT_BIN): $(LIBTT_A) FORCE
 	cd bin/swm-tt && $(MAKE) BUILDDIR=$(BUILDDIR)
 swm-tt: $(SWMTT_BIN)
@@ -140,7 +139,7 @@ $(SCROTWMCTL_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
 scrotwmctl: $(SCROTWMCTL_BIN)
 
-# byol's time travel (doc/design-byol-timetravel.md): libtt's second host.
+# byol's time travel: libtt's second host.
 $(TTD_BIN): $(LIBTT_A) $(LIBSESSION_A) $(LIBKEYS_A) \
     $(LIBCOMPAT_A) FORCE
 	cd bin/ttd && $(MAKE) BUILDDIR=$(BUILDDIR)
@@ -185,7 +184,7 @@ $(SWMTOOL_BIN): $(LIBKEYS_A) FORCE
 	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY)
 swmtool: $(SWMTOOL_BIN)
 
-# The M6 appliance EFI boot stub: freestanding, its own build (no library
+# The appliance EFI boot stub: freestanding, its own build (no library
 # here, no libc), a PE32+ EFI application.
 # There is NO default release key.  A plain `make stub` names none, so the
 # stub does not compile (key.c #errors: an unnamed key is a signing
@@ -295,7 +294,7 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #   screen      guest-std's config and kernel/screen.fragment (no
 #               network, disk or share; virtio-gpu with no KMS); the
 #               static swm-screen alone as /init, the screen VM's
-#               (doc/design-gfx-all-vm.md; x86_64 only)
+#               (x86_64 only)
 #   host        the dom0's: the scrotwmos package's tree, swm-wl as /init,
 #               and the keymap SWM_KEYMAP_LAYOUT names (default us): an
 #               install's ESP keymap.xkb is served over it; an install
@@ -386,8 +385,8 @@ KPATCHES := $(sort $(wildcard kernel/patches/*.patch))
 # (kernel/patches/0011; the graft below): its source pinned in
 # kernel/nvidia/upstream, fetched once and held to its sha256 as the
 # kernel's is, and its patches, kernel/nvidia/patches.  The version is
-# the guest root's nvidia package's (doc/design-vfio-copyout.md, "One
-# version"): the graft refuses a MIRROR whose nvidia is another.
+# the guest root's nvidia package's, one version for both: the graft
+# refuses a MIRROR whose nvidia is another.
 NVUPSTREAM := $(shell cat kernel/nvidia/upstream 2>/dev/null)
 NVVER = $(word 1,$(NVUPSTREAM))
 NVSHA = $(word 2,$(NVUPSTREAM))
@@ -480,11 +479,10 @@ done
 # byte one; kernel-open copied to drivers/gpu/nvidia-open with every link
 # resolved, without its module makefile, dkms.conf or nvidia-peermem
 # (InfiniBand); nvidia-uvm (CUDA's unified memory) stays, a module for a
-# kernel that inserts it on the session's word
-# (doc/design-gpu-compute.md).  In nv-modeset-kernel.o the globals it
-# shares with nv-kernel.o, and its own xz decoder (lib/xz's names), are
-# made local: linked once into vmlinux they would be defined twice.
-# Module.symvers beside it: every EXPORT_SYMBOL* of the source, for
+# kernel that inserts it on the session's word.  In nv-modeset-kernel.o
+# the globals it shares with nv-kernel.o, and its own xz decoder (lib/xz's
+# names), are made local: linked once into vmlinux they would be defined
+# twice.  Module.symvers beside it: every EXPORT_SYMBOL* of the source, for
 # conftest.sh's export checks, as there is none without modules
 # (kernel/nvidia/patches/0002).  NVIDIA's make takes its jobs from this
 # make's jobserver, and nothing else of our command line.
@@ -631,17 +629,16 @@ $(KOUT)/swm-tt: $(BUILDDIR)/bin/swm-tt/swm-tt
 kdevs = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\n
 klist = $(kdevs)file /init $(1) 0755 0 0\n
 KLIST = $(call klist,$(KOUT)/init)
-# guest-std's modules: NVIDIA's driver (doc/design-gpu-compute.md,
-# decision 2) and nouveau behind it (kernel/guest-std.fragment.x86_64),
-# built by its kernel's own build and carried in its initramfs under
-# /lib/modules/<release>/, with /modules.gpu, the load order PID 1 reads
-# when the VMM gave it the gpu-fw archive, the whole GPU's sign
-# (bin/scrotwmd/guest.c modules_load), nouveau last, once the GPU is
-# NVIDIA's, so that it never probes it, /modules.compute, the
-# one it reads on the session's word (nvidia-uvm, decision 1), and
-# /modules.kernel, the release.  The DRM helpers nouveau selects (TTM,
-# the display helper, the GPU VM, the scheduler, i2c-algo-bit) have no
-# prompt: with nouveau a module and nothing built in selecting them,
+# guest-std's modules: NVIDIA's driver and nouveau behind it
+# (kernel/guest-std.fragment.x86_64), built by its kernel's own build
+# and carried in its initramfs under /lib/modules/<release>/, with
+# /modules.gpu, the load order PID 1 reads when the VMM gave it the gpu-fw
+# archive, the whole GPU's sign (bin/scrotwmd/guest.c modules_load),
+# nouveau last, once the GPU is NVIDIA's, so that it never probes it,
+# /modules.compute, the one it reads on the session's word (nvidia-uvm),
+# and /modules.kernel, the release.  The DRM helpers nouveau selects
+# (TTM, the display helper, the GPU VM, the scheduler, i2c-algo-bit) have
+# no prompt: with nouveau a module and nothing built in selecting them,
 # they are modules too, carried first.  Each module kbuild built is in
 # the lists, or the build stops: one left out is a driver absent.
 # The list names them once they are built: the kernel is linked first,
@@ -756,11 +753,11 @@ $(foreach f,$(KFLAVORS),$(eval kcfg_$(f) = $(KBASE) $(call kfrags,$(f)) \
 # last, olddefconfig, and every line the fragments state read back.  A
 # line that did not take is a hardening claim that is not true, and no
 # config is left for the build to use.  In a kernel with modules
-# (guest-std's, for NVIDIA's driver: doc/design-gpu-compute.md, decision
-# 2) every =m of the base that no fragment states becomes =y, as a kernel
-# with no modules takes it: a module not in the initramfs would be a
-# driver absent at boot.  What a stated module alone selects is a module
-# with it, carried beside it (guest-std's KMODS_DRM, above).
+# (guest-std's, for NVIDIA's driver) every =m of the base that no
+# fragment states becomes =y, as a kernel with no modules takes it: a
+# module not in the initramfs would be a driver absent at boot.  What a
+# stated module alone selects is a module with it, carried beside it
+# (guest-std's KMODS_DRM, above).
 $(KOBJ)/%/.config: $(KSRC)/Makefile
 	@[ -e $(@D) ] || [ ! -d $(call kcache_obj,$*) ] || \
 	    { mkdir -p $(KOBJ) && \
@@ -940,16 +937,15 @@ endef
 # flavor was made from (its config too), even when the blob's bytes did
 # not change: the suites hold their sources to it.  A guest's blob is
 # held to GUEST_STD_MAX first: its kernel and the agent, every VM's.
-# 33817600 bytes for guest-std with its Mesa in the agent and
-# NVIDIA's open driver built in (10887168 bytes of it,
-# from 22930432), and a tenth more; the net VM's, the same agent, is
-# under it too.  A growth past it is read before the number moves.
+# 33817600 bytes for guest-std with Mesa in the agent and NVIDIA's open
+# driver built in (10887168 bytes of it), and a tenth more; the net
+# VM's, the same agent, is under it too.  A growth past it is read
+# before the number moves.
 GUEST_STD_MAX = 37199360
-# The gfx VM's, its own (doc/design-gfx-vm.md, decisions 38 and 50): the
-# agent and the gfx VM's vmm-gfx (31337744 bytes unpacked), 27505664
-# bytes with Venus on anv, 38388736 with NVIDIA's open driver built in
-# (10883072 bytes of it), and a tenth more.  A growth past it
-# is read before the number moves.
+# The gfx VM's, its own: the agent and the gfx VM's vmm-gfx (31337744
+# bytes unpacked), 38388736 bytes with NVIDIA's open driver built in
+# (10883072 bytes of it), and a tenth more.  A growth past it is read
+# before the number moves.
 GFXVM_MAX = 42227609
 # The screen VM's, its own: guest-std's kernel with no network, disk or
 # share, and swm-screen, the agent's Mesa and wlroots with no input code
@@ -982,13 +978,12 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE) $(KOUT)/Image-%-$(KVER) \
     $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
 
-# Every VM's kernel: guest-std, the net VM's (the trunk, -T), ttvm
-# (doc/design-timemachine-place.md), and on x86_64 the gfx VM's
-# (-W; doc/design-gfx-vm.md, decision 23), whose image
-# carries the gfx VM's static vmm-gfx: on x86_64 make kernel builds the
-# musl root's whole static Mesa prefix first, when it is not there.  And
-# the screen VM's, whose swm-screen draws on the display GPU
-# through native context, Intel's alone.
+# Every VM's kernel: guest-std, the net VM's (the trunk, -T), ttvm, and
+# on x86_64 the gfx VM's (-W), whose image carries the gfx VM's static
+# vmm-gfx: on x86_64 make kernel builds the musl root's whole static
+# Mesa prefix first, when it is not there.  And the screen VM's, whose
+# swm-screen draws on the display GPU through native context, Intel's
+# alone.
 KX86 = $(if $(filter x86_64,$(KHOSTARCH)),gfxvm screen)
 kernel: $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,ttvm) \
     $(foreach f,$(KX86),$(call KDONE,$(f)))
@@ -1016,8 +1011,7 @@ check-backup-vm.needs = libcompat libsession libkeys swmtool ttd tt \
     swm-exchange $(TTVM)
 
 # Time travel over 92 simulated days (regress/test_months.c): some
-# six hours unpaced, so not in check-all; a test box's nightly, named in
-# doc/testing.md.
+# six hours unpaced, so not in check-all.
 check-months.needs = $(check-backup-vm.needs)
 
 check-vm.needs = swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
@@ -1038,18 +1032,17 @@ check-sleep-resume.needs = libcompat libsession
 # `make check-power-off IMG=<path>`.  Not in check-all: it needs that disk.
 check-power-off.needs = libcompat libsession
 
-# The GPUs at boot (doc/gpu.md, the driver policy) under qemu: the host
+# The GPUs at boot (the driver policy) under qemu: the host
 # config with a test /init that runs device_gpu_hold.  Compiles a kernel
 # of its own: not in check-all.
 check-gpu-hold: $(KSRC)/Makefile libsession libkeys libcompat
 	sh regress/test_gpu_hold_boot.sh $(KSRC) $(KOUT)/gpuhold $(BUILDDIR)
 
-# A device passed through VFIO (doc/design-vm-vfio.md) in nested qemu: the
-# host config under an emulated IOMMU, a test /init that binds the device
-# and runs swm-vmm, the guest-std blob inside; and again with the VMM's
-# census build, made in a tree of its own so $(BUILDDIR)/vmm/swm-vmm
-# stays the shipped one.  Compiles a kernel of its own and needs nested
-# KVM: not in check-all.
+# A device passed through VFIO in nested qemu: the host config under an
+# emulated IOMMU, a test /init that binds the device and runs swm-vmm,
+# the guest-std blob inside; and again with the VMM's census build, made
+# in a tree of its own so $(BUILDDIR)/vmm/swm-vmm stays the shipped one.
+# Compiles a kernel of its own and needs nested KVM: not in check-all.
 check-vfio: $(KSRC)/Makefile vmm
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)/vfiocensus VMM_CENSUS=1
 	sh regress/test_vfio_boot.sh $(KSRC) $(KOUT)/vfio $(BUILDDIR)
@@ -1108,24 +1101,22 @@ nest-l2: $(NEST)/l2/.config $(NEST)/l2.list
 	@echo "nested: L2's kernel, l2_idle as its /init"
 	@$(call nest_image,$(NEST)/l2)
 
-# The GPU hand-off (doc/design-gpu-handoff.md, "Tests") in nested qemu:
-# the host config under an emulated IOMMU, a bochs-display as the held
-# card with a ROM the suite makes, the test build's GPU rows, a test init
-# that holds it and runs the monitor's cycle, and gives it to a guest VM
-# on L2's kernel, signed with the suite's own key.  Builds two kernels
-# (above) and needs nested KVM: not in check-all.
+# The GPU hand-off in nested qemu: the host config under an emulated IOMMU,
+# a bochs-display as the held card with a ROM the suite makes, the test
+# build's GPU rows, a test init that holds it and runs the monitor's cycle,
+# and gives it to a guest VM on L2's kernel, signed with the suite's own
+# key.  Builds two kernels (above) and needs nested KVM: not in check-all.
 check-handoff.goal = nested-handoff
 check-handoff.needs = $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
 check-handoff:
 	$(REGRESS)
 	sh regress/test_handoff_boot.sh $(NEST) $(KOUT)/handoff-check $(BUILDDIR)
 
-# The switch end to end (doc/testing.md) in nested qemu: the net VM takes
-# its uplink whole from the box the dom0 holds as PID 1, so the suite runs
-# in L1 (regress/test_vm_switch_boot.sh), on check-handoff's L1 kernel.
-# Its swm-wl the TEST one (MUSL_WL_TEST), a TEST release's: its
-# GPU_TEST_NIC row gives L1's e1000e whole.  Needs nested KVM: not in
-# check-all.
+# The switch end to end in nested qemu: the net VM takes its uplink
+# whole from the box the dom0 holds as PID 1, so the suite runs in L1
+# (regress/test_vm_switch_boot.sh), on check-handoff's L1 kernel.  Its
+# swm-wl the TEST one (MUSL_WL_TEST), a TEST release's: its GPU_TEST_NIC
+# row gives L1's e1000e whole.  Needs nested KVM: not in check-all.
 check-vm-switch.needs = $(NEST_L1) scrotwmd libcompat libsession libkeys \
     $(MUSL_WL_TEST) $(MUSL_VMM)
 check-vm-switch-nics.needs = $(check-vm-switch.needs)
@@ -1515,6 +1506,7 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk mk/cc.mk mk/jobs.mk \
     bin/swm-wl/upstream bin/swm-wl/wpa_supplicant.config \
     $(if $(MUSL_PREFIX_GONE),root-prefix-gone) \
     $(wildcard bin/swm-wl/*.patch) bin/swm-wl/virglrenderer.audit \
+    mk/virgl-audit.keys \
     bin/swm-wl/mesa-shaders.sha256 \
     $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) | $(MUSL_MANIFEST) \
     musl-root-mirror
@@ -1528,25 +1520,24 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk mk/cc.mk mk/jobs.mk \
 musl-root: $(MUSL_PREFIX_DONE)
 root-prefix-gone:
 
-# --- the glibc build root (doc/design-vm-guest-gpu.md) ----------------------
+# --- the glibc build root -------------------------------------------------
 #
 # The guest's native-context Mesa, the overlay, is a dynamic glibc build
-# for the programs of a VM's root (decision 4), used only inside VMs:
-# dom0 never loads or runs it.  It is built in a glibc Void root of its
-# own, made as the musl root is, from MIRROR, so no library of the build
-# host's is in it.  The root sits in the musl root, so each worker's is its
-# own and goes with it.  Its package list is a stamp, and when the list
-# changes the root is made again from empty, never installed over: each
-# root is one day of the mirror (decision 11).  A changed MIRROR alone
-# does not.  Its glibc, the overlay's ABI floor, is pinned by version: a
-# mirror that no longer serves the pin fails the root, the error naming
-# what it serves, and a root whose glibc is not the pin is refused.  The
-# other packages are the mirror's of that day, written down in the
-# manifest, and their files kept in the cache; both are beside the root,
-# outside it, so they outlive it when it is made again.  What is built in
-# it depends on its package database, and is built again when that
-# changes.  In it, mk/agent.mk builds libdrm alone from its pin, static,
-# into the tree's prefix there, GLIBCPREFIX.
+# for the programs of a VM's root, used only inside VMs: dom0 never loads
+# or runs it.  It is built in a glibc Void root of its own, made as the
+# musl root is, from MIRROR, so no library of the build host's is in it.
+# The root sits in the musl root, so each worker's is its own and goes
+# with it.  Its package list is a stamp, and when the list changes the root
+# is made again from empty, never installed over: each root is one day of
+# the mirror.  A changed MIRROR alone does not.  Its glibc, the overlay's
+# ABI floor, is pinned by version: a mirror that no longer serves the
+# pin fails the root, the error naming what it serves, and a root whose
+# glibc is not the pin is refused.  The other packages are the mirror's
+# of that day, written down in the manifest, and their files kept in the
+# cache; both are beside the root, outside it, so they outlive it when
+# it is made again.  What is built in it depends on its package database,
+# and is built again when that changes.  In it, mk/agent.mk builds libdrm
+# alone from its pin, static, into the tree's prefix there, GLIBCPREFIX.
 GLIBCROOT = $(MUSLROOT)/glibc-root
 GLIBC_NEW = $(GLIBCROOT).new
 GLIBC_ARCH = x86_64
@@ -1653,11 +1644,11 @@ glibc-root-mirror: musl-root-mirror | $(GLIBC_ROOT_DONE)
 # its own: no root's tool runs in the other, and the musl root is never
 # bound into the glibc root.  Both are written to the log, and the
 # glibc root's must be the musl root's before anything is built for the
-# overlay (decision 12): the same tool is the same source, recipe and
-# packages in each root, its output held to the static build's digests.
-# Roots made on other days of the mirror differ here, each field that
-# differs named with its two values, not later as a digest.  A root
-# that does not answer is said to, apart from a difference.
+# overlay: the same tool is the same source, recipe and packages in each
+# root, its output held to the static build's digests.  Roots made on other
+# days of the mirror differ here, each field that differs named with its
+# two values, not later as a digest.  A root that does not answer is said
+# to, apart from a difference.
 clc_pkgver = $(shell l=; for p in $(CLC_PKGS); do \
 	v=$$(xbps-query -r $(1) -p pkgver $$p 2>/dev/null); \
 	[ -n "$$v" ] || exit 0; l=$$l$${l:+,}$$v; done; printf '%s' "$$l")
@@ -1758,7 +1749,7 @@ $(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
 
 glibc-root: $(GLIBC_DRM)
 
-# --- the overlay (doc/design-vm-guest-gpu.md) -------------------------------
+# --- the overlay -----------------------------------------------------------
 #
 # The guest's native-context Mesa for its programs: built in the glibc
 # root (mk/agent.mk's nctx-mesa), with the root's manifest copied in
@@ -1767,7 +1758,7 @@ glibc-root: $(GLIBC_DRM)
 # (swmtool kernel-verify -c), then put beside the kernel blobs with that
 # manifest, each with its own line in the signed index, as a blob is:
 # swmtool kernel-verify checks both from the index.  dom0 only carries them:
-# it never loads or runs the overlay (decision 4).
+# it never loads or runs the overlay.
 NCTX_VER = $(shell awk '$$1 == "mesa" { print $$2 }' bin/swm-wl/upstream)
 NCTX_OUT = $(GLIBCPREFIX)/nctx-mesa
 NCTX_DONE = $(NCTX_OUT)/.stamp
@@ -1810,26 +1801,24 @@ $(KOUT)/.indexed-nctx-mesa: $(NCTX_DONE) $(KVERIFY_SRCS) \
 nctx-mesa: $(KOUT)/.indexed-nctx-mesa
 .PHONY: nctx-mesa
 
-# --- the GSP firmware (doc/design-vfio-copyout.md) --------------------------
+# --- the GSP firmware ------------------------------------------------------
 #
 # NVIDIA's GSP firmware for a VM with a whole GPU, the files of Void's
 # nonfree nvidia-firmware at the graft's version (kernel/nvidia/upstream),
 # never another: the package is fetched from MIRROR's nonfree (the
 # mirror is the builder's to name, and xbps checks its signature with
 # the host's keys, as the bar font is), and refused unless its version
-# is the graft's.  One archive a chip family (GPUFW_FAMS; decision 7 of
-# doc/design-gpu-compute.md): gsp_<family>.bin alone, packed as
-# lib/firmware/nvidia/<version>/, the directories above it first, root's,
-# 0644 and 0755, every time the epoch, in name order, uncompressed in a
-# newc archive that zstd packs; listed as swmtool kernel-verify lists a
-# gpu-fw archive before it is signed, then put beside the kernel blobs
-# with its line, gpu-fw-<family>, in the signed index; a box's store
-# takes the one its card's row names (installer/kernels.c).  Beside the
-# firmware in each the compositor on
-# NVIDIA's stack, gpu-compositor/scrotwmd, and the compute proof,
-# gpu-compositor/gpu-probe (below).  dom0 only carries
-# them: the launcher gives the archive to a VM with a whole GPU alone
-# (lib/libsession, -i).
+# is the graft's.  One archive a chip family (GPUFW_FAMS): gsp_<family>.bin
+# alone, packed as lib/firmware/nvidia/<version>/, the directories above
+# it first, root's, 0644 and 0755, every time the epoch, in name order,
+# uncompressed in a newc archive that zstd packs; listed as swmtool
+# kernel-verify lists a gpu-fw archive before it is signed, then put beside
+# the kernel blobs with its line, gpu-fw-<family>, in the signed index;
+# a box's store takes the one its card's row names (installer/kernels.c).
+# Beside the firmware in each the compositor on NVIDIA's stack,
+# gpu-compositor/scrotwmd, and the compute proof, gpu-compositor/gpu-probe
+# (below).  dom0 only carries them: the launcher gives the archive to a
+# VM with a whole GPU alone (lib/libsession, -i).
 GPUFW_DIR = $(BUILDDIR)/gpu-fw
 GPUFW_XBPS = $(GPUFW_DIR)/nvidia-firmware-$(NVVER).xbps
 # The families NVIDIA's driver loads a GSP file for (nv-firmware.h):
@@ -1852,15 +1841,13 @@ $(GPUFW_XBPS): $(call value_file,$(GPUFW_DIR)/mirror,MIRROR) \
 	touch $@
 	rm -rf $(GPUFW_DIR)/root $(GPUFW_DIR)/pkgs
 
-# The compositor on NVIDIA's stack: the tree's
-# scrotwmd, built dynamic for glibc in the glibc root, where the
-# libraries it builds against are the guest root's packages; its make
-# decides what to redo, so this runs each time.  The archive carries it
-# stripped, as gpu-compositor/scrotwmd; PID 1 runs it with fexecve
-# (bin/scrotwmd/guest_nv.h), its ld.so and libraries the root's.  And
-# beside it the compute proof, gpu-probe, built the same way and run
-# the same way, as the session's user (doc/design-gpu-compute.md,
-# decision 4).
+# The compositor on NVIDIA's stack: the tree's scrotwmd, built dynamic
+# for glibc in the glibc root, where the libraries it builds against are
+# the guest root's packages; its make decides what to redo, so this runs
+# each time.  The archive carries it stripped, as gpu-compositor/scrotwmd;
+# PID 1 runs it with fexecve (bin/scrotwmd/guest_nv.h), its ld.so and
+# libraries the root's.  And beside it the compute proof, gpu-probe,
+# built the same way and run the same way, as the session's user.
 GPUCOMP_BD = $(GLIBC_TBD)/compositor
 GPUCOMP = $(GLIBCROOT)$(GPUCOMP_BD)/bin/scrotwmd/scrotwmd
 GPUPROBE = $(GLIBCROOT)$(GPUCOMP_BD)/bin/gpu-probe/gpu-probe
@@ -1922,11 +1909,10 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
 gpu-fw: $(KOUT)/.indexed-gpu-fw
 .PHONY: gpu-fw
 
-# The rendering-only archive of the measure (doc/design-vfio-copyout.md,
-# "The measure"): the gpu-fw archive with the compositor's test build that
-# reads no frame (scrotwmd-noread) as gpu-compositor/scrotwmd, given as -i
-# by regress/vfio_start.sh's INITRD.  A test build: never indexed, signed
-# or shipped.
+# The rendering-only archive of the copy-out measure: the gpu-fw archive
+# with the compositor's test build that reads no frame (scrotwmd-noread) as
+# gpu-compositor/scrotwmd, given as -i by regress/vfio_start.sh's INITRD.
+# A test build: never indexed, signed or shipped.
 GPUFW_NOREAD = $(GPUFW_DIR)/gpu-fw-noread-$(NVVER).cpio.zst
 $(GPUFW_NOREAD): $(KOUT)/.indexed-gpu-fw gpu-compositor
 	rm -rf $(GPUFW_DIR)/noread
@@ -1945,9 +1931,8 @@ gpu-fw-noread: $(GPUFW_NOREAD)
 # What each static binary of the one Mesa build links: the agent iris,
 # zink and the Venus driver; vmm-gfx none of zink or the Venus driver
 # (swm-wl links no Mesa at all, B1); none a vtest socket client,
-# RenderDoc or a Vulkan loader
-# (mk/mesa-links.mk, doc/design-vm-guest-gpu.md), held against
-# zink's archives, from the build tree, and the Venus driver's.
+# RenderDoc or a Vulkan loader (mk/mesa-links.mk), held against zink's
+# archives, from the build tree, and the Venus driver's.
 include $(CURDIR)/mk/mesa-links.mk
 MESA_LINKS = $(call mesa_links,$(1),$(2), \
 	$(MESA_BUILD)/src/gallium/drivers/zink/libzink.a \
@@ -2020,7 +2005,7 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	{ ! nm $(MUSL_AGENT_FULL) | \
 	    grep -qE ' [Tt] wlr_export_dmabuf_manager_v1_create$$' || \
 	    { echo "scrotwmd offers export-dmabuf: a capture would read a" \
-	    "buffer the screen holds (decision 18)" >&2; exit 1; }; } && \
+	    "buffer the screen holds" >&2; exit 1; }; } && \
 	{ ! nm $(MUSL_AGENT_FULL) | grep -q ' gfxvm_agent_swap$$' || \
 	    { echo "scrotwmd is the swap agent, a test's (GFXVM_SWAP)" >&2; \
 	    exit 1; }; } && \
@@ -2061,10 +2046,10 @@ $(BUILDDIR)/agent/scrotwmd: $(MUSL_AGENT_FULL)
 	@touch $@
 	@echo "agent: $@, $$(wc -c < $@) bytes, static; symbols in $@.debug"
 
-# The hostile agent of check-vm's gfx VM leg 9 (regress/test_vm_gfxvm.sh;
-# doc/design-gfx-vm.md): the agent's objects with gfxvm_agent.c
-# built again with GFXVM_SWAP, stripped.  A test's: no image takes it,
-# and the shipped agent is held to lack it (AGENT_CHECKS).
+# The hostile agent of check-vm's gfx VM leg 9 (regress/test_vm_gfxvm.sh):
+# the agent's objects with gfxvm_agent.c built again with GFXVM_SWAP,
+# stripped.  A test's: no image takes it, and the shipped agent is held
+# to lack it (AGENT_CHECKS).
 MUSL_AGENT_SWAP = $(MUSLTREE)/agent/scrotwmd-swap.full
 AGENT_SWAP_BUILD = make -C bin/scrotwmd static-swap $(MUSL_DOM0)
 $(MUSL_AGENT_SWAP): $(MUSL_AGENT_FULL)
@@ -2185,9 +2170,9 @@ dom0_static = f=$(1); \
 	! readelf -lW $$f | grep -E 'LOAD|GNU_STACK' | grep -q RWE || \
 	    { echo "$(2) has a W+X segment" >&2; exit 1; }
 
-# B1 (doc/design-gfx-all-vm.md, "The measure"): a dom0 binary, $(1), named
-# $(2), holds none of Mesa's: iris, GBM, EGL, a Vulkan driver, the shader
-# compiler.  nm must read its symbols, or an absence would prove nothing.
+# B1, no Mesa in dom0: a dom0 binary, $(1), named $(2), holds none of
+# Mesa's: iris, GBM, EGL, a Vulkan driver, the shader compiler.  nm must
+# read its symbols, or an absence would prove nothing.
 B1_MESA = iris_screen_create|gbmint_get_backend|eglGetDisplay|\
 	vk_icdGetInstanceProcAddr|nir_shader_create
 b1_no_mesa = { nm $(1) | grep -qE ' [Tt] main$$' || \
@@ -2197,9 +2182,8 @@ b1_no_mesa = { nm $(1) | grep -qE ' [Tt] main$$' || \
 	{ [ -z "$$m" ] || { echo "$(2) has Mesa in it: $$m (B1)" >&2; \
 	    exit 1; }; }
 
-# ttvm holds no key (doc/design-byol-timetravel.md, "The tools"): swm-tt
-# links no key code, libkeys's, dm-crypt's or libtt's own (tt.c), read
-# from its symbols as B1 is.
+# ttvm holds no key: swm-tt links no key code, libkeys's, dm-crypt's or
+# libtt's own (tt.c), read from its symbols as B1 is.
 TT_KEY_SYMS = keys_|bcrypt_pbkdf|dmcrypt_|dm_|tt_
 tt_no_key = { nm $(1) | grep -qE ' [Tt] main$$' || \
 	    { echo "nm cannot read swm-tt's symbols" >&2; exit 1; }; } && \
@@ -2251,7 +2235,7 @@ dom0_wl_checks = $(call dom0_static,$(1),swm-wl) && \
 	$(call b1_no_mesa,$(1),swm-wl) && \
 	{ ! nm $(1) | grep -qE ' [A-Za-z] (gbm_[a-z]|egl[A-Z]|gl[A-Z])' || \
 	    { echo "swm-wl calls GBM, EGL or GL: dom0 draws with the CPU" \
-	    "alone (Rule 1)" >&2; exit 1; }; } && \
+	    "alone" >&2; exit 1; }; } && \
 	{ nm $(1) | grep -qE ' [Tt] wlr_pixman_renderer_create$$' && \
 	    ! nm $(1) | grep -qE \
 	    ' [Tt] wlr_(gles2_renderer|gbm_allocator)_create' || \
@@ -2263,7 +2247,7 @@ dom0_wl_checks = $(call dom0_static,$(1),swm-wl) && \
 	{ ! nm $(1) | \
 	    grep -qE ' [Tt] wlr_drm_lease_v1_manager_create$$' || \
 	    { echo "swm-wl offers DRM leases: a client would hold a file of" \
-	    "dom0's master (doc/design-dom0-priority.md, Rule 3)" >&2; \
+	    "dom0's master, and no client may drive dom0's display" >&2; \
 	    exit 1; }; } && \
 	{ ! nm $(1) | grep -qiE 'llvm|clang' || \
 	    { echo "swm-wl has LLVM or clang in it" >&2; exit 1; }; } && \
@@ -2290,15 +2274,14 @@ dom0_vmm_checks = $(call dom0_static,$(1),swm-vmm) && \
 # would prove nothing.  The host-root flag is a dev build's
 # (SWM_HOST_ROOTFS): the dom0's swm-wl has not its words.  The crash
 # key's words and the e1000e row are in swm-wl exactly when it is the
-# TEST build.  swm-wl and swm-vmm hold no Mesa (B1; doc/design-gfx-all-vm.md,
-# decision 19):
-# swm-wl draws with pixman alone, on the wlroots built with no renderer
-# named (mk/agent.mk, wlr-pixman), and calls no GBM, EGL or GL; nor does
-# it define the hooks Mesa's iris reads (bin/swm-wl/mesa.patch), which
-# are swm-screen's; no LLVM, no library named to load (there is no
-# loader).  The VMM's filter kills it on mmap: its heap is the brk heap,
-# and musl's allocator, which maps, is not in it at all.  Built as
-# BUILD_UID in the chroot; check-vm-switch runs swm-vmm as the user.
+# TEST build.  swm-wl and swm-vmm hold no Mesa: swm-wl draws with pixman
+# alone, on the wlroots built with no renderer named (mk/agent.mk,
+# wlr-pixman), and calls no GBM, EGL or GL; nor does it define the hooks
+# Mesa's iris reads (bin/swm-wl/mesa.patch), which are swm-screen's; no
+# LLVM, no library named to load (there is no loader).  The VMM's filter
+# kills it on mmap: its heap is the brk heap, and musl's allocator,
+# which maps, is not in it at all.  Built as BUILD_UID in the chroot;
+# check-vm-switch runs swm-vmm as the user.
 # dom0_done <checks> <swm-wl, then what else it built>: a line after the
 # build in the root (musl_chroot), which is a line of its own: a make -n
 # runs that line's make, and so would every line of a define it began.
@@ -2321,10 +2304,9 @@ $(MUSL_WL_TEST): $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 	    $(call dom0_wl,$(MUSL_TEST_TBD),1))
 	$(call dom0_done,$(call dom0_wl_checks,$(MUSL_WL_TEST),1),$(MUSL_WL_TEST))
 
-# vmm-gfx (doc/design-vmm-gfx.md), static in the same root against the
-# same prefix: virglrenderer for native context alone, no Venus, no
-# Mesa (doc/design-gfx-all-vm.md).  Its own link proves what is
-# in it: each call it makes (bin/vmm-gfx/Makefile).  Its checks: a dom0
+# vmm-gfx, static in the same root against the same prefix: virglrenderer
+# for native context alone, no Venus, no Mesa.  Its own link proves what
+# is in it: each call it makes (bin/vmm-gfx/Makefile).  Its checks: a dom0
 # binary's (static, W^X, position independent); no iris (native context
 # runs no Mesa driver on the host); no LLVM; none of zink or the Venus
 # driver, no vtest socket client, no RenderDoc (mk/mesa-links.mk); no vkr,
@@ -2391,11 +2373,11 @@ $(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
 
 musl-dom0: $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX)
 
-# The gfx VM's vmm-gfx (doc/design-gfx-vm.md, decisions 38 and 47), linked
-# in the root beside dom0's from the same sources with GFXVM, against
-# mk/agent.mk's gfx VM virglrenderer: dom0's checks, and the roles kept
-# apart -- no frame channel, no MAPX, no native-context renderer in it.
-# It goes into the gfx VM's image, not dom0's package.
+# The gfx VM's vmm-gfx, linked in the root beside dom0's from the
+# same sources with GFXVM, against mk/agent.mk's gfx VM virglrenderer:
+# dom0's checks, and the roles kept apart -- no frame channel, no MAPX,
+# no native-context renderer in it.  It goes into the gfx VM's image,
+# not dom0's package.
 GFXVM_BUILD = make -C bin/vmm-gfx gfxvm $(MUSL_DOM0) \
 	$(if $(VMM_GFX_CENSUS),VMM_GFX_CENSUS=1)
 # Measured: 76; anv's and libstdc++'s are most of them.
@@ -2456,9 +2438,8 @@ check-gfx: $(MUSL_GFX)
 # check-gfx-fuzz runs them at a fixed seed and count where the GPU
 # table's row allows (regress/gfx_fuzz.sh), and says so and stops
 # elsewhere; then, on x86_64, fuzz_vgfx_race_gfxvm through the gfx VM
-# (regress/test_gfxvm_fuzz.sh; doc/design-gfx-vm.md), inside the
-# gfxvm blob on this box's Intel GPU.  It hangs the GPU at times (the
-# design's Risk 1): a test box's, never in check-all.
+# (regress/test_gfxvm_fuzz.sh), inside the gfxvm blob on this box's
+# Intel GPU.  It hangs the GPU at times, so it is never in check-all.
 MUSL_GFX_FUZZ = $(MUSLTREE)/bin/vmm-gfx/fuzz_vgfx_race
 GFX_FUZZ_BUILD = $(MUSL_AGENT) fuzz-virgl && \
 	make -C bin/vmm-gfx fuzz fuzz-gfxvm $(MUSL_DOM0)
@@ -2742,7 +2723,7 @@ $(LIVE)/.base: $(call value_file,$(MEDIA_DIR)/live-pkgs,LIVE_PKGS) $(MEDIA_DIR)/
 
 # What the media is, and its key: by it swmtool plan knows it runs on the
 # media, and media-init says TEST on its screen for the TEST keys, and NOT
-# A RELEASE for a key directory marked not-a-release (the nightly's).
+# A RELEASE for a key directory marked not-a-release.
 MEDIA_NOTREL = $(if $(filter test,$(RELEASE_KEY)),,$(wildcard \
 	$(RELEASE_KEY)/not-a-release))
 MEDIA_KEY_LINE = $(MEDIA_NAME) $(MEDIA_NOTREL)
@@ -3100,13 +3081,13 @@ release-files: $(RELEASE_FILES) $(VERSION_FILE)
 $(REL)/swmstub.efi: $(STUB_EFI)
 	@mkdir -p $(@D)
 	install -m 0644 $< $@
-# The layouts an install may pick (doc/design-settings.md, decision 3),
-# each compiled once by mkkeymap: the installer asks one, and puts its
-# file on the ESP for the stub to serve over the image's own keymap (US
-# too: an image built with another layout is never an install's desktop).
-# The stub's table of them (lib/libkeys/keys_layout_tab.h, committed: the
-# stub and libkeys build with no xkb) must be this compile's, or a
-# password is read at the boot as these keymaps do not type it.
+# The layouts an install may pick, each compiled once by mkkeymap: the
+# installer asks one, and puts its file on the ESP for the stub to serve
+# over the image's own keymap (US too: an image built with another layout
+# is never an install's desktop).  The stub's table of them
+# (lib/libkeys/keys_layout_tab.h, committed: the stub and libkeys build
+# with no xkb) must be this compile's, or a password is read at the boot
+# as these keymaps do not type it.
 SWM_KEYMAPS ?= us gb de fr es it nl pt se no dk fi be ch br
 $(REL)/keymaps/.made: $(KOUT)/mkkeymap lib/libkeys/keys_layout_tab.h \
     $(call value_file,$(REL)/.keymaps,SWM_KEYMAPS)

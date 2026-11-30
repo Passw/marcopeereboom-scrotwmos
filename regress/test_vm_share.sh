@@ -29,10 +29,10 @@
 #       cooperative guest never sends that request.)
 #   F3  a chgrp to a group the session does not hold (0) and a symlink
 #       into the share are refused (its own group and the share's it
-#       may take, as a container's owner may: 6204716),
-#       and "/share/.." never names the host's share (the server's own
-#       ".." refusal is a unit-suite concern; a cooperative guest cannot
-#       forge that lookup).
+#       may take, as a container's owner may), and "/share/.." never
+#       names the host's share (the server's own ".." refusal is a
+#       unit-suite concern; a cooperative guest cannot forge that
+#       lookup).
 #   F4  the guest lists the share: ls sends OPENDIR and READDIR, which the
 #       server answers with fdopendir, and the VMM lives on to answer the
 #       next probe.  fdopendir fstats the directory; a filter that lacks a
@@ -299,10 +299,9 @@ else
 fi
 
 # --- F3: chgrp to a group the session does not hold (0) is refused, the
-# group unchanged; its own group it may take (6204716), so that is not
-# what is tried.  The probe
-# gates on wf existing (else "nofile"), so "deny" is the server's refusal,
-# not a missing file. ---
+# group unchanged; its own group it may take, so that is not what is
+# tried.  The probe gates on wf existing (else "nofile"), so "deny" is the
+# server's refusal, not a missing file. ---
 guest_probe g ZCEND 200 || true
 if guest_said 'ZC=deny'; then
 	pass "a guest chgrp to group 0 is refused"

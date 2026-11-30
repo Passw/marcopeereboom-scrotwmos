@@ -540,8 +540,8 @@ static const struct {
 	 * kernel side kept out by ROOT_NVIDIA_IGNORE; nvidia-smi and
 	 * libcuda are its), nouveau's if that is not the guest kernel's
 	 * version, what the compositor links, and nvtop, the card watched
-	 * (doc/design-gpu-compute.md, decision 3: 212 KB; the OpenCL ICD,
-	 * 83 MB, and the toolkit stay out, a home's if wanted).
+	 * (212 KB; the OpenCL ICD, 83 MB, and the toolkit stay out, a
+	 * home's if wanted).
 	 */
 	{ "nvidia",		"nvidia mesa-vulkan-nouveau linux-firmware-nvidia "
 	    "wlroots0.20 fontconfig xkeyboard-config nvtop" },
@@ -1284,8 +1284,8 @@ world_shape(const char *path, struct install_world *w, int dhcp,
 	answer_default(&w->packages, rescue ? "shell,rescue" : "shell");
 	answer_default(&w->apps, "");
 	/*
-	 * Its own session in its share (an A/B world's,
-	 * never another's; each session asked, none by default).
+	 * Its own session in its share: an A/B world's, never another's;
+	 * each session asked, none by default.
 	 */
 	answer_default(&w->share, "no");
 	if (strcmp(w->kind, "ab") != 0 && strcmp(w->share, "yes") == 0) {
@@ -1309,9 +1309,9 @@ world_shape(const char *path, struct install_world *w, int dhcp,
 	}
 	/*
 	 * Each session field on its kind's menu, the one with no network on
-	 * a dom0 with none (3c-1: a VM has no NIC); none on rescue, whose
-	 * session is pinned (session_rescue_ok: the dom0's network), nor on
-	 * a decoy, always guest, "something that seemingly works".  Not
+	 * a dom0 with none (a VM has no NIC); none on rescue, whose session
+	 * is pinned (session_rescue_ok: the dom0's network), nor on a
+	 * decoy, always guest, "something that seemingly works".  Not
 	 * given: the default; with no network, or on rescue, the no-network
 	 * menu's.
 	 */
@@ -1713,7 +1713,7 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 	if (!dom0)
 		answer_default(&ans->dark, "yes");
-	/* A restore is byol's, its copy named (decision 10). */
+	/* A restore is byol's, its copy named. */
 	if ((ans->restore != NULL || ans->restore_hour != NULL) && (dom0 ||
 	    ans->restore == NULL || ans->restore_hour == NULL)) {
 		warnx("%s: restore and restore_hour: byol's, both", path);

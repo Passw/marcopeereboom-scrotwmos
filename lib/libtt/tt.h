@@ -15,10 +15,10 @@
  */
 
 /*
- * libtt -- time travel (doc/design-libtt.md): a home's points, their
- * copies to its backup place.  The host links it and gives it what only
- * the host has (struct tt_host); it calls nothing of the host's but
- * those.  Its state is the caller's struct tt.
+ * libtt -- time travel: a home's points, their copies to its backup
+ * place.  The host links it and gives it what only the host has
+ * (struct tt_host); it calls nothing of the host's but those.  Its
+ * state is the caller's struct tt.
  */
 
 #ifndef LIBTT_TT_H
@@ -180,10 +180,9 @@ struct tt_dev {
 	gid_t			 gid;
 	gid_t			 share_gid;
 	/*
-	 * A VM session's disk, not a home (doc/design-points-later.md, A):
-	 * mapped, never mounted in dom0, a file system the guest writes.
-	 * Its points are taken while it is mapped, and never opened or
-	 * looked in by dom0.
+	 * A VM session's disk, not a home: mapped, never mounted in
+	 * dom0, a file system the guest writes.  Its points are taken
+	 * while it is mapped, and never opened or looked in by dom0.
 	 */
 	int			 vm;
 	/*
@@ -216,11 +215,11 @@ struct tt_dev {
 #define TT_SHARE	POINTS_SHARE
 #define TT_SHARE_SLOT	TT_HOMES
 /*
- * A container session's root (doc/design-points-later.md, D), past the
- * share: slot TT_ROOT_SLOT(i) for the session in slot i.  Its points and
- * record are its label's ("root:" and the label, the directory's name,
- * which no session's can be), not a session's.  One session maps a root
- * at a time: dmcrypt_open's flock refuses a second.
+ * A container session's root, past the share: slot TT_ROOT_SLOT(i) for
+ * the session in slot i.  Its points and record are its label's ("root:"
+ * and the label, the directory's name, which no session's can be), not a
+ * session's.  One session maps a root at a time: dmcrypt_open's flock
+ * refuses a second.
  */
 #define TT_ROOT_SLOT(i)	(TT_HOMES + 1 + (i))
 #define TT_IMAGES	(2 * TT_HOMES + 1)
@@ -232,10 +231,9 @@ struct tt_dev {
 struct tt;
 
 /*
- * The host's rule (byol's: doc/design-byol-timetravel.md, decision 1): a
- * home whose switch is off holds no points.  Each goes at the first tick
- * no job holds the store; a mounted one keeps them, said once.  A dom0's
- * off keeps its points.
+ * The host's rule (byol's): a home whose switch is off holds no points.
+ * Each goes at the first tick no job holds the store; a mounted one keeps
+ * them, said once.  A dom0's off keeps its points.
  */
 void		 tt_off_none(struct tt *);
 /* 1: no point, copy, mount or re-wrap runs: a host may hold the image. */
@@ -290,10 +288,10 @@ int		 tt_home_gone(struct tt *, int slot);
  */
 void		 tt_ending(struct tt *);
 /*
- * Each image that went while quitting, closed, given its last point
- * (doc/design-points-later.md, E): tt_tick's as each closes, so a slow
- * session's end costs no other its point; the host's once more at
- * power-down, the share's and the ones its end killed.
+ * Each image that went while quitting, closed, given its last point:
+ * tt_tick's as each closes, so a slow session's end costs no other
+ * its point; the host's once more at power-down, the share's and the
+ * ones its end killed.
  */
 void		 tt_last_points(struct tt *);
 

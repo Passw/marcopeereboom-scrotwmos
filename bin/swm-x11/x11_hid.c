@@ -67,21 +67,6 @@
 
 #include <X11/keysym.h>
 
-/* --- Externs from libswm ------------------------------------------------- */
-
-
-/*
- * --- Pending externs -------------------------------------------------
- *
- * Used below but implemented in backend files not yet extracted from
- * spectrwm.c.  Declared here (matching the extern-per-file-that-needs-it
- * convention x11_randr.c already uses for this exact situation) so this
- * file is a valid, self-contained translation unit.  Drop each line
- * once its owning file lands the real prototype in x11.h.
- */
-
-/* get_next_event, put_back_event, spawn_custom: prototyped in x11.h */
-
 /* --- X11-specific macros ------------------------------------------------- */
 
 /*

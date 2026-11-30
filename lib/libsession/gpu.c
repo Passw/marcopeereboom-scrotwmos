@@ -358,15 +358,13 @@ static const char *const	drv_nvidia[] = { "nvidia", "nouveau", NULL };
 static const char *const	drv_amd[] = { "amdgpu", "radeon", NULL };
 
 /*
- * doc/gpu.md's table, row for row (test_helper_wire's table_doc_cases
- * holds the two together).  An allowlist: only a GPU_ALLOWED row gives a path.
+ * The GPU table.  An allowlist: only a GPU_ALLOWED row gives a path.
  */
 const struct gpu_row	gpu_rows[] = {
 #ifdef GPU_TEST_ROWS
 	/*
 	 * check-handoff's emulated cards, given whole: never in a shipped
-	 * build (the Makefile builds none with GPU_TEST_ROWS), never in
-	 * doc/gpu.md.
+	 * build (the Makefile builds none with GPU_TEST_ROWS).
 	 */
 	{ 0x1234, IDS(ids_test_bochs), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "test: bochs-display", "check-handoff only", NULL },
@@ -432,7 +430,7 @@ const struct gpu_row	gpu_rows[] = {
 	    "not measured on PCIe; a row per measured card", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_EXTERNAL, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_DEFERRED, "Any GPU on Thunderbolt",
-	    "not supported (rule 11); the RTX 5060 Ti rows are evidence only", NULL },
+	    "not supported; the RTX 5060 Ti rows are evidence only", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_npu), GPU_ONBOARD, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Intel NPU, onboard, an AI accelerator, not a GPU",
 	    "not measured; no VM is given one", NULL },
@@ -468,8 +466,7 @@ const struct gpu_row	gpu_rows[] = {
 	/* dev_box_here's alone: the last, matching no device. */
 	{ GPU_VENDOR_ANY, ANYID, GPU_HERE, GPU_DRV_HELD, GPU_VFIO, GPU_ALLOWED,
 	    "Network card measured on this box", "held, gated, given whole, "
-	    "reset, given again, on its box; approved there "
-	    "(design-nic-measure.md)", NULL },
+	    "reset, given again, on its box; approved there", NULL },
 };
 const size_t	gpu_nrows = sizeof(gpu_rows) / sizeof(gpu_rows[0]);
 const struct gpu_row *const	gpu_row_here =
@@ -1168,9 +1165,10 @@ gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
 		return;
 	}
 	/*
-	 * Venus only in the gfx VM, never in dom0 (doc/design-gfx-all-vm.md),
-	 * and only where a gfx VM starts (gpu_gfxvm_allowed): never on
-	 * byol's shared box, so no slot to fall from there.
+	 * Venus only in the gfx VM, never in dom0 (dom0 draws with the
+	 * CPU alone), and only where a gfx VM starts
+	 * (gpu_gfxvm_allowed): never on byol's shared box, so no slot to
+	 * fall from there.
 	 */
 	if (gpu_gfxvm_allowed(box)) {
 		pick->row = gpu_allowed(disp, GPU_GFXVM);
@@ -2377,7 +2375,7 @@ gpu_hand_status_line(const struct helper_gpu *g, char *buf, size_t len)
 	    g->hand_why != GPU_HELD_ROM_CHANGED_VM &&
 	    g->hand_why != GPU_HELD_RECORD_BAD))
 		return;
-	/* What an approval would record (step 24b's key). */
+	/* What an approval would record. */
 	if (g->rom_src == GPU_ROM_SRC_CARD)
 		(void)snprintf(w, sizeof(w), "; ROM watched: %u of %u KiB",
 		    g->rom_kib, g->bar_kib);

@@ -2284,7 +2284,7 @@ conf_load(const char *filename)
 }
 
 /*
- * Find an option by name (case-insensitive, as the old parser matched).
+ * Find an option by name, case-insensitive.
  * Returns its index or -1.
  */
 static int
@@ -2301,10 +2301,8 @@ conf_find(const char *name)
 
 /*
  * The name half of the schema, called by conf_lex the moment the name is
- * read -- before the selector or operator -- exactly where the old
- * single-function parser looked the option up.  An unknown name reports
- * "unknown option: NAME" and stops the line ahead of any grammar error,
- * byte-for-byte as before.
+ * read -- before the selector or operator.  An unknown name reports
+ * "unknown option: NAME" and stops the line ahead of any grammar error.
  */
 static int
 conf_known(const char *name, void *arg, char **emsg)

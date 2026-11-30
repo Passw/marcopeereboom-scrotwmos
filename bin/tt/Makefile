@@ -14,7 +14,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# tt -- byol's time travel, bare (doc/design-byol-timetravel.md, "The tools")
+# tt -- byol's time travel, bare
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE -pthread

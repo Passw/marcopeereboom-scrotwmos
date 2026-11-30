@@ -18,14 +18,14 @@
 #define _SESSION_MON_SCRUB_H_
 
 /*
- * mon_scrub -- the monitor's hand-off of a held GPU (doc/design-gpu-
- * handoff.md, "The cycle of one held GPU"): a take child binds vfio-pci
- * and opens the container and the group; a probe child proves checks 3
- * and 5 and reads the ROM on them; ready, the monitor keeps both for a
- * guest VM; or a hold child resets the card and holds it again on
- * pci-stub.  After a guest's end, the hold, and the card held for the
- * rest of the boot.  One GPU at a time, never blocking: the loop calls
- * mon_scrub_tick each pass, and every sysfs write is in a child.
+ * mon_scrub -- the monitor's hand-off of a held GPU, the cycle of one
+ * held GPU: a take child binds vfio-pci and opens the container and the
+ * group; a probe child proves checks 3 and 5 and reads the ROM on them;
+ * ready, the monitor keeps both for a guest VM; or a hold child resets
+ * the card and holds it again on pci-stub.  After a guest's end, the
+ * hold, and the card held for the rest of the boot.  One GPU at a time,
+ * never blocking: the loop calls mon_scrub_tick each pass, and every
+ * sysfs write is in a child.
  */
 
 #include <sys/types.h>
@@ -47,7 +47,7 @@
 /*
  * The hold child's deadline: an FLR's and a bus reset's 60 s waits, and
  * 5 s; a child's reap after SIGKILL: the kernel's 60 s wait, and 5 s,
- * then "hand-off wedged" (doc/design-gpu-handoff.md, "Bounds").
+ * then "hand-off wedged".
  */
 #define HAND_HOLD_MS		125000
 #define HAND_REAP_MS		65000
@@ -384,11 +384,11 @@ int	mon_scrub_ch(const struct mon_scrub *);
 void	mon_scrub_stop(struct mon_scrub *);
 
 /*
- * Ready GPU g of box given to the guest VM vm (doc/design-gpu-handoff.md,
- * "A VM's start"): the monitor's container and group moved into
- * *container and *group, its card's functions into fns, the GPU "in use"
- * by vm, its note (ops->note) with vm's name and now (s since 1970).
- * 0, or -1 when g is not ready or fns has no room, nothing moved.
+ * Ready GPU g of box given to the guest VM vm: the monitor's container
+ * and group moved into *container and *group, its card's functions into
+ * fns, the GPU "in use" by vm, its note (ops->note) with vm's name and
+ * now (s since 1970).  0, or -1 when g is not ready or fns has no room,
+ * nothing moved.
  */
 int	mon_scrub_give(struct mon_scrub *, struct dev_box *box, size_t g,
 	    const char *vm, uint64_t now, int *container, int *group,
@@ -405,23 +405,21 @@ void	mon_scrub_end(struct dev_box *box, size_t g, int why, int check,
 	    uint32_t alert);
 
 /*
- * A guest's VMM's end, its raw wait status, as the monitor takes it
- * (doc/design-gpu-handoff.md, "When the VMM ends"): GPU_HELD_NONE for
- * exits 0 to 4, 9 and a signal; SETUP for 5; REFUSED, *check 3, 5 or 8,
- * for 6, 7 and 8; TAKEN for 10; the alert into *alert.  Pure.
+ * A guest's VMM's end, its raw wait status, as the monitor takes it:
+ * GPU_HELD_NONE for exits 0 to 4, 9 and a signal; SETUP for 5; REFUSED,
+ * *check 3, 5 or 8, for 6, 7 and 8; TAKEN for 10; the alert into *alert.
+ * Pure.
  */
 int	mon_scrub_end_why(int status, int *check, uint32_t *alert);
 
 /*
- * F9's approval of the GPU at addr (doc/design-gpu-approval.md), the
- * card of vendor and device there and in its last reading, else
- * HELPER_APPROVE_OTHER: held
- * for its ROM (no record, changed, or a record that does not open), its
- * last probe's reading, as of now (s since 1970), recorded through
- * ops->record once pass is the screen's (ops->screen_check, last); then
- * "to check", whose probe finds the record.  A ROM changed after a guest
- * is refused in this boot.  HELPER_APPROVE_OK, or the refusal (helper.h
- * HELPER_APPROVE_*).
+ * F9's approval of the GPU at addr, the card of vendor and device there
+ * and in its last reading, else HELPER_APPROVE_OTHER: held for its ROM
+ * (no record, changed, or a record that does not open), its last probe's
+ * reading, as of now (s since 1970), recorded through ops->record once
+ * pass is the screen's (ops->screen_check, last); then "to check", whose
+ * probe finds the record.  A ROM changed after a guest is refused in this
+ * boot.  HELPER_APPROVE_OK, or the refusal (helper.h HELPER_APPROVE_*).
  */
 int	mon_scrub_approve(struct mon_scrub *, struct dev_box *box,
 	    const char *addr, uint16_t vendor, uint16_t device,

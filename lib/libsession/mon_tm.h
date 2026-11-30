@@ -22,8 +22,8 @@
  * its long test's (regress/test_months.c), so the test runs the code the
  * box runs: which point an hour takes and which points go; how a place
  * job marks the record before it starts; how its result merges into the
- * record after (D21); when a scrub is due; the .part files a power cut
- * left.  No I/O but tm_parts_sweep's; the clock is the caller's.
+ * record after; when a scrub is due; the .part files a power cut left.
+ * No I/O but tm_parts_sweep's; the clock is the caller's.
  */
 
 #include <sys/types.h>
@@ -74,17 +74,16 @@ long	tm_points_newest(const struct points_found *f, long n, time_t now,
 	    int synced);
 
 /*
- * The clock's gate, one for the store and the place: now, the
- * wall clock's; synced, network time taken this boot; newest, the newest
- * hour the box holds as the boot found it (a point's, or the record's
- * last copy's; 0 none), and known 0 when the boot has not looked yet
- * (the home not mounted): unknown is never "none"; one, the store's one
- * time.  point: newest known and the clock not behind it nor the one
- * time (a point ahead of a synced clock by more than a day is not "the
- * newest").  thin: the keep set may unlink, the clock synced, or newest
- * known and the clock at most TM_CLOCK_SLACK past it (none: nothing older
- * to lose); else every point and copy stays and the log says thinning
- * waits.
+ * The clock's gate, one for the store and the place: now, the wall
+ * clock's; synced, network time taken this boot; newest, the newest hour
+ * the box holds as the boot found it (a point's, or the record's last
+ * copy's; 0 none), and known 0 when the boot has not looked yet (the home
+ * not mounted): unknown is never "none"; one, the store's one time.
+ * point: newest known and the clock not behind it nor the one time (a
+ * point ahead of a synced clock by more than a day is not "the newest").
+ * thin: the keep set may unlink, the clock synced, or newest known and
+ * the clock at most TM_CLOCK_SLACK past it (none: nothing older to lose);
+ * else every point and copy stays and the log says thinning waits.
  */
 #define TM_CLOCK_SLACK	(8 * 86400)
 struct tm_clock {
@@ -137,8 +136,8 @@ int	tm_points_drop_now(int points_on, uint32_t tm, int dropped,
 	    int copying);
 
 /*
- * Why the anchor goes, NULL when it stays; the next copy is
- * then whole.  Points off (F11 or dom0.conf); the store's room (mon_points
+ * Why the anchor goes, NULL when it stays; the next copy is then whole.
+ * Points off (F11 or dom0.conf); the store's room (mon_points
  * POINTS_ROOM_*) under 5% free; the record naming no copy (copied 0: a
  * scrub found the newest damaged, the anchor matches nothing); or, on a
  * clock the gate trusts (thin, tm_clock), the record's last copy, at
@@ -161,12 +160,11 @@ const char	*tm_anchor_drop(int points_on, int room, int thin, time_t now,
  * failed (no launch), -2 the launch failed.
  */
 /*
- * A password change into r (doc/design-timemachine-place.md, "A password
- * change"): np the place's new keys (keys_place_rotate), hdr its new
- * header under the new password.  The old master and the era before kept
- * unless a change is pending already (its era is still the place's); the
- * new keys, generation and header in; pending.  The monitor's re-wrap and
- * rescue's swmtool passwd both.
+ * A password change into r: np the place's new keys (keys_place_rotate),
+ * hdr its new header under the new password.  The old master and the era
+ * before kept unless a change is pending already (its era is still the
+ * place's); the new keys, generation and header in; pending.  The
+ * monitor's re-wrap and rescue's swmtool passwd both.
  */
 void	tm_rec_rotate(struct keys_place_rec *r, const struct keys_place *np,
 	    const uint8_t hdr[KEYS_PLACE_HDR_LEN]);
@@ -222,9 +220,9 @@ struct tm_round {
 	int		nlate;		/* PLACE_LATE in a row, till a copy */
 };
 /*
- * A job's end on CLOCK_MONOTONIC, from what the monitor knows,
- * never what the child says: 10 minutes, and the home image's allocated
- * bytes at TM_PLACE_RATE (a whole copy, or a scrub, of all of it).  The
+ * A job's end on CLOCK_MONOTONIC, from what the monitor knows, never
+ * what the child says: 10 minutes, and the home image's allocated bytes
+ * at TM_PLACE_RATE (a whole copy, or a scrub, of all of it).  The
  * child's bus calls fail past it (PLACE_LATE); the monitor kills the job
  * TM_PLACE_GRACE_MS after.  TM_PLACE_LATE_ALERT kills in a row and F6
  * says copies keep timing out, until a copy is made.
@@ -346,13 +344,12 @@ int	tm_uevent(const char *buf, size_t n, dev_t place);
 int	tm_parts_sweep(int dir_fd);
 
 /*
- * A path's versions (doc/design-timemachine.md, "A file's versions"):
- * the look child records each of a home's points, newest first, and the
- * monitor makes the versions of them.  A file's version is its size and
- * its modify and change times (ns): every write moves the change time
- * and no call sets it, so equal times are the same bytes and no file is
- * read.  A directory's is a digest of its rows; its names added, gone
- * and changed come from two points' rows side by side.
+ * A path's versions: the look child records each of a home's points,
+ * newest first, and the monitor makes the versions of them.  A file's
+ * version is its size and its modify and change times (ns): every write
+ * moves the change time and no call sets it, so equal times are the same
+ * bytes and no file is read.  A directory's is a digest of its rows; its
+ * names added, gone and changed come from two points' rows side by side.
  */
 struct tm_look_row {
 	char		name[NAME_MAX + 1];

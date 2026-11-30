@@ -16,15 +16,15 @@
 
 /*
  * vm_color_client -- the guest's client in test_vm_gpu.sh's legs 11 and
- * 12 (doc/design-vm-guest-gpu.md).  A Wayland client that fills a
- * toplevel with one known color, 0x336699, from a shared-memory buffer,
- * and draws it again at each frame callback for as long as the
- * compositor sends them: each time, the compositor builds a frame on its
- * renderer, so the guest's GPU is in use for as long as it draws.  The
- * leg's initramfs puts it at /bin/sh, the program the agent's spawn
- * runs (bin/scrotwmd/main.c, bus_handle_spawn): a SPAWN of any command
- * starts it, and its arguments are not read.  It says on stdout, which
- * the agent logs, at each size it is configured to,
+ * 12.  A Wayland client that fills a toplevel with one known color,
+ * 0x336699, from a shared-memory buffer, and draws it again at each
+ * frame callback for as long as the compositor sends them: each time,
+ * the compositor builds a frame on its renderer, so the guest's GPU is
+ * in use for as long as it draws.  The leg's initramfs puts it at
+ * /bin/sh, the program the agent's spawn runs (bin/scrotwmd/main.c,
+ * bus_handle_spawn): a SPAWN of any command starts it, and its arguments
+ * are not read.  It says on stdout, which the agent logs, at each size
+ * it is configured to,
  *
  *	vm_color_client: drawing WxH
  *
@@ -32,11 +32,11 @@
  * the wire itself, with no libwayland: it is static, and the guest has
  * no library to load.
  *
- * With -i as its first argument (M4, doc/design-vfio-copyout.md,
- * "The measure"; installed in the guest root by regress/Makefile's
- * measure-volume), it writes every pixel of its buffer with the CPU
- * before each commit, and times the frame callbacks: every
- * IVAL_EVERY of them it says the intervals between them,
+ * With -i as its first argument (the measure's slow client, installed
+ * in the guest root by regress/Makefile's measure-volume), it writes
+ * every pixel of its buffer with the CPU before each commit, and
+ * times the frame callbacks: every IVAL_EVERY of them it says the
+ * intervals between them,
  *
  *	vm_color_client: 600 callbacks, interval p50 A ms p99 B ms max C ms
  */

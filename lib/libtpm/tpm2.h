@@ -16,11 +16,10 @@
 
 /*
  * The few TPM 2.0 commands that seal a secret to PCR values and give it
- * back (doc/design-byol-tpm.md).  One source, two readers, as
- * lib/libdigest: byolstub sends the commands through
- * EFI_TCG2_PROTOCOL.SubmitCommand, swmtool through /dev/tpmrm0.  So it is
- * freestanding: no allocation, no stdio, memcpy, memset and
- * explicit_bzero alone.
+ * back.  One source, two readers, as lib/libdigest: byolstub sends the
+ * commands through EFI_TCG2_PROTOCOL.SubmitCommand, swmtool through
+ * /dev/tpmrm0.  So it is freestanding: no allocation, no stdio, memcpy,
+ * memset and explicit_bzero alone.
  *
  * Nothing here writes the TPM's NV memory: the storage key is made again
  * each time (CreatePrimary is deterministic) and flushed after, and the

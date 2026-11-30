@@ -26,8 +26,8 @@
  * trusted: /etc and the file are opened by descriptor, no name on them
  * followed by the kernel.  A regular file on root's own device: a file of
  * our own on root's /run -- a tmpfs, PID 1's, checked -- bound over it,
- * read-only, nosuid, nodev, noexec ("bound").  A link:
- * its target read once, as data, folded from etc/ (resolv_fold), and
+ * read-only, nosuid, nodev, noexec ("bound").  A link: its target read
+ * once, as data, folded from etc/ (resolv_fold), and
  *
  *  - under run/: the file made there on PID 1's tmpfs, every directory
  *    below run/ made new (one already there is refused: never a place

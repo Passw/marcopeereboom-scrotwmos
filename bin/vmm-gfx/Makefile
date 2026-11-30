@@ -14,7 +14,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# vmm-gfx -- one VM's GPU commands on the display GPU (doc/design-vmm-gfx.md)
+# vmm-gfx -- one VM's GPU commands on the display GPU
 #
 # Static only: linked in the musl root against the dom0 prefix that
 # mk/agent.mk builds (virglrenderer, libepoxy, libdrm; anv for the gfx
@@ -110,11 +110,11 @@ include ../../mk/bsd.prog.mk
 
 static: $(PROG_FILE)
 
-# The gfx VM's vmm-gfx (doc/design-gfx-vm.md, decisions 38 and 47): the
-# same sources built with GFXVM -- its probe of its slot's virtio-gpu
-# node, its Venus list, no frame channel, no native context -- against
-# mk/agent.mk's gfx VM virglrenderer, Venus alone, and dom0's anv part.
-# It goes into the gfx VM's image (the top Makefile's MUSL_GFXVM).
+# The gfx VM's vmm-gfx: the same sources built with GFXVM -- its probe
+# of its slot's virtio-gpu node, its Venus list, no frame channel, no
+# native context -- against mk/agent.mk's gfx VM virglrenderer, Venus
+# alone, and dom0's anv part.  It goes into the gfx VM's image (the
+# top Makefile's MUSL_GFXVM).
 GB =		$(B)/gfxvm
 GVIRGL =	$(DOM0)/gfxvm-virgl/build/src/libvirglrenderer.a
 GOBJS =		$(addprefix $(GB)/, $(SRCS:.c=.o)) $(B)/seccomp.o \
@@ -142,17 +142,16 @@ $(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) $(MKDEPS) | $(B)
 	$(cmd_ld_test)
 
 # fuzz_vgfx_race (regress/), the whole server under libFuzzer, ASan and
-# UBSan on the real render node (doc/design-vmm-gfx.md, "The fuzzers"):
-# gfx.c and gfx_node.c built again with clang's sanitizers, virglrenderer
-# as mk/agent.mk's fuzz-virgl built it again under them, a part as
-# vmm-gfx's is, and anv's part as vmm-gfx links it.  Once with
-# virglrenderer as vmm-gfx has it, and once for each fix fuzz-virgl
-# undoes (FUZZ_UNDO: 9368c896's unmap, the patch's object removal),
-# fuzz_vgfx_race_<fix>, to prove the harness finds what it fixed.
-# mmap and munmap wrapped at the link: the harness sees each unmap of
-# shared memory.  Linked dynamic, as the sanitizers need, against the
-# root's own libc: the top Makefile's check-gfx-fuzz runs it with the
-# root's loader (regress/gfx_fuzz.sh).
+# UBSan on the real render node: gfx.c and gfx_node.c built again with
+# clang's sanitizers, virglrenderer as mk/agent.mk's fuzz-virgl built it
+# again under them, a part as vmm-gfx's is, and anv's part as vmm-gfx
+# links it.  Once with virglrenderer as vmm-gfx has it, and once for each
+# fix fuzz-virgl undoes (FUZZ_UNDO: 9368c896's unmap, the patch's object
+# removal), fuzz_vgfx_race_<fix>, to prove the harness finds what it
+# fixed.  mmap and munmap wrapped at the link: the harness sees each
+# unmap of shared memory.  Linked dynamic, as the sanitizers need,
+# against the root's own libc: the top Makefile's check-gfx-fuzz runs it
+# with the root's loader (regress/gfx_fuzz.sh).
 FUZZ_V =	$(DOM0)/fuzz
 FB =		$(B)/fuzz
 FUZZ_CC =	clang
@@ -205,11 +204,11 @@ $(FUZZ_UNDO:%=$(B)/fuzz_vgfx_race_%): $(B)/fuzz_vgfx_race_%: \
     $(FUZZ_OBJS) $(B)/virgl-%.o $(B)/anv.o $(GFX_ARCHIVES) $(MKDEPS)
 	$(cmd_ld_fuzz_undo)
 
-# The gfx VM's (doc/design-gfx-vm.md): the same harness and
-# server built with GFXVM, against fuzz-virgl's gfxvm, as the gfx VM's
-# vmm-gfx is against GFXVM_V; run inside a gfx VM by regress/gfxvm_fuzz.c
-# (the top Makefile's check-gfx-fuzz).  Linked as the others are, so the
-# gfx VM's initramfs carries the root's loader and its libraries.
+# The gfx VM's: the same harness and server built with GFXVM, against
+# fuzz-virgl's gfxvm, as the gfx VM's vmm-gfx is against GFXVM_V; run
+# inside a gfx VM by regress/gfxvm_fuzz.c (the top Makefile's
+# check-gfx-fuzz).  Linked as the others are, so the gfx VM's
+# initramfs carries the root's loader and its libraries.
 GFB =		$(FB)/gfxvm
 GFUZZ_OBJS =	$(FUZZ_OBJS:$(FB)/%=$(GFB)/%)
 GFUZZ =		$(B)/fuzz_vgfx_race_gfxvm

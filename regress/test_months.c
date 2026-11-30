@@ -16,8 +16,7 @@
 
 /*
  * test_months -- time travel over months, end to end, on a clock of
- * its own (make check-months; doc/design-timemachine.md,
- * doc/design-timemachine-place.md).  A step is an hour: a home is worked
+ * its own (make check-months).  A step is an hour: a home is worked
  * in (files made, changed, renamed and removed by a seeded generator, an
  * idle night now and then, the hour added to travel.log), then the point
  * child's work (points_run, in a child, the home's dm-crypt device
@@ -94,7 +93,6 @@
 #include "lib/libsession/mon_tm.h"
 #include "regress/e2e.h"
 #include "regress/tally.h"
-#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -123,8 +121,8 @@
 
 /*
  * Past it the supervisor kills the run and sweeps its rig (e2e.h): the
- * 92 days, unpaced, take some six hours (3.5 minutes a simulated day,
- * measured on a Core Ultra 7 165H); a paced run (TM_STEP_S) its steps more.
+ * 92 days, unpaced, take some six hours (3.5 minutes a simulated day);
+ * a paced run (TM_STEP_S) its steps more.
  */
 #define WATCHDOG_S	(24 * 3600)
 #define MIB		(1024 * 1024)
@@ -174,8 +172,7 @@ static long long	 last_scrub = -1;	/* the step's sim seconds */
 struct hour {
 	int	taken;		/* a point of it in the store, its hash ph */
 	uint8_t	ph[SHA256_LEN];
-	int	njobs;		/* copy jobs of it: the points they read */
-	uint8_t	jh[JOBS_MAX][SHA256_LEN];
+	int	njobs;		/* copy jobs of it */
 	/*
 	 * Each as rescue shows a restored copy: mounted read-only, its log
 	 * replayed, its files (tree_hash).  A replay rewrites the log and
@@ -710,7 +707,7 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 	}
 	if (cut_ms > 0 && killed)
 		return (0);	/* the power cut: the record as marked */
-	/* The anchor child's move, then the record (D21). */
+	/* The anchor child's move, then the record. */
 	if (o->code == PLACE_COPIED && mode == PLACE_JOB_COPY && !killed)
 		place_anchor_end(o, place_anchor_move(tfd, POINTS_ANCHOR, pfd,
 		    &o->anchor) == 0);
@@ -930,9 +927,9 @@ place_fill(int on)
  * d70: a password change as the monitor's re-wrap leaves the record:
  * pending, the old master and the era before kept (its manifest and
  * names keys), a new place master, manifest and names key and
- * generation (D19 overturned), the new header made under the new
- * password, to go to the place next job, which pins the copies before
- * it.  The end restores every copy, of both eras, with the new password.
+ * generation, the new header made under the new password, to go to the
+ * place next job, which pins the copies before it.  The end restores
+ * every copy, of both eras, with the new password.
  */
 /* The names key before d70's change: the old era's copies' names. */
 static uint8_t	era_names[KEYS_PLACE_KEY_LEN];
@@ -1086,6 +1083,7 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	static struct points_found	f[POINTS_MAX];
 	char				fh[16];
 	long long			kk;
+	uint8_t				jh[SHA256_LEN];
 	uint32_t			was;
 	long				n, nw;
 	int				pfd;
@@ -1099,8 +1097,9 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	    (pfd = openat(tfd, f[nw].name, O_RDONLY | O_CLOEXEC)) < 0)
 		return (-1);
 	kk = ((long long)f[nw].hour - T0) / 3600;
+	/* A point that cannot be read is not counted. */
 	if (kk >= 0 && kk < HOURS_MAX && hrs[kk].njobs < JOBS_MAX &&
-	    hash_fd(pfd, hrs[kk].jh[hrs[kk].njobs]) == 0) {
+	    hash_fd(pfd, jh) == 0) {
 		if (replayed_hash(pfd, hrs[kk].jr[hrs[kk].njobs]) != 0)
 			say("%s: the point not replayed as rescue does", fh);
 		hrs[kk].njobs++;
@@ -1151,9 +1150,9 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 		say("d65: the clock put right, the copy behind the one named "
 		    "ahead");
 	/*
-	 * Nothing written: behind, or a point more than a day
-	 * ahead of a synced clock is not the newest, so the copy is of an
-	 * hour the place has.
+	 * Nothing written: behind, or a point more than a day ahead of a
+	 * synced clock is not the newest, so the copy is of an hour the
+	 * place has.
 	 */
 	if (at(k, 25, 12) && o->code != PLACE_BEHIND &&
 	    o->code != PLACE_EXISTS)
@@ -1192,11 +1191,10 @@ scrubbed(const char *h, long long now, const struct place_out *o)
 }
 
 /*
- * The hour's look at the anchor, as monitor_anchor_check: it
- * goes when tm_anchor_drop says why, the next copy then whole.  Each drop
- * must have its cause in the faults (the store low on d55, points off on
- * d60, the place out past 14 days from d44); each such hour must find it
- * gone.
+ * The hour's look at the anchor, as monitor_anchor_check: it goes when
+ * tm_anchor_drop says why, the next copy then whole.  Each drop must have
+ * its cause in the faults (the store low on d55, points off on d60, the
+ * place out past 14 days from d44); each such hour must find it gone.
  */
 static void
 anchor_look(int k, long long now)
@@ -1245,7 +1243,7 @@ anchor_look(int k, long long now)
  * each step checks are said as they break.
  */
 static void
-step(int k, int days)
+step(int k)
 {
 	struct place_out	o;
 	struct tm_merged	m;
@@ -1256,7 +1254,6 @@ step(int k, int days)
 	int			cut_pt = 0, hr = k % 24;
 	static int		scrub_pulled;
 
-	(void)days;
 	t = T0 + (long long)k * 3600;
 	if (at(k, 25, 12))
 		t -= 30 * 3600;		/* the clock set back */
@@ -1790,7 +1787,7 @@ suite(int argc, char **argv)
 	    step_s > 0 ? ", paced" : "", (unsigned long long)rng);
 	for (k = 0; k < days * 24; k++) {
 		w0 = time(NULL);
-		step(k, days);
+		step(k);
 		if (k % 24 == 23) {
 			printf("    day %d: %d points, %d copies (%d whole, %d "
 			    "base read first), %d scrubs (%d damaged), %d "

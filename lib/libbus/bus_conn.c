@@ -995,8 +995,8 @@ bus_conn_flush(struct bus_conn *conn)
 
 /*
  * The descriptor a queued message takes: one where its type carries
- * one, but an import's SRC_ADD, which names its source by id alone
- * (doc/design-gfx-all-vm.md, decision 5); none elsewhere.
+ * one, but an import's SRC_ADD, which names its source by id alone;
+ * none elsewhere.
  */
 static int
 queue_fd_ok(const struct bus_msg *msg, int fd)

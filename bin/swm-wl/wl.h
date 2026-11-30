@@ -208,10 +208,10 @@ struct wl_output {
 	struct wl_listener	destroy;
 	struct wl_list		link;
 	/*
-	 * Scanout (doc/design-dom0-scanout.md): dom0's own lock forcing a
-	 * draw, held while a buffer on the output may not take a plane; off
-	 * for good after a failed commit on the plane; the session whose
-	 * buffer the last commit put on the plane, NULL: drawn.
+	 * Scanout: dom0's own lock forcing a draw, held while a buffer on
+	 * the output may not take a plane; off for good after a failed
+	 * commit on the plane; the session whose buffer the last commit put
+	 * on the plane, NULL: drawn.
 	 */
 	bool			scanout_locked;
 	bool			scanout_off;
@@ -354,9 +354,9 @@ struct wlr_surface	*lock_focus_surface(void);
 void			lock_end_seat_grabs(const char *);
 
 /*
- * Compositor-native lock screen (M7 Design A screensaver).  dom0_lock_activate
- * raises our own full-screen locker (no external client); dom0_lock_active is
- * true while it is up.  While active, keyboard_handle_key() feeds each press to
+ * Compositor-native lock screen.  dom0_lock_activate raises our own
+ * full-screen locker (no external client); dom0_lock_active is true while it
+ * is up.  While active, keyboard_handle_key() feeds each press to
  * dom0_lock_handle_key(), which builds the password and, on Enter, verifies it
  * through the root monitor.  dom0_lock_cleanup stops the cursor-blink timer on
  * shutdown.
@@ -364,17 +364,17 @@ void			lock_end_seat_grabs(const char *);
 void	dom0_lock_activate(void);
 /*
  * The lock key: the lock raised if none is up, and its field takes keys,
- * which it takes no key before (doc/design-gfx-all-vm.md, decision 8).
+ * which it takes no key before.
  */
 void	dom0_lock_key(void);
 
 /*
  * The pointer (wl_cursor.c): its shape, an xcursor name, with the tag of
  * the session that has the keyboard beside it, in the cursor plane's one
- * buffer (doc/design-gfx-all-vm.md, decision 8); a client's surface set
- * instead, untagged; the largest output scale loaded; the tag again if
- * that session changed, and the plane checked on another output; the
- * theme at another size, px, F12's, loaded at every output's scale.
+ * buffer; a client's surface set instead, untagged; the largest output
+ * scale loaded; the tag again if that session changed, and the plane
+ * checked on another output; the theme at another size, px, F12's,
+ * loaded at every output's scale.
  */
 void	cursor_shape(const char *);
 void	cursor_client(void);
@@ -500,11 +500,11 @@ struct input_rec {
 const struct input_rec	*input_recs(int *);
 
 /*
- * F12's settings (doc/design-settings.md), the world's (main.c): read
- * from the monitor before the devices come; settings_now the values in
- * force, each field not set its default; settings_set writes s to the
- * world's record through the monitor, then sets it on every device, 0;
- * or -1, the monitor's reason in err, nothing changed.
+ * F12's settings, the world's (main.c): read from the monitor before
+ * the devices come; settings_now the values in force, each field not
+ * set its default; settings_set writes s to the world's record through
+ * the monitor, then sets it on every device, 0; or -1, the monitor's
+ * reason in err, nothing changed.
  */
 struct keys_settings;
 void	settings_now(struct keys_settings *s);
@@ -559,7 +559,7 @@ int		spawn_ws_token(int, char *, size_t);
  * Set when swm-wl is the appliance's PID 1 (main.c).  Its dom0 then
  * execs nothing in its own namespace but swm-vmm, through the monitor,
  * and itself: each fork of a program there is refused, and says so in
- * these words (doc/appliance-os.md, "Three programs, and nothing else").
+ * these words.
  */
 extern int	swm_is_pid1;
 #define DOM0_RUNS_NOTHING	"the dom0 runs no program of its own; refused"
@@ -656,7 +656,7 @@ extern uint64_t	next_handle;	/* shared with wl_session.c */
 /*
  * Every keyboard's keymap US (an outside lock client's, us) or its own
  * again (main.c), when the stub reads passwords as US: a keys.wrap that
- * names no layout (doc/design-settings.md, decision 3).
+ * names no layout.
  */
 void	keyboards_lock_keymap(bool us);
 /* Whether a real keyboard holds a key down (main.c). */

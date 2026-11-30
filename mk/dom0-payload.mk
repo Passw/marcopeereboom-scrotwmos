@@ -16,9 +16,8 @@
 
 #
 # mk/dom0-payload.mk -- the dom0 runs three programs, and nothing else
-# lands on it (doc/appliance-os.md, "Three programs, and nothing else").
-# Held to it by the rules that make what the dom0 runs from: make pkg on
-# the package's tree, make kernel-host on the image's.
+# lands on it.  Held to it by the rules that make what the dom0 runs from:
+# make pkg on the package's tree, make kernel-host on the image's.
 #
 # $(call dom0_payload_check,<tree>,<package|image>) is recipe lines, one
 # a rule: the first the tree breaks says why and fails the recipe.  The

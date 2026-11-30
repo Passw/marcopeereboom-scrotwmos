@@ -26,10 +26,10 @@
  * kernel caps it at the device's read-ahead window (mm/readahead.c,
  * force_page_cache_ra), a few hundred KB of a file.  A child reads
  * each blob through instead, the launch's first: guest-std's kernel,
- * the GSP archive of each family (the box's store holds one of them,
- * decision 7 of doc/design-gpu-compute.md; the other is passed over),
- * the net VM's kernel, the Mesa overlay, ttvm's, then the rest
- * of the index in its order.  Said once when done.
+ * the GSP archive of each family (the box's store holds one of them;
+ * the other is passed over), the net VM's kernel, the Mesa overlay,
+ * ttvm's, then the rest of the index in its order.  Said once when
+ * done.
  */
 
 #include <sys/types.h>

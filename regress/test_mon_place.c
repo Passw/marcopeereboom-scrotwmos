@@ -15,8 +15,7 @@
  */
 
 /*
- * test_mon_place -- the copy child's work for real (make check-backup-vm;
- * doc/design-timemachine-place.md, "Copying", "The scrub", "Tests"):
+ * test_mon_place -- the copy child's work for real (make check-backup-vm):
  * mon_place's place_run over ttvm booted from the tree's signed
  * image, a home image in a store beside this binary (XFS, reflink), its
  * points cloned off it hour by hour, a place on an XFS image (and one on
@@ -89,14 +88,12 @@
 #endif
 
 #include "lib/libsession/backup_vm.h"
-#include "e2e.h"
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_tm.h"
 #include "regress/e2e.h"
 #include "regress/netplace.h"
 #include "regress/tally.h"
-#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -718,7 +715,7 @@ legs_copies(void)
 }
 
 /*
- * A password change (D19): the record pending, the new header in it; the
+ * A password change: the record pending, the new header in it; the
  * next job writes h1 then h0, each the record's, the new password opens
  * both and the old one neither; a job cut after h1 leaves h0 the old,
  * each opening with its own password, and the next finishes it.
@@ -1086,9 +1083,9 @@ copy_is_sparse(const char *img, int k)
 }
 
 /*
- * A home bigger than a 1 MiB chunk's manifest holds: 1.5 TiB
- * of image, some 40 MiB of data.  A whole copy, then a delta, each the
- * point's bytes.
+ * A home bigger than a 1 MiB chunk's manifest holds: 1.5 TiB of image,
+ * some 40 MiB of data.  A whole copy, then a delta, each the point's
+ * bytes.  Before, every copy "failed: the manifest".
  */
 static void
 leg_big_home(void)
@@ -1187,11 +1184,10 @@ leg_unwritten(void)
 }
 
 /*
- * A base named ahead of the clock: a copy taken 400 days
- * ahead, then the clock put right.  Unconfirmed, the next copy is behind
- * (the clock may be the wrong one); confirmed, the base ahead blocks
- * nothing: copied, its sequence past the base's, not behind for 400
- * days.
+ * A base named ahead of the clock: a copy taken 400 days ahead, then the
+ * clock put right.  Unconfirmed, the next copy is behind (the clock may
+ * be the wrong one); confirmed, the base ahead blocks nothing: copied,
+ * its sequence past the base's.  Before, behind for 400 days.
  */
 static void
 leg_ahead(void)
@@ -1231,9 +1227,9 @@ leg_ahead(void)
 }
 
 /*
- * A full place recovers: thirty hourly copies, each 16 MiB of
- * its own, and a filler to the fit margin; two days on, the job thins
- * the hourlies the keep set no longer holds before its fit check, and
+ * A full place recovers: thirty hourly copies, each 16 MiB of its
+ * own, and a filler to the fit margin; two days on, the job thins the
+ * hourlies the keep set no longer holds before its fit check, and
  * copies; it does not end full with every copy kept.
  */
 static void

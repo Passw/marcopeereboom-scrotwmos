@@ -256,10 +256,10 @@ static const struct seccomp_rule share_rules[] = {
  * ioctl to FIONREAD, the switch's look at an empty read.  sendmsg
  * reaches every socket the trunk holds; the header says which of them
  * take a descriptor (none, when the launcher leaks no socket).
- * A container's port is its tap (stage 5): read and written with
- * readv and writev, proved by fstat, all in the base set; no tun ioctl
- * is answered (TUNSET*, TUNGET*, SIOCSIF*), so the trunk can change
- * nothing of a tap -- its owner, its persistence, its filter, its MAC.
+ * A container's port is its tap: read and written with readv and writev,
+ * proved by fstat, all in the base set; no tun ioctl is answered (TUNSET*,
+ * TUNGET*, SIOCSIF*), so the trunk can change nothing of a tap -- its
+ * owner, its persistence, its filter, its MAC.
  */
 static const struct seccomp_rule trunk_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_recvmsg, 2, MSG_DONTWAIT),
@@ -273,25 +273,24 @@ static const struct seccomp_rule trunk_rules[] = {
 };
 
 /*
- * The gfx VM's tail (-W; doc/design-gfx-vm.md, "Its seccomp list"): the
- * trunk's calls (vmm/vgfx_trunk.c lists them), and not the share's, so
- * the process that holds every client's port opens nothing by name.
- * recvmsg is held to MSG_DONTWAIT | MSG_CMSG_CLOEXEC, on any socket: a
- * port's message, which a port's end brings no descriptor with
- * (SO_PASSRIGHTS off, checked at ADD), and -W's record, whose
+ * The gfx VM's tail (-W): the trunk's calls (vmm/vgfx_trunk.c lists them),
+ * and not the share's, so the process that holds every client's port opens
+ * nothing by name.  recvmsg is held to MSG_DONTWAIT | MSG_CMSG_CLOEXEC, on
+ * any socket: a port's message, which a port's end brings no descriptor
+ * with (SO_PASSRIGHTS off, checked at ADD), and -W's record, whose
  * descriptors so come close-on-exec, read with the same flags.  A rule
  * cannot keep -W's number out of the first use, so it is not held to it.
- * getsockopt is held by optname to ADD's checks; setsockopt is on no
- * list, so no socket option changes after the filter: no end that takes
- * none is made to take one.  A record goes to a port with send, sendto
- * with no address, in the base set; a MAP_REPLY with its dma-buf with
- * sendmsg, held to MSG_DONTWAIT | MSG_NOSIGNAL, and that dma-buf checked
- * first with fstatfs (decision 37).  sendmsg can pass any descriptor the
- * VMM holds to any port: an escaped VMM could give one client another's
- * port, but it speaks to every client already.  -W's record is read with
- * the switch's record read, whose look at an empty read is ioctl
- * FIONREAD, as the trunk's (net_switch.c); the monitor's end closed
- * reads empty.  The slots' devices' calls are the GPU's tail, below.
+ * getsockopt is held by optname to ADD's checks; setsockopt is on no list,
+ * so no socket option changes after the filter: no end that takes none is
+ * made to take one.  A record goes to a port with send, sendto with no
+ * address, in the base set; a MAP_REPLY with its dma-buf with sendmsg,
+ * held to MSG_DONTWAIT | MSG_NOSIGNAL, and that dma-buf checked first with
+ * fstatfs.  sendmsg can pass any descriptor the VMM holds to any port: an
+ * escaped VMM could give one client another's port, but it speaks to every
+ * client already.  -W's record is read with the switch's record read,
+ * whose look at an empty read is ioctl FIONREAD, as the trunk's
+ * (net_switch.c); the monitor's end closed reads empty.  The slots'
+ * devices' calls are the GPU's tail, below.
  */
 static const struct seccomp_rule gfxvm_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_sendmsg, 2, MSG_DONTWAIT | MSG_NOSIGNAL),
@@ -305,24 +304,23 @@ static const struct seccomp_rule gfxvm_rules[] = {
 };
 
 /*
- * The GPU's tail (doc/design-vmm-gfx.md, decision 10): a client VMM whose
- * device serves a 3D path when the filter goes in, and no other, maps the
- * host blobs vmm-gfx sends it.  In a client's VMM recvmsg is held to
- * -R's number and the io thread's flags, both: no other socket's
- * descriptor is ever taken, and every other socket of the VMM takes none
- * (main.c).  In the gfx VM's, gfxvm_rules already let recvmsg through
- * on any socket with those flags, and the -R rules add nothing there.
- * mmap is held to read-write, shared, MAP_FIXED_NOREPLACE, both: never
- * executable, never anonymous, never over a mapping the VMM has.  The
- * address, the descriptor and the offset are not held: an escaped VMM
- * can map any descriptor it holds wherever nothing is mapped; the VMM
- * itself maps only into the region.  ioctl answers the memslot's
+ * The GPU's tail: a client VMM whose device serves a 3D path when the
+ * filter goes in, and no other, maps the host blobs vmm-gfx sends it.  In
+ * a client's VMM recvmsg is held to -R's number and the io thread's flags,
+ * both: no other socket's descriptor is ever taken, and every other socket
+ * of the VMM takes none (main.c).  In the gfx VM's, gfxvm_rules already
+ * let recvmsg through on any socket with those flags, and the -R rules add
+ * nothing there.  mmap is held to read-write, shared, MAP_FIXED_NOREPLACE,
+ * both: never executable, never anonymous, never over a mapping the VMM
+ * has.  The address, the descriptor and the offset are not held: an
+ * escaped VMM can map any descriptor it holds wherever nothing is mapped;
+ * the VMM itself maps only into the region.  ioctl answers the memslot's
  * request too.  The descriptor's check (virtio_gpu.c, map_fd_ok) takes
- * fstatfs, and fcntl held to F_GET_SEALS for a memfd's seals: a VMM
- * with a share had both from the share's tail, the gfx VM's has none.
- * munmap, the unmap, is in the base set.  -R's number goes into the
- * copy at install; the gfx VM's devices' other -R numbers each get
- * the recvmsg rule again (doc/design-gfx-vm.md, decision 35).
+ * fstatfs, and fcntl held to F_GET_SEALS for a memfd's seals: a VMM with a
+ * share had both from the share's tail, the gfx VM's has none.  munmap,
+ * the unmap, is in the base set.  -R's number goes into the copy at
+ * install; the gfx VM's devices' other -R numbers each get the recvmsg
+ * rule again.
  */
 #define GFX_RECVMSG	0	/* gfx_rules' entry with -R's number */
 static const struct seccomp_rule gfx_rules[] = {
@@ -336,11 +334,11 @@ static const struct seccomp_rule gfx_rules[] = {
 };
 
 /*
- * The PCI bus's tail (doc/design-vm-pci.md): a VM with a function that has
- * MSI-X, and no other, sends KVM its route table when a vector becomes
- * deliverable with a changed entry (pci.c, commit).  The table reaches
- * the VMM's own guest alone: any interrupt to its own vcpus, nothing
- * outside its VM.  The eventfds and irqfds are made before the filter.
+ * The PCI bus's tail: a VM with a function that has MSI-X, and no other,
+ * sends KVM its route table when a vector becomes deliverable with a
+ * changed entry (pci.c, commit).  The table reaches the VMM's own guest
+ * alone: any interrupt to its own vcpus, nothing outside its VM.  The
+ * eventfds and irqfds are made before the filter.
  */
 static const struct seccomp_rule msix_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, KVM_SET_GSI_ROUTING),
@@ -356,32 +354,30 @@ static const struct seccomp_rule balloon_rules[] = {
 };
 
 /*
- * A VM with a GPU passed through (-V, vfio.c; doc/design-vm-vfio.md,
- * "DMA mapping and pinning"): it has no balloon, and its guest RAM is
- * pinned for the device's DMA.  MADV_REMOVE would take a page out of
- * guest RAM while it stays pinned in the IOMMU: the guest's next touch
- * gets a new page, and the device writes where the guest no longer
- * reads.  So madvise is held to MADV_DONTNEED, a thread's exit's,
- * which on the shared memfd drops the VMM's page tables and never the
- * page.  The device's BARs are memslots while the bus decodes them
- * (pci.c), made and taken as the guest moves a BAR or turns its decode
- * on and off: ioctl answers the memslot's request too, for the VMM's
- * own VM.  The device's regions, its config space and the BAR pages
- * that exit, are preadv and pwritev on its descriptor, in the base set;
- * so is the ppoll that reads a masked vector's pending bit.
+ * A VM with a GPU passed through (-V, vfio.c): it has no balloon, and its
+ * guest RAM is pinned for the device's DMA.  MADV_REMOVE would take a page
+ * out of guest RAM while it stays pinned in the IOMMU: the guest's next
+ * touch gets a new page, and the device writes where the guest no longer
+ * reads.  So madvise is held to MADV_DONTNEED, a thread's exit's, which on
+ * the shared memfd drops the VMM's page tables and never the page.  The
+ * device's BARs are memslots while the bus decodes them (pci.c), made and
+ * taken as the guest moves a BAR or turns its decode on and off: ioctl
+ * answers the memslot's request too, for the VMM's own VM.  The device's
+ * regions, its config space and the BAR pages that exit, are preadv and
+ * pwritev on its descriptor, in the base set; so is the ppoll that reads a
+ * masked vector's pending bit.
  *
- * The guest's interrupts (pci.c, vfio.c): an MSI or MSI-X vector masked
- * or unmasked takes its irqfd off or puts it back, and a change of mode
- * takes INTx's resample irqfd off or puts it back, so ioctl answers
- * KVM_IRQFD, for the VMM's own VM; the change of mode is VFIO's too,
- * VFIO_DEVICE_SET_IRQS.  No other VFIO request is VFIO_BASE + 10, and
- * the container and the group are closed before install (vfio_start),
- * so the device descriptors are the only VFIO ones left; the rule is
- * still held to each of them, its number written into the copy at
- * install (VFIO_RULE), so no descriptor the VMM did not keep is
- * answered.  Past the budget a vcpu
- * sleeps until the debt is paid: clock_nanosleep, held to the monotonic
- * clock and an absolute time.
+ * The guest's interrupts (pci.c, vfio.c): an MSI or MSI-X vector masked or
+ * unmasked takes its irqfd off or puts it back, and a change of mode takes
+ * INTx's resample irqfd off or puts it back, so ioctl answers KVM_IRQFD,
+ * for the VMM's own VM; the change of mode is VFIO's too,
+ * VFIO_DEVICE_SET_IRQS.  No other VFIO request is VFIO_BASE + 10, and the
+ * container and the group are closed before install (vfio_start), so the
+ * device descriptors are the only VFIO ones left; the rule is still held
+ * to each of them, its number written into the copy at install
+ * (VFIO_RULE), so no descriptor the VMM did not keep is answered.  Past
+ * the budget a vcpu sleeps until the debt is paid: clock_nanosleep, held
+ * to the monotonic clock and an absolute time.
  */
 #define VFIO_RULE	SECCOMP_ALLOW_ARG2(SYS_ioctl, 0, 0, 1, \
 			    VFIO_DEVICE_SET_IRQS)

@@ -21,16 +21,16 @@
 #include <sys/types.h>
 
 /*
- * The compositor on NVIDIA's stack, for a VM with a whole NVIDIA GPU
- * (step 21, doc/design-vfio-copyout.md, decision 1): NVIDIA's
- * user libraries are glibc's, which the static agent cannot load, so
- * the archive the VMM gives (gpu-fw, beside the firmware) carries the
- * compositor built a second time, dynamic, for glibc.  PID 1 holds it
- * across the root switch, checks that the root's NVIDIA libraries and
- * the firmware are the kernel driver's version, makes the driver's
- * device files for the session's user, and execs it as the compositor;
- * else the agent itself, which finds no driver it knows and draws with
- * pixman.  Everything is by descriptor, so a test runs it on fakes.
+ * The compositor on NVIDIA's stack, for a VM with a whole NVIDIA GPU:
+ * NVIDIA's user libraries are glibc's, which the static agent cannot
+ * load, so the archive the VMM gives (gpu-fw, beside the firmware)
+ * carries the compositor built a second time, dynamic, for glibc.
+ * PID 1 holds it across the root switch, checks that the root's NVIDIA
+ * libraries and the firmware are the kernel driver's version, makes the
+ * driver's device files for the session's user, and execs it as the
+ * compositor; else the agent itself, which finds no driver it knows and
+ * draws with pixman.  Everything is by descriptor, so a test runs it on
+ * fakes.
  */
 
 /* The compositor's file in the initramfs, and the compute proof's. */
@@ -78,8 +78,8 @@ struct gnv_node {
 int	gnv_take(int oldroot);
 
 /*
- * The same for GNV_PROBE, the compute proof (doc/design-gpu-compute.md,
- * decision 4), taken in a compute session alone.
+ * The same for GNV_PROBE, the compute proof, taken in a compute session
+ * alone.
  */
 int	gnv_probe_take(int oldroot);
 

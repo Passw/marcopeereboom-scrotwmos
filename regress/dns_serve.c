@@ -15,13 +15,12 @@
  */
 
 /*
- * dns_serve -- the LAN's resolver for test_vm_switch and
- * test_byol_vmnat: on ADDR:53 (or PORT), UDP and TCP (a 2-byte length before each
- * message, one query a connection), every A query is answered with
- * ANSWER, any other type with no record, until SECONDS have passed.  A
- * test fixture, not a resolver: it reads the question's name only to
- * find where it ends.  Prints one line a query: its peer and its type,
- * and " tcp" for one over TCP.
+ * dns_serve -- the LAN's resolver for test_vm_switch and test_byol_vmnat: on
+ * ADDR:53 (or PORT), UDP and TCP (a 2-byte length before each message, one
+ * query a connection), every A query is answered with ANSWER, any other type
+ * with no record, until SECONDS have passed.  A test fixture, not a
+ * resolver: it reads the question's name only to find where it ends.  Prints
+ * one line a query: its peer and its type, and " tcp" for one over TCP.
  *
  * usage: dns_serve ADDR ANSWER SECONDS [PORT]
  */

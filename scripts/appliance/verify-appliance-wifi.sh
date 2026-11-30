@@ -65,7 +65,7 @@
 #            [outdir]
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
 #        SWM_WPASS2  firmware: the marcob slot's, [a-z0-9]
-#        WIFI_HOST   the card (default 0000:03:00.0, a Rocket Lake desktop's QCA9377)
+#        WIFI_HOST   the card (default 0000:03:00.0)
 #        WIFI_WIRED  1: qemu's e1000e beside the card (the beside leg's
 #                    always); the card is then 0000:02:00.0, approved
 #                    apart: run approve with it first

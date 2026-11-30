@@ -15,11 +15,10 @@
  */
 
 /*
- * tt.c -- time travel (doc/design-libtt.md, doc/design-timemachine.md,
- * doc/design-timemachine-place.md): a home's points, one point child at a
- * time; their copies to its backup place, one copy child at a time; the
- * re-wrap of the place's header; F11's switch, status and make.  What
- * only the host has comes through tt_host.
+ * tt.c -- time travel: a home's points, one point child at a time; their
+ * copies to its backup place, one copy child at a time; the re-wrap of
+ * the place's header; F11's switch, status and make.  What only the host
+ * has comes through tt_host.
  */
 
 #define _GNU_SOURCE		/* dup3 */
@@ -72,10 +71,10 @@
 #include <unistd.h>
 
 /*
- * A home's switch (doc/design-timemachine.md, "F11"): its record's TM
- * flags, read once the master is held, set by TM_SET.  Set, it wins; not
- * set, dom0.conf's points line decides.  Then what TM_STATUS sends of
- * it, kept, not found each ask.
+ * A home's switch, F11's: its record's TM flags, read once the master
+ * is held, set by TM_SET.  Set, it wins; not set, dom0.conf's points
+ * line decides.  Then what TM_STATUS sends of it, kept, not found each
+ * ask.
  */
 struct tt_switch {
 	int		read;
@@ -125,8 +124,7 @@ struct tt_home_place {
 };
 
 /*
- * A point mounted in its session (doc/design-timemachine.md, "F11:
- * disaster recovery", Mounting) at /points/<hour>, the share's at
+ * A point mounted in its session at /points/<hour>, the share's at
  * /points/share/<hour>: its mapping's name and node, the monitor's to
  * remove (dmcrypt_close, deferred: a shell still in it keeps it until it
  * leaves).  A session's are h->open, in the order mounted, as many as it
@@ -165,7 +163,7 @@ struct tt_home {
 	int			off_said;	/* off_none's: a mount said */
 	int			vm;		/* a VM session's disk (tt_dev) */
 	int			root;		/* a container's root (tt_dev) */
-	int			last;		/* a last point due (quitting) */
+	int			last;		/* last point owed (quitting) */
 	int			qz_fd;		/* its quiesce socket: <= 0 none */
 	int			qz_hello;	/* its guest's PID 1 said hello */
 	int			gate;		/* its session held: 0 none */
@@ -253,14 +251,13 @@ struct tt_place {
 };
 
 /*
- * The re-wrap child (doc/design-timemachine-place.md, "A password
- * change"): at an unlock whose password is not the one the place's
- * header was last wrapped under, a new place master and the new header
- * under that password, made in a child (bcrypt_pbkdf, never in the
- * loop), the password wiped here once it is forked.  Its answer: the new
- * master, the generation and the header, which the monitor puts in the
- * record, pending; the place's next job writes h1 then h0, and its end
- * clears the pending.
+ * The re-wrap child, for a password change: an unlock whose password is
+ * not the one the place's header was last wrapped under gets a new place
+ * master and a new header under that password, both made in a child
+ * (bcrypt_pbkdf, never in the loop), the password wiped here once it is
+ * forked.  Its answer: the new master, the generation and the header,
+ * which the monitor puts in the record, pending; the place's next job
+ * writes h1 then h0, and its end clears the pending.
  */
 struct monitor_rewrap_out {
 	uint8_t		master[KEYS_PLACE_KEY_LEN];
@@ -281,12 +278,12 @@ struct tt_rewrap {
 static void	monitor_place_kill(struct tt *t, const char *why);
 
 /*
- * A home's points (doc/design-timemachine.md): one point child at a
- * time, never waited for.  reap_sessions reaps it; the tick then resumes
- * the home's device (0 unless the child was killed in its suspend),
- * closes a home its session released meanwhile, unlinks a .part left,
- * gives the store its one time back and says what came of it.  No log
- * line names a home, a point or an hour: the log is on swmdata.
+ * A home's points: one point child at a time, never waited for.
+ * reap_sessions reaps it; the tick then resumes the home's device (0
+ * unless the child was killed in its suspend), closes a home its session
+ * released meanwhile, unlinks a .part left, gives the store its one time
+ * back and says what came of it.  No log line names a home, a point or
+ * an hour: the log is on swmdata.
  */
 #define MONITOR_POINT_MS	60000	/* five times the worst freeze */
 #define MONITOR_POINT_ROOM_MS	60000	/* the 1% rule's check */
@@ -989,8 +986,8 @@ monitor_points_drop(struct tt *t, struct tt_home *h, const char *why,
 }
 
 /*
- * The clock's gate for ms's home, n points found: the newest
- * as the boot found it.  -1: the clock is behind it, no point.
+ * The clock's gate for ms's home, n points found: the newest as the
+ * boot found it.  -1: the clock is behind it, no point.
  */
 static int
 monitor_points_gate(struct tt *t, struct tt_home *ms, long n, int take,
@@ -1267,10 +1264,9 @@ monitor_anchor_kept(struct tt_home *h, int sfd)
 
 /*
  * Once an hour, before the hour's point: ms's anchor dropped, in a point
- * child, when tm_anchor_drop says why.  Points off kills its
- * running copy first, as the 1% rule does; for the rest a copy runs to
- * its end, and the look is tried each pass after.  1 when the pass is
- * the drop's.
+ * child, when tm_anchor_drop says why.  Points off kills its running
+ * copy first, as the 1% rule does; for the rest a copy runs to its end,
+ * and the look is tried each pass after.  1 when the pass is the drop's.
  */
 static int
 monitor_anchor_check(struct tt *t, struct tt_home *ms, time_t hour)
@@ -1553,19 +1549,18 @@ monitor_points_tick(struct tt *t)
 }
 
 /*
- * A home's backup place (doc/design-timemachine-place.md, "Copying", "The
- * scrub", "The place gone"): one copy child at a time, never waited for,
- * never during a point; its VM the monitor's own (session_backup_config,
- * alone), launched here, its bus given to the child.  After each point, at
+ * A home's backup place: one copy child at a time, never waited for,
+ * never during a point; its VM the monitor's own (session_backup_config),
+ * launched here, its bus handed to the child.  After each point, at
  * the boot's first pass and when a USB disk comes, the record is read: a
  * world whose record says none starts no VM.  The candidates are the USB
  * disks the box authorized, opened O_EXCL (the boot disk, swmdata's,
  * refuses that), the one the place was last found on first; one that
  * says absent, the next.  Both reaped, the child's result: only the
  * anchor's fields and the unclean flag merged into the record as it is
- * then, the store its one time back.  A copy is marked unclean in
- * the record before it starts, so a power cut leaves it so; a job that
- * wrote nothing puts the flag back.  No log line names a home or an hour.
+ * then, the store its one time back.  A copy is marked unclean in the
+ * record before it starts, so a power cut leaves it so; a job that wrote
+ * nothing puts the flag back.  No log line names a home or an hour.
  */
 
 /*
@@ -2002,7 +1997,7 @@ tt_session_place(const struct tt *t, const struct tt_home *h,
 
 /*
  * The place of an image with none of its own, the world's share
- * (decision 33) or a session's root (doc/design-points-later.md, D):
+ * or a session's root:
  * its copies in a directory of session src's (PLACE_SHARE_DIR,
  * PLACE_ROOT_DIR), src NULL none.  Its record made from src's: the same
  * place and account, its own manifest and names keys, the image's key
@@ -2073,7 +2068,7 @@ out:
 
 /*
  * The share's: beside the first by name of the sessions in its group
- * with a place (decision 33).  r is scratch.  0, or -1.
+ * with a place.  r is scratch.  0, or -1.
  */
 static int
 tt_share_place(struct tt *t, struct tt_home *sh, int sfd,
@@ -2101,8 +2096,8 @@ tt_root_home(struct tt *t, const struct tt_home *rt)
 }
 
 /*
- * A container session's root's (doc/design-points-later.md, D): beside
- * its session's own place, in PLACE_ROOT_DIR.  r is scratch.  0, or -1.
+ * A container session's root's: beside its session's own place, in
+ * PLACE_ROOT_DIR.  r is scratch.  0, or -1.
  */
 static int
 tt_root_place(struct tt *t, struct tt_home *rt, int sfd,
@@ -2312,11 +2307,10 @@ out:
 }
 
 /*
- * The anchor child: the point file the copy read (pfd), cloned
- * over the anchor in the store (place_anchor_move), its fields from a,
- * written to 3.  Its fds at 3 (the answer), 4 (the store) and 5 (the
- * point); no bus, nothing of the VM's: the copy child that spoke to it is
- * gone.
+ * The anchor child: the point file the copy read (pfd), cloned over the
+ * anchor in the store (place_anchor_move), its fields from a, written to
+ * 3.  Its fds at 3 (the answer), 4 (the store) and 5 (the point); no bus,
+ * nothing of the VM's: the copy child that spoke to it is gone.
  */
 static pid_t
 monitor_anchor_fork(struct tt *t, int ch, int sfd, int pfd,
@@ -2558,7 +2552,7 @@ monitor_rewrap_fork(struct keys_place *p, char *pass, uint8_t *sh, int ch,
 	if (locked)
 		(void)mlockall(MCL_CURRENT | MCL_FUTURE);
 	memset(&o, 0, sizeof(o));
-	/* D19 overturned: the old password's manifests revoked. */
+	/* The old password's manifests revoked. */
 	if (tt_fds_place(&ch, 1) == 0 && keys_place_rotate(p) == 0 &&
 	    keys_place_header(p, pw, o.hdr, sizeof(o.hdr)) == sizeof(o.hdr)) {
 		memcpy(o.master, p->master, sizeof(o.master));
@@ -3022,10 +3016,10 @@ monitor_tm_disks(const struct tt_home *h, struct helper_tm_status *out)
 }
 
 /*
- * TM_STATUS (doc/design-timemachine.md, "F11"), session's: its switch,
- * the store's room, its home's size, the store's hourly free readings,
- * its last point's end, its place, the keep set's week and its points as
- * last found.  No home: home 0, nothing else.
+ * TM_STATUS, F11's, session's: its switch, the store's room, its home's
+ * size, the store's hourly free readings, its last point's end, its
+ * place, the keep set's week and its points as last found.  No home:
+ * home 0, nothing else.
  */
 static int	tt_open_at(const struct tt_home *, int share, time_t hour);
 
@@ -4291,13 +4285,12 @@ monitor_place_make_net(struct tt *t, struct tt_home *h, const char *addr,
 }
 
 /*
- * F11's make (doc/design-timemachine.md, "A USB disk made the place at
- * run time"): dev one of the USB disks the box admitted, opened O_EXCL
- * (the boot disk and a mounted one refuse it) and checked to be dev, that
- * open ttvm's; or with dev 0 a network place, addr, the SMB
- * account's password cred (monitor_place_make_net); the job a make.  The
- * password and the home key go to the key child alone, and pass is wiped
- * here before the bus child forks: the child that parses the disk's
+ * F11's make, a place made at run time: dev one of the USB disks the box
+ * admitted, opened O_EXCL (the boot disk and a mounted one refuse it)
+ * and checked to be dev, that open ttvm's; or with dev 0 a network place,
+ * addr, the SMB account's password cred (monitor_place_make_net); the job a
+ * make.  The password and the home key go to the key child alone, and pass
+ * is wiped here before the bus child forks: the child that parses the disk's
  * replies never holds them (an SMB account's password it does: its
  * MOUNT carries it, as a copy's).  0 started, or -1 with the reason in *why.
  */
@@ -4471,7 +4464,7 @@ monitor_place_made(struct tt *t, struct place_out *o)
 		if (t->place.disk != 0)
 			tm_round_found(&h->place.r, t->place.disk);
 		tm_round_poke(&h->place.r);
-		/* The share's copies may go to this place now (decision 33). */
+		/* The share's copies may go to this place now. */
 		tm_round_poke(&t->homes[TT_SHARE_SLOT].place.r);
 	}
 }
@@ -4575,7 +4568,7 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 		*why = "this session has no home image: no points";
 	else if ((img = tt_image(t, h, share)) == NULL)
 		*why = "this session has no share: no points of it";
-	/* dom0 never mounts a file system a guest wrote (decision A2). */
+	/* dom0 never mounts a file system a guest wrote. */
 	else if (img->vm && (mode == HELPER_TM_OPEN || mode == HELPER_TM_LOOK))
 		*why = "a VM session's point is not mounted in dom0";
 	else if (share && mode != HELPER_TM_OPEN && mode != HELPER_TM_CLOSE &&
@@ -4810,7 +4803,7 @@ tt_home_gone(struct tt *t, int slot)
 	h = &t->homes[slot];
 	h->active = 0;
 	tt_seen_drop(t, h->dir);	/* its record as it ran: read again */
-	/* The box going down: a last point once it is closed (E). */
+	/* The box going down: a last point once it is closed. */
 	h->last = tt_quitting(t) && monitor_points_on(t, h) &&
 	    !t->points_noreflink;
 	/* Its quiesce socket the host's, closed after this: forgotten. */
@@ -4853,10 +4846,10 @@ tt_ending(struct tt *t)
 }
 
 /*
- * Power-down (doc/design-points-later.md, E): each image that went while
- * the box was quitting, closed by now, its last point: the image cloned
- * into this hour's, unless it is as its newest.  Nothing to suspend.  One
- * its point child holds is not closed yet: its turn comes after the reap.
+ * Power-down: each image that went while the box was quitting, closed by
+ * now, its last point: the image cloned into this hour's, unless it is as
+ * its newest.  Nothing to suspend.  One its point child holds is not
+ * closed yet: its turn comes after the reap.
  */
 void
 tt_last_points(struct tt *t)

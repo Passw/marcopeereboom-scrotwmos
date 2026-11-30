@@ -313,8 +313,7 @@ main(void)
 	}
 	/*
 	 * The store on vda3's mapper, as a dom0's swmdata; the root a thin
-	 * image in it, its XFS labelled void-root, its UUID pinned
-	 * (doc/design-byol-timetravel.md).
+	 * image in it, its XFS labelled void-root, its UUID pinned.
 	 */
 	i_mkroot = find_tool(&p, "/opt/swmtool", "store");
 	tally_check(i_mkroot >= 0 &&
@@ -779,8 +778,7 @@ main(void)
 
 	/*
 	 * --- restore: the root from its place, none of its fill; the store
-	 * restore step's secrets its stdin (doc/design-byol-timetravel.md,
-	 * decision 10) ---
+	 * restore step's secrets its stdin ---
 	 */
 	{
 		struct install_answer	*ar = answer_from(
@@ -1001,8 +999,8 @@ main(void)
 		    "a dracut drop-in forces the crypt module");
 		/*
 		 * The store's dracut module carries every tool its script
-		 * runs: the initramfs has no other (a head the script once
-		 * called stopped the boot).
+		 * runs: the initramfs has no other, and a missing one stops
+		 * the boot.
 		 */
 		{
 			static const char *const	 not[] = { "head ",

@@ -14,25 +14,24 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# test_gfxvm_fuzz.sh -- make check-gfx-fuzz's gfx VM leg
-# (doc/design-gfx-vm.md): fuzz_vgfx_race through the gfx VM.  The
-# gfxvm blob booted under swm-vmm -W by regress/trunk_bench, its four
-# slots' devices each served by dom0's vmm-gfx -G nctx -S in a root of
-# this box's Intel render node alone, as check-vm's real leg does
-# (test_vm_gfxvm.sh, leg 8); an initramfs appended whose /init is
-# regress/gfxvm_fuzz, with the fuzzer's gfx VM build, the musl root's
-# loader and the libraries it names, and the corpus's Venus seeds.
-# Inside, the fuzzer runs the gfx VM's vmm-gfx server on a slot's device
-# as gfx_fuzz.sh runs dom0's, at a fixed seed and count, its writer
-# racing vkr through each blob's own map.
+# test_gfxvm_fuzz.sh -- make check-gfx-fuzz's gfx VM leg: fuzz_vgfx_race
+# through the gfx VM.  The gfxvm blob booted under swm-vmm -W by
+# regress/trunk_bench, its four slots' devices each served by dom0's
+# vmm-gfx -G nctx -S in a root of this box's Intel render node alone, as
+# check-vm's real leg does (test_vm_gfxvm.sh, leg 8); an initramfs
+# appended whose /init is regress/gfxvm_fuzz, with the fuzzer's gfx VM
+# build, the musl root's loader and the libraries it names, and the
+# corpus's Venus seeds.  Inside, the fuzzer runs the gfx VM's vmm-gfx
+# server on a slot's device as gfx_fuzz.sh runs dom0's, at a fixed seed
+# and count, its writer racing vkr through each blob's own map.
 #
 #   1. The fuzzer ran on a slot's device, not a SKIP.
 #   2. Its inputs all run: libFuzzer's DONE.
 #   3. It exits 0: no ASan or UBSan report, no BUG.
 #   4. Each slot's vmm-gfx in dom0 ends clean with the gfx VM.
 #
-# It hangs the GPU at times, as gfx_fuzz.sh's runs may (doc/design-
-# vmm-gfx.md, Risk 1): a test box's, never in check-all.
+# It hangs the GPU at times, as gfx_fuzz.sh's runs may, so it is never
+# in check-all.
 #
 # usage: test_gfxvm_fuzz.sh musl-root fuzz-dir vmm-gfx
 

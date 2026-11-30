@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The DHCP engine's two build flags (net_dhcp.h, 3c): net_dhcp.c holds the
+# The DHCP engine's two build flags (net_dhcp.h): net_dhcp.c holds the
 # engine with SWM_DOM0_DHCP (the dom0's, make DOM0_DHCP=1) or with
 # SWM_NETVM_DHCP (the net VM's init) alone, and nothing of it with
 # neither -- read from the object's symbols, the parser the mark.  The

@@ -15,7 +15,7 @@
  */
 
 /*
- * byol's TPM boot, the stub's half (doc/design-byol-tpm.md): the
+ * byol's TPM boot, the stub's half: the
  * firmware's EFI_TCG2_PROTOCOL carries lib/libtpm's commands (measure.c
  * measures).  No TPM, or a firmware without the protocol: nothing
  * unseals, and the stub asks the password, as with no TPM slot.

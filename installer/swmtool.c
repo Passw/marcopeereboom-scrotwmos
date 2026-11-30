@@ -218,7 +218,7 @@ struct facts {
 	int	kvm;
 	int	virt;		/* vmx or svm */
 	int	nested;		/* ept or npt */
-	int	sev, sev_es, sev_snp;
+	int	sev_snp;
 	int	tdx;
 	int	sme;
 	int	iommu;		/* iommu_groups present */
@@ -261,8 +261,6 @@ read_facts(struct facts *fa)
 				continue;
 			fa->virt = has_flag(buf, "vmx") || has_flag(buf, "svm");
 			fa->nested = has_flag(buf, "ept") || has_flag(buf, "npt");
-			fa->sev = has_flag(buf, "sev");
-			fa->sev_es = has_flag(buf, "sev_es");
 			fa->sev_snp = has_flag(buf, "sev_snp");
 			fa->tdx = has_flag(buf, "tdx") ||
 			    has_flag(buf, "tdx_host_platform");
@@ -433,7 +431,7 @@ fmt_tags(const struct pcidev *p, char *buf, size_t len)
 	if (p->sriov > 0 && (g = box_gpu(p->addr)) != NULL &&
 	    (r = g->row[gpu_path_slot(GPU_SRIOV)]) != NULL)
 		n += snprintf(buf + n, len - (size_t)n,
-		    " sr-iov:%d (SR-IOV %s: doc/gpu.md)", p->sriov,
+		    " sr-iov:%d (SR-IOV %s)", p->sriov,
 		    gpu_state_words(r->state));
 	else if (p->sriov > 0)
 		n += snprintf(buf + n, len - (size_t)n, " sr-iov:%d", p->sriov);

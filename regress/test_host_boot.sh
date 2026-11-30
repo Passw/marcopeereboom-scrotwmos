@@ -32,7 +32,7 @@
 # Wayland display is served.  Reaching that line means the fully-static dom0
 # came up on virtio-gpu + virtio-input, not just that the kernel booted.
 #
-# The boot carries the real M7 handoff (mkkeys seals a disk key, so the stub
+# The boot carries the real handoff (mkkeys seals a disk key, so the stub
 # serves its appended initrd).  So we assert what verify-appliance-usb.sh
 # asserts of it (handoff_check.sh): the kernel took and freed the initrd and
 # the monitor consumed /swm-handoff with no other "monitor keys:" line.
@@ -74,7 +74,7 @@ FLAVOR="${FLAVOR:-host}"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
 OVMF_VARS=/usr/share/qemu/edk2-i386-vars.fd
 BOOT_SECS="${BOOT_SECS:-180}"		# bcrypt + AEAD over a 14M image + boot to
-					# /init, TCG-slow on a shared CI box
+					# /init under TCG
 TEST_USER=marco
 TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 
@@ -94,7 +94,7 @@ command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 
 # The host blob, found through the signed index (its presence there is also
 # proof make kernel-host signed and indexed it).  Skip -- do not fail -- when the host
-# flavor was not built: check-kernel builds guest-std, kernel-host builds host.
+# flavor was not built: check-kernel builds guest-std, this test needs host.
 LINE=$(grep "^$FLAVOR " "$OUT/index" | head -1)
 [ -n "$LINE" ] || skip "no '$FLAVOR' flavor in the kernel index (build with: make kernel-host)"
 BLOB="$OUT/$(echo "$LINE" | awk '{print $4}')"
@@ -147,8 +147,8 @@ cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 # the world is not named on the console.)
 #
 # The config asks the dom0 to run a program of its own each way it could,
-# and the dom0 refuses each (doc/appliance-os.md, "Three programs, and
-# nothing else"): at start, an autorun, a bar_action and a session with
+# and the dom0 refuses each, as it runs three programs and nothing
+# else: at start, an autorun, a bar_action and a session with
 # no isolation; once up, the keys spawn a terminal on the host session
 # and open the search menu.
 # The start's refusals and the probe's failed mount raise the guru's band,
@@ -268,8 +268,8 @@ done
 # wrote to a memfd included; and /dev, which no user-namespace test can
 # mount, is nosuid,noexec.  virtio-gpu-pci is no VGA device and OVMF's
 # framebuffer is not its BAR, so it has neither boot_vga nor boot_display:
-# the dom0 names no display GPU and gives no render node out (a glass
-# iGPU has boot_vga; its render node's mode is the glass checklist's).
+# the dom0 names no display GPU and gives no render node out (a real
+# iGPU has boot_vga).
 for _r in "dom0: the compositor runs under its filter (exec, ptrace, bpf, mounts, namespaces, io_uring refused; a DRM ioctl off its list kills)" \
     "dom0 init: mounted /dev (devtmpfs,nosuid,noexec)" \
     "dom0 init: no display GPU named" \
@@ -282,13 +282,12 @@ for _r in "dom0: the compositor runs under its filter (exec, ptrace, bpf, mounts
 		fail "no line: $_r"
 	fi
 done
-# The screen VM (doc/design-gfx-all-vm.md, decision 19): virtio-gpu is
-# no display GPU on i915, so the monitor makes no start, says why once,
-# and raises the band that says so, #08030008; no start fails, so no
-# backoff band (#08030005) and no end band (#08030004).  The compositor
-# drew under its DRM call list: had it made a GPU context or another
-# ioctl off the list, the kernel would have killed it, and the monitor
-# would have said so.
+# The screen VM: virtio-gpu is no display GPU on i915, so the monitor
+# makes no start, says why once, and raises the band that says so,
+# #08030008; no start fails, so no backoff band (#08030005) and no end
+# band (#08030004).  The compositor drew under its DRM call list: had
+# it made a GPU context or another ioctl off the list, the kernel would
+# have killed it, and the monitor would have said so.
 if grep -aqF "screen: not started: no display GPU on i915" \
     "$LOG" && grep -aqF "#08030008" "$LOG" &&
     ! grep -aqE "screen: started|#08030005|#08030004" "$LOG"; then
@@ -368,13 +367,13 @@ f9_ok "$WORK/f9.ppm" 208 212 && [ -n "$_y" ] &&
 	&& pass "F9 under VT-d: the IOMMU and its unit, a shared group marked" \
 	|| fail "F9 under VT-d: not the IOMMU line or no shared mark (f9.ppm)"
 
-# The trusted path (doc/design-gfx-all-vm.md, decision 8), on qemu's
-# keyboard, a real one: F10's lock takes the world's password at once
-# and unlocks; the lock key raises the lock again, and the key pressed
-# under it reaches dom0, not the field (nothing is refused); the lock shows
-# the world's mark, which the monitor derived from the master it holds,
-# in one of the mark's eight colors (lib/libsession/world_mark.c), a
-# color the lock has nowhere else; the password typed at it unlocks.
+# The trusted path, on qemu's keyboard, a real one: F10's lock takes the
+# world's password at once and unlocks; the lock key raises the lock again,
+# and the key pressed under it reaches dom0, not the field (nothing is
+# refused); the lock shows the world's mark, which the monitor derived from
+# the master it holds, in one of the mark's eight colours
+# (lib/libsession/world_mark.c), a colour the lock has nowhere else; the
+# password typed at it unlocks.
 said() {
 	grep -aqF "$1" "$LOG" 2>/dev/null
 }
@@ -451,8 +450,7 @@ grep -aqF "dom0: renderer pixman" "$VLOG" &&
 	     fail "simpledrm: no pixman frame, or no screen VM refusal"; }
 
 # simpledrm has no cursor plane: no tag, said in the log, and no band,
-# which would take the keys F9 needs below (doc/design-gfx-all-vm.md,
-# "The cursor tag").
+# which would take the keys F9 needs below.
 grep -aqE "cursor: output [^ ]+ has no cursor plane" "$VLOG" &&
     ! grep -aqF "#07020001" "$VLOG" \
 	&& pass "simpledrm: no cursor plane, said in the log, no band" \

@@ -18,11 +18,10 @@
 #define _MON_SCREEN_H_
 
 /*
- * mon_screen -- the monitor's book for the screen VM
- * (doc/design-gfx-all-vm.md, "The screen VM", "When the screen ends"):
- * its VMM's config, its vmm-gfx's in mon_gfx, its start, its end, its
- * take, the restart's wait; and the sessions named after three ends.  The
- * monitor (privsep.c) launches, polls and reaps; this decides.
+ * mon_screen -- the monitor's book for the screen VM: its VMM's config,
+ * its vmm-gfx's in mon_gfx, its start, its end, its take, the restart's
+ * wait; and the sessions named after three ends.  The monitor (privsep.c)
+ * launches, polls and reaps; this decides.
  */
 
 #include <sys/types.h>
@@ -40,8 +39,8 @@ struct dev_box;
 /*
  * The screen VM's size: guest-std's kernel and swm-screen with its Mesa,
  * no user session; the buffers it draws are the GPU's, outside its RAM.
- * The measure (M1 to M4) sets them; its VMM's own memory over its
- * RAM is the net VM's.
+ * Measured values set them; its VMM's own memory over its RAM is the
+ * net VM's.
  */
 #define SCREEN_VM_RAM		(512ULL << 20)
 #define SCREEN_VM_VCPUS		2
@@ -79,11 +78,10 @@ struct mon_screen {
 void	mon_screen_init(struct mon_screen *s);
 
 /*
- * Whether the screen VM can start this boot, and if not, why
- * (doc/design-gfx-all-vm.md, decision 19): 0, it can.  Else the band
- * that names why -- ALERT_SCREEN_OFF_GPU, the box has no display GPU on
- * i915 whose GPU table row allows native context, with a render node
- * (render: the display GPU's was found);
+ * Whether the screen VM can start this boot, and if not, why: 0, it
+ * can.  Else the band that names why -- ALERT_SCREEN_OFF_GPU, the box
+ * has no display GPU on i915 whose GPU table row allows native context,
+ * with a render node (render: the display GPU's was found);
  * ALERT_SCREEN_OFF_GATE, it fails the GPU sharing gate, gate_why its
  * reason; ALERT_GPU_HANGS_OFF, hangs tripped the shared paths off,
  * whose band the trip raised -- or MON_SCREEN_OFF_DEV, a test's init or
@@ -133,8 +131,8 @@ void	mon_screen_start_failed(struct mon_screen *s, uint64_t now);
 int	mon_screen_running(const struct mon_screen *s);
 
 /*
- * A take (doc/design-gfx-all-vm.md, "Hangs"): three hangs in a minute
- * named the screen's vmm-gfx.  The screen ends, its wait not reset.
+ * A take: three hangs in a minute named the screen's vmm-gfx.  The
+ * screen ends, its wait not reset.
  */
 void	mon_screen_take(struct mon_screen *s);
 

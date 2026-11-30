@@ -27,7 +27,7 @@
  * per state; and no parenthesis in any F screen's text.
  *
  * test_fscreen -r prints F1 to F12 as text, a screen per state,
- * for a reviewer to read: each screen's rows from its wl_fN.c in the
+ * for a person to read: each screen's rows from its wl_fN.c in the
  * frame wl_panel.c draws, 112 x 30; F7's device detail and popups from a
  * fake sysfs made here.  A '#' left of the frame marks the selected row,
  * drawn inverse; the popup's dimmed background and F6's graphs are not

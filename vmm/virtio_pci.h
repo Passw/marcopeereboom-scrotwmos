@@ -24,12 +24,12 @@
 #include <stdint.h>
 
 /*
- * virtio_pci.c — virtio on a function of the PCI bus
- * (doc/design-vm-pci.md): the modern transport alone, one queue, its
- * interrupts MSI-X and nothing else.  BAR 0 holds the registers: the
- * common configuration, the ISR and the notify range; BAR 2 the MSI-X
- * table and PBA, two vectors, which the bus serves.  No device
- * configuration: the one device on it, the entropy device, has none.
+ * virtio_pci.c — virtio on a function of the PCI bus: the modern
+ * transport alone, one queue, its interrupts MSI-X and nothing else.  BAR
+ * 0 holds the registers: the common configuration, the ISR and the notify
+ * range; BAR 2 the MSI-X table and PBA, two vectors, which the bus
+ * serves.  No device configuration: the one device on it, the entropy
+ * device, has none.
  */
 #define VPCI_BAR		0
 #define VPCI_BAR_SIZE		0x4000ULL

@@ -197,11 +197,11 @@ run_kicked(int why)
 }
 
 /*
- * Guest RAM is a memfd another process could map (vmm-gfx never does,
- * doc/design-vm-gpu.md decision 5): the guest stores a word and spins; once
- * it is halted a child -- a separate process -- maps the memfd and finds the
- * guest's word, and writes one the VMM's own mapping then reads.  The memfd
- * is sealed against resizing.
+ * Guest RAM is a memfd another process could map (vmm-gfx never does):
+ * the guest stores a word and spins; once it is halted a child -- a
+ * separate process -- maps the memfd and finds the guest's word, and
+ * writes one the VMM's own mapping then reads.  The memfd is sealed
+ * against resizing.
  */
 static void
 shared_ram(void)

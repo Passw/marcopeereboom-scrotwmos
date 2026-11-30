@@ -15,31 +15,30 @@
  */
 
 /*
- * swm-screen -- the screen (doc/design-gfx-all-vm.md, decisions
- * 3 and 4): it composites every session's frame for dom0.  scrotwmd's
- * screen role, a link of its own with no input code in it: no Wayland
- * socket, no seat, no keyboard, no decoder of KEY, POINTER or
- * SURFACE_CONFIGURE.  It reads the scene on its bus (minor 9) and draws
- * each output's frame with GLES2 (screen_draw.h) into a swapchain of its
- * own, at the output's mode size, on the modifiers dom0 offers; each
- * frame buffer goes to dom0 once (BUF_ADD, under a serial never used
- * again), then by serial each frame (BUF_FRAME), locked until dom0's
- * BUF_RELEASE of it.  A new epoch of an output takes its buffers back
- * (BUF_REMOVE).
+ * swm-screen -- the screen: it composites every session's frame for
+ * dom0.  scrotwmd's screen role, a link of its own with no input code
+ * in it: no Wayland socket, no seat, no keyboard, no decoder of KEY,
+ * POINTER or SURFACE_CONFIGURE.  It reads the scene on its bus (minor
+ * 9) and draws each output's frame with GLES2 (screen_draw.h) into a
+ * swapchain of its own, at the output's mode size, on the modifiers
+ * dom0 offers; each frame buffer goes to dom0 once (BUF_ADD, under a
+ * serial never used again), then by serial each frame (BUF_FRAME),
+ * locked until dom0's BUF_RELEASE of it.  A new epoch of an output
+ * takes its buffers back (BUF_REMOVE).
  *
  * It opens no device: it draws through the one render node file it is
- * given, its GBM device, EGL display and frame buffers all on that file
- * (decision 11 names it).  wlroots' own EGL and allocator would each
- * open the node again by its path.
+ * given, its GBM device, EGL display and frame buffers all on that
+ * file, so the node is opened once.  wlroots' own EGL and allocator
+ * would each open the node again by its path.
  *
  * usage: swm-screen	(fd 3: its bus to dom0, fd 4: a render node file)
  * Exit: 0 dom0's SHUTDOWN; 1 the bus; 2 a message it does not take;
  * 3 no GLES2 on the node; 4 the GPU lost; 5 as PID 1, no bus or node.
  *
- * As PID 1 of the screen VM it has neither yet: it mounts
- * devtmpfs, sysfs and proc, opens its bus, the VM's lowest console port
- * (lib/libbus/bus_port.h), and its virtio-gpu's render node, the one the
- * VM has, puts them at 3 and 4, and powers the VM off at its exit.
+ * As PID 1 of the screen VM it has neither yet: it mounts devtmpfs,
+ * sysfs and proc, opens its bus, the VM's lowest console port
+ * (lib/libbus/bus_port.h), and its virtio-gpu's render node, the one
+ * the VM has, puts them at 3 and 4, and powers the VM off at its exit.
  */
 
 #include "bin/scrotwmd/bufs.h"
@@ -275,8 +274,8 @@ scr_out_drop(struct scr_out *o)
 
 /*
  * A frame buffer's virtio-gpu resource, which dom0 asks the screen's
- * vmm-gfx to EXPORT: its GBM object's own handle, Mesa's on
- * this file, asked and never closed.  0 when it has none.
+ * vmm-gfx to EXPORT: its GBM object's own handle, Mesa's on this file,
+ * asked and never closed.  0 when it has none.
  */
 static uint32_t
 scr_res(struct wlr_buffer *wb)
@@ -307,12 +306,11 @@ static struct {
 } scr_imp[SCR_SRC_MAX];
 
 /*
- * An import's dma-buf in this VM (doc/design-gfx-all-vm.md, decision 5):
- * a blob of blob id id | 1 << 31, size its size, neither MAPPABLE nor
- * SHAREABLE, on this file's context, which the screen's vmm-gfx fills
- * from its table of imports, once; its GEM object exported here, its
- * handle kept in scr_imp until its source goes (scr_import_end).  The
- * dma-buf, or -1.
+ * An import's dma-buf in this VM: a blob of blob id id | 1 << 31, size
+ * its size, neither MAPPABLE nor SHAREABLE, on this file's context,
+ * which the screen's vmm-gfx fills from its table of imports, once; its
+ * GEM object exported here, its handle kept in scr_imp until its source
+ * goes (scr_import_end).  The dma-buf, or -1.
  */
 static int
 scr_import(const struct bus_src_add *sa)

@@ -2197,8 +2197,7 @@ spawn_build_envp(char **out, int max, const char *token)
 	/*
 	 * On Venus alone, zink: a child's own Mesa takes the kernel's
 	 * driver's name, virtio_gpu, and tries virgl, which a Venus device
-	 * does not offer, then llvmpipe; it never reaches zink by itself
-	 * (doc/design-vm-guest-gpu.md, decision 9, overturned).
+	 * does not offer, then llvmpipe; it never reaches zink by itself.
 	 * Set here, never inherited (the allowlist refuses it), as the
 	 * agent's own Mesa is told (ggpu_path's swm_loader_driver).
 	 */
@@ -2677,15 +2676,14 @@ bus_readable(int fd, uint32_t mask, void *data)
 /* --- the renderer -------------------------------------------------------- */
 
 /*
- * The renderer and its allocator, built together: GLES2 through Mesa on the
- * session's render node, else pixman.  There is one node: dom0 gives
- * every other GPU no driver (doc/gpu.md, rule 2).  Each choice is one
- * line, its reason fixed text and the open's errno by name.  A GPU lost
+ * The renderer and its allocator, built together: GLES2 through Mesa
+ * on the session's render node, else pixman.  There is one node:
+ * dom0 gives every other GPU no driver.  Each choice is one line,
+ * its reason fixed text and the open's errno by name.  A GPU lost
  * (renderer->events.lost) rebuilds the pair from an idle callback, in
  * dom0's order.  After SWD_RENDERER_LOSSES losses no frame is built
- * again: pixman cannot draw the dma-bufs the clients still commit, and
- * linux-dmabuf cannot be withdrawn (doc/design-containers-gpu.md,
- * decision 8).
+ * again: pixman cannot draw the dma-bufs the clients still commit,
+ * and linux-dmabuf cannot be withdrawn.
  */
 #define SWD_RENDERER_LOSSES	3
 #define SWD_LINUX_DMABUF_VERSION 4	/* as dom0's (bin/swm-wl/main.c) */
@@ -2858,8 +2856,7 @@ swd_renderer_fences(void)
 /*
  * The renderer's context priority, as EGL reads it back: wlroots asks
  * for high whenever EGL offers EGL_IMG_context_priority, and says only a
- * failure, at a level the log keeps (doc/design-vfio-copyout.md,
- * decision 17: M4's record shows it, not assumes it).
+ * failure, at a level the log keeps, so it is read back here.
  */
 static void
 swd_renderer_priority(void)
@@ -3046,7 +3043,7 @@ swd_renderer_lost(struct wl_listener *listener, void *data)
 		errx(1, "renderer: cannot schedule the rebuild");
 }
 
-/* --- frames as dma-bufs (doc/design-containers-gpu.md) ------------------- */
+/* --- frames as dma-bufs ------------------------------------------------- */
 
 /*
  * dma-buf mode: dom0 offered modifiers in BUF_FORMATS for its own render
@@ -3059,20 +3056,19 @@ swd_renderer_lost(struct wl_listener *listener, void *data)
  * one dom0 may still show.  Anything else -- pixman, n 0, another render
  * node, a GPU stopped -- copies (frame_copy, frame_readback).
  *
- * A guest on a 3D path (doc/design-vm-frames.md): its bus carries no
- * fd, so BUF_ADD names the buffer's resource id, and dom0 asks the VM's
- * vmm-gfx for it; BUF_FORMATS's rdev 0 is dom0's GPU through the
- * device.  The bus can outrun the GPU work, so each frame waits for its
- * own fence before it is named (dbuf_wait), its buffer locked
- * meanwhile, and a buffer's BUF_ADD goes with its first frame, after a
- * fence past its create.
+ * A guest on a 3D path: its bus carries no fd, so BUF_ADD names the
+ * buffer's resource id, and dom0 asks the VM's vmm-gfx for it;
+ * BUF_FORMATS's rdev 0 is dom0's GPU through the device.  The bus can
+ * outrun the GPU work, so each frame waits for its own fence before it
+ * is named (dbuf_wait), its buffer locked meanwhile, and a buffer's
+ * BUF_ADD goes with its first frame, after a fence past its create.
  *
- * A dom0 of minor 7 makes the buffers (doc/design-dom0-buffers.md): at
- * each BUF_FORMATS the session answers BUF_PICK, the one modifier its
- * own allocator takes of dom0's, or none and it copies; dom0 gives the
- * epoch's buffers (BUF_GIVE), and the swapchain is made on gv_alloc,
- * which wraps them.  No BUF_ADD, no BUF_REMOVE: the serials are dom0's.
- * A guest stays as above: its bus carries no fd.
+ * A dom0 of minor 7 makes the buffers: at each BUF_FORMATS the session
+ * answers BUF_PICK, the one modifier its own allocator takes of dom0's,
+ * or none and it copies; dom0 gives the epoch's buffers (BUF_GIVE), and
+ * the swapchain is made on gv_alloc, which wraps them.  No BUF_ADD, no
+ * BUF_REMOVE: the serials are dom0's.  A guest stays as above: its bus
+ * carries no fd.
  */
 
 /* dom0 gives the buffers: minor 7, and not a guest. */
@@ -3661,13 +3657,12 @@ frame_target(uint32_t w, uint32_t h)
 }
 
 /*
- * Copy mode's read that never waits (frame_copy.h;
- * doc/design-vfio-copyout.md): the GL glue.  Every GLES 3.0 entry point
- * is the renderer's EGL's (eglGetProcAddress), so neither the host's
- * link nor the agent's static one changes.  Each touch ends with the
- * pack buffer 0, the read framebuffer 0 and the old context current
- * (rule 9): wlroots resets no pack buffer, and one left bound would turn
- * screencopy's read into a write into a PBO.
+ * Copy mode's read that never waits (frame_copy.h): the GL glue.  Every
+ * GLES 3.0 entry point is the renderer's EGL's (eglGetProcAddress), so
+ * neither the host's link nor the agent's static one changes.  Each
+ * touch ends with the pack buffer 0, the read framebuffer 0 and the old
+ * context current: wlroots resets no pack buffer, and one left bound
+ * would turn screencopy's read into a write into a PBO.
  */
 static struct {
 	const GLubyte	*(*GetString)(GLenum);
@@ -3703,7 +3698,7 @@ static struct wl_event_source	*fcopy_timer;
 /*
  * The context before ours, put back by fcopy_leave; none before is left
  * at the renderer's, current: NVIDIA's release of a context waits for
- * its work, the read too (doc/design-vfio-copyout.md, "The measure").
+ * its work, the read too.
  */
 struct fcopy_ctx {
 	EGLDisplay	dpy;
@@ -4053,8 +4048,8 @@ fcopy_tick(void *data)
 
 /*
  * The oldest read watched: its sync file in the event loop, else the
- * 2 ms timer armed while a GL sync object is out (decision 3), and
- * nothing while no read is out.
+ * 2 ms timer armed while a GL sync object is out, and nothing while no
+ * read is out.
  */
 static void
 fcopy_watch(void)
@@ -4117,8 +4112,8 @@ fcopy_drop(int pbos)
 }
 
 /*
- * A frame built in copy mode on GLES2: its damage kept, read or not
- * (rule 10); the whole frame when the state carries none.
+ * A frame built in copy mode on GLES2: its damage kept, read or not;
+ * the whole frame when the state carries none.
  */
 static void
 fcopy_damage(const struct wlr_output_state *state)
@@ -4154,9 +4149,8 @@ fcopy_damage(const struct wlr_output_state *state)
 
 /*
  * A test build (SWD_COPY_NO_READ) issues no read and sends no frame: the
- * measure's rendering only (doc/design-vfio-copyout.md, "The measure").
- * The waiting read, where GLES 3.0 or BGRA reads are missing, is not
- * this path and still reads.
+ * measure's rendering only.  The waiting read, where GLES 3.0 or BGRA
+ * reads are missing, is not this path and still reads.
  */
 #ifdef SWD_COPY_NO_READ
 #define FCOPY_READS	0
@@ -4327,15 +4321,15 @@ frame_readback(struct wlr_output_state *state)
 }
 
 /*
- * A capture of the output in dma-buf mode (doc/design-gfx-all-vm.md,
- * decision 18): wlroots' screencopy and output capture source copy the
- * buffer the commit shows, and hold the output's render lock while they
- * wait (wlr_output_lock_attach_render).  A buffer of dbs.sc is dom0's
- * too, and the screen can write it at any time, so the frame a capture
- * reads is built into the output's own swapchain, which dom0 never
- * has, and dom0's is built apart into dbs.sc and sent, never committed.
- * Both whole: the two swapchains share the scene output's one damage
- * ring.  0, or -1: no buffer of dom0's free, the frame owed.
+ * A capture of the output in dma-buf mode: wlroots' screencopy and
+ * output capture source copy the buffer the commit shows, and hold the
+ * output's render lock while they wait (wlr_output_lock_attach_render).
+ * A buffer of dbs.sc is dom0's too, and the screen can write it at any
+ * time, so the frame a capture reads is built into the output's own
+ * swapchain, which dom0 never has, and dom0's is built apart into
+ * dbs.sc and sent, never committed.  Both whole: the two swapchains
+ * share the scene output's one damage ring.  0, or -1: no buffer of
+ * dom0's free, the frame owed.
  */
 static int
 dbuf_capture_frame(void)
@@ -4441,7 +4435,7 @@ output_frame_handler(struct wl_listener *listener, void *data)
 		 */
 		/*
 		 * Copy mode on GLES2: every frame built keeps its damage,
-		 * read or not (doc/design-vfio-copyout.md, rule 10).
+		 * read or not.
 		 */
 		nowait = dbs.sc == NULL && renderer_is_gles2 &&
 		    state.buffer != NULL && fcopy_ask() == 1;

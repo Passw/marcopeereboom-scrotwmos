@@ -15,7 +15,7 @@
  */
 
 /*
- * test_net_router -- in packets (net_nat.c): a client's source
+ * test_net_router -- net_nat.c's source checks in packets: a client's source
  * checked before conntrack, and a rate and a cap a source.  A router
  * netns runs net_nat_ensure for two clients, A (100.64.0.2) and B
  * (100.64.0.6), an internet I on its uplink up0 and a second network J
@@ -40,12 +40,11 @@
  * over ctnetlink, never by a receiver's count.  UDP's timeout is 300 s in
  * the router, so B's flows outlive the minute.
  *
- * Then the lease's rules (net_nat_lease): its on-link subnet
- * dropped and a host past its router reached; the resolver on that
- * subnet, the net VM's and dom0's, reached through a gateway alone; out
- * the lease's NIC alone, or any device with none held; out nowhere before
- * one; the old subnet kept till the next; and a launch's ensure leaves
- * them be.
+ * Then the lease's rules (net_nat_lease): its on-link subnet dropped and
+ * a host past its router reached; the resolver on that subnet, the net
+ * VM's and dom0's, reached through a gateway alone; out the lease's NIC
+ * alone, or any device with none held; out nowhere before one; the old
+ * subnet kept till the next; and a launch's ensure leaves them be.
  *
  * Needs root.  FAIL_ON_SKIP=1 makes a skip the failure.
  */
@@ -447,16 +446,15 @@ lease_also(int vlan, uint32_t net, uint32_t jnet)
 }
 
 /*
- * Run vlan (its rows named with m): the lease's rules.  Its
- * on-link subnet (I's, 203.0.113.0/24) dropped and a host past its
- * router (192.0.2.1) reached; the resolver on that subnet still reached
- * through a gateway, the net VM's and dom0's alike (monitor_lease_apply),
- * the resolver's hole ahead of the drop; out
- * the lease's NIC alone -- a host past J, out up1, is not; with the
- * masquerade out any device (byol's) it is, and each subnet
- * R has an address on is dropped as a lease's, I's and J's, public both;
- * out nowhere before a lease; a new subnet dropped with the old one kept;
- * and a launch's ensure leaves it all be.
+ * Run vlan (its rows named with m): the lease's rules.  Its on-link
+ * subnet (I's, 203.0.113.0/24) dropped and a host past its router
+ * (192.0.2.1) reached; the resolver on that subnet still reached through
+ * a gateway, the net VM's and dom0's alike (monitor_lease_apply), the
+ * resolver's hole ahead of the drop; out the lease's NIC alone -- a host
+ * past J, out up1, is not; with the masquerade out any device (byol's) it
+ * is, and each subnet R has an address on is dropped as a lease's, I's
+ * and J's, public both; out nowhere before a lease; a new subnet dropped
+ * with the old one kept; and a launch's ensure leaves it all be.
  */
 static void
 lease_rows(int vlan)
@@ -583,7 +581,7 @@ run(int vlan)
 	int		c, fd, i, ok;
 
 	if (wire(vlan) != 0) {
-		(void)snprintf(name, sizeof(name), "%s: wired and ruled "
+		(void)snprintf(name, sizeof(name), "%s: wired, its rules set "
 		    "(errno %d)", m, errno);
 		tally_check(0, "%s", name);
 		nw_unwire();

@@ -210,10 +210,9 @@ fail:
  * No halt-poll: KVM would spin a halted vcpu up to 200 us (its default)
  * before it sleeps, on this VMM's CPU and inside its cgroup's cpu.max.
  * A gfx VM halts at each of vkr's ring sleeps: with the poll, the gfx VM
- * and its client took 37.7 CPU-seconds over the measure's 30 s of
- * Chromium at 1080p on a Rocket Lake desktop and missed its frames; without, 16.6 and the
- * frames of Venus in dom0 (doc/gpu.md, "The gfx VM against Venus in
- * dom0").  A kernel without the cap keeps its poll, said.
+ * and its client took 37.7 CPU-seconds over 30 s of Chromium at 1080p
+ * and missed its frames; without, 16.6 and the frames of Venus in dom0.
+ * A kernel without the cap keeps its poll, said.
  */
 static void
 halt_poll_off(struct vm *vm)
@@ -233,13 +232,11 @@ halt_poll_off(struct vm *vm)
 
 /*
  * Guest RAM: one memfd, memslot 0 at guest physical 0.  It stays in this
- * process: vmm-gfx never gets it, as the 3D paths take host blobs only
- * (doc/design-vm-gpu.md, decision 5).  It is a memfd, made as
- * one for vmm-gfx to map, and decision 5 left it no other reader: back to
- * anonymous memory is a change of its own.  Its pages are made as the
- * guest touches them -- a read too, where anonymous memory mapped the
- * zero page -- and the balloon gives them back with MADV_REMOVE
- * (virtio_balloon.c).
+ * process: vmm-gfx never gets it, as the 3D paths take host blobs only.
+ * A memfd because it was made one for vmm-gfx to map; the host blobs
+ * left it no other reader.  Its pages are made as the guest touches them
+ * -- a read too, where anonymous memory mapped the zero page -- and the
+ * balloon gives them back with MADV_REMOVE (virtio_balloon.c).
  */
 static int
 vm_ram(struct vm *vm, size_t ram_size)
@@ -390,7 +387,7 @@ vm_create(struct vm *vm, size_t ram_size, int kvm_fd, int nvcpu, int gfx)
 	return (0);
 }
 
-/* The registers at a triple fault, for bisecting a guest's boot. */
+/* The registers at a triple fault, for a guest that will not boot. */
 static void
 dump_shutdown(struct vcpu *v)
 {

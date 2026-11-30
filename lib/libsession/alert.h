@@ -47,7 +47,7 @@
 #define ALERT_S_SESSION		2	/* the monitor: a session ended */
 #define ALERT_S_SPAWN		3	/* the compositor: a spawn refused */
 #define ALERT_S_ALERT		4	/* the alerts themselves */
-#define ALERT_S_NET		5	/* the monitor: the net VM (stage 4) */
+#define ALERT_S_NET		5	/* the monitor: the net VM */
 #define ALERT_S_POWER		6	/* sleep; the monitor: the battery */
 #define ALERT_S_DOM0		7	/* the monitor: the compositor */
 #define ALERT_S_GPU		8	/* the monitor: GPUs, and VMs' GPUs */
@@ -74,16 +74,14 @@
 #define ALERT_START_FAILED	ALERT_CODE(0, ALERT_S_SESSION, 3, 1)
 /*
  * A session sent three frame buffers dom0 refused (one of the checks at
- * BUF_ADD, doc/design-containers-gpu.md), a container or a VM, whose
- * vmm-gfx's replies count too (doc/design-vm-frames.md), or kept more of
- * the buffers dom0 gave it than it may (doc/design-dom0-buffers.md): it
- * copies its frames from then on.  An honest session never does.
+ * BUF_ADD), a container or a VM, whose vmm-gfx's replies count too, or
+ * kept more of the buffers dom0 gave it than it may: it copies its
+ * frames from then on.  An honest session never does.
  */
 #define ALERT_BUF_REFUSED	ALERT_CODE(0, ALERT_S_SESSION, 4, 1)
 /*
- * dom0 could not make a session's frame buffers (out of GPU memory,
- * doc/design-dom0-buffers.md): that session copies until the screen
- * changes.
+ * dom0 could not make a session's frame buffers (out of GPU memory):
+ * that session copies until the screen changes.
  */
 #define ALERT_BUF_NOMEM		ALERT_CODE(0, ALERT_S_SESSION, 4, 2)
 /* A spawn the compositor refused. */
@@ -137,10 +135,10 @@
  */
 #define ALERT_NET_TIME_STEP	ALERT_CODE(0, ALERT_S_NET, 6, 1)
 /*
- * A NIC's hand-off to the net VM (doc/design-gpu-handoff.md): its VMM
- * could not set it up, or another driver took it; held for the boot.
- * Raised in place of ALERT_GPU_SETUP_FAILED and ALERT_GPU_HAND_TAKEN,
- * whose words are a VM's GPU.  Name ".", object ALERT_OBJ_NONE.
+ * A NIC's hand-off to the net VM: its VMM could not set it up, or
+ * another driver took it; held for the boot.  Raised in place of
+ * ALERT_GPU_SETUP_FAILED and ALERT_GPU_HAND_TAKEN, whose words are a
+ * VM's GPU.  Name ".", object ALERT_OBJ_NONE.
  */
 #define ALERT_NET_NIC_SETUP	ALERT_CODE(0, ALERT_S_NET, 7, 1)
 #define ALERT_NET_NIC_TAKEN	ALERT_CODE(0, ALERT_S_NET, 7, 2)
@@ -172,8 +170,7 @@
 /*
  * The compositor: the kernel refused the cursor plane on an output, named,
  * so the cursor is drawn into the frame there and its tag, which names
- * the session that has the keyboard, is lost (doc/design-gfx-all-vm.md,
- * "The trusted path").  Once an output a boot.
+ * the session that has the keyboard, is lost.  Once an output a boot.
  */
 #define ALERT_CURSOR_PLANE	ALERT_CODE(0, ALERT_S_DOM0, 2, 1)
 
@@ -195,8 +192,8 @@
 
 /*
  * A held GPU that an allowed row would give a VM failed the gate's check
- * N (doc/gpu.md, the gate), its first: it is given to no VM.  Raised at
- * boot, once each.  Its object is the GPU (alert_gpu_obj), its name ".".
+ * N, its first: it is given to no VM.  Raised at boot, once each.  Its
+ * object is the GPU (alert_gpu_obj), its name ".".
  */
 /* ALERT_S_GPU's class whose object is a GPU: the gate's. */
 #define ALERT_GPU_C_GATE	1
@@ -211,10 +208,9 @@
 #define ALERT_GPU_GROUP		ALERT_GPU_CHECK(7)
 #define ALERT_GPU_ATS		ALERT_GPU_CHECK(8)
 /*
- * The hand-off's (doc/design-gpu-handoff.md, "What F4, F9 and the log
- * show"): a held GPU's ROM and its cycle, raised once a boot a GPU and a
- * code, its object the GPU, its name "." or the session's.  A ROM that
- * changed after a guest ranks as a hostile end.
+ * The hand-off's: a held GPU's ROM and its cycle, raised once a boot a
+ * GPU and a code, its object the GPU, its name "." or the session's.
+ * A ROM that changed after a guest ranks as a hostile end.
  */
 #define ALERT_GPU_C_HAND	5
 #define ALERT_GPU_HAND(n)						\
@@ -233,8 +229,8 @@
 #define ALERT_GPU_LEFT		ALERT_GPU_HAND(12)	/* on vfio-pci */
 /*
  * A VM started with no GPU: the tree picked a path this build cannot give
- * (doc/design-vm-gpu.md, "The monitor"), and it got -G none.  Its object
- * is the session's slot, as a session's end's is.
+ * and it got -G none.  Its object is the session's slot, as a session's
+ * end's is.
  */
 #define ALERT_GPU_NOT_GIVEN	ALERT_CODE(0, ALERT_S_GPU, 2, 1)
 /*
@@ -246,33 +242,32 @@
 #define ALERT_GPU_SHARED_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 2)
 /*
  * GPU hangs that named no VM tripped every VM's shared path off until
- * reboot (doc/design-gpu-blame.md, "The trip"): no object at the trip,
- * then the session's slot at each VM start, in place of
- * ALERT_GPU_SHARED_OFF.  The screen VM is off with them: the band at the
- * trip is also the one that says the desktop draws with the CPU.
+ * reboot: no object at the trip, then the session's slot at each VM
+ * start, in place of ALERT_GPU_SHARED_OFF.  The screen VM is off with
+ * them: the band at the trip is also the one that says the desktop draws
+ * with the CPU.
  */
 #define ALERT_GPU_HANGS_OFF	ALERT_CODE(0, ALERT_S_GPU, 2, 3)
 /* A VM's GPU process ended; the VM runs on with no GPU.  The session. */
 #define ALERT_GPU_LOST		ALERT_CODE(0, ALERT_S_GPU, 3, 1)
-/* A session hung the GPU, its first in its life ("What a hang does"). */
+/* A session hung the GPU, its first in its life. */
 #define ALERT_GPU_HANG		ALERT_CODE(0, ALERT_S_GPU, 3, 2)
-/* A VM hung the GPU too often; its vmm-gfx is killed ("The take"). */
+/* A VM hung the GPU too often; its vmm-gfx is killed. */
 #define ALERT_GPU_TAKEN		ALERT_CODE(0, ALERT_S_GPU, 3, 3)
 /*
- * The screen VM (doc/design-gfx-all-vm.md, "When the screen ends"): it
- * ended, and restarts by itself, no object; it keeps ending, and its
- * starts wait the longest, no object; a session's sources were in its
- * last SCENE at three of its ends in a row, the session's slot.
+ * The screen VM: it ended, and restarts by itself, no object; it
+ * keeps ending, and its starts wait the longest, no object; a
+ * session's sources were in its last SCENE at three of its ends in a
+ * row, the session's slot.
  */
 #define ALERT_SCREEN_ENDED	ALERT_CODE(0, ALERT_S_GPU, 3, 4)
 #define ALERT_SCREEN_BACKOFF	ALERT_CODE(0, ALERT_S_GPU, 3, 5)
 #define ALERT_SCREEN_NAMED	ALERT_CODE(0, ALERT_S_GPU, 3, 6)
 /*
  * The screen VM cannot start this boot, and the desktop draws with the
- * CPU (doc/design-gfx-all-vm.md, decision 19): the box fails the GPU
- * sharing gate; its display GPU has no native context (no i915 GPU whose
- * row of the GPU table allows it).  Once a boot, no object.
- * A trip's is ALERT_GPU_HANGS_OFF.
+ * CPU: the box fails the GPU sharing gate; its display GPU has no native
+ * context (no i915 GPU whose row of the GPU table allows it).  Once a
+ * boot, no object.  A trip's is ALERT_GPU_HANGS_OFF.
  */
 #define ALERT_SCREEN_OFF_GATE	ALERT_CODE(0, ALERT_S_GPU, 3, 7)
 #define ALERT_SCREEN_OFF_GPU	ALERT_CODE(0, ALERT_S_GPU, 3, 8)

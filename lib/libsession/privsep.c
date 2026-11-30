@@ -150,8 +150,8 @@ struct monitor_session {
 	int		active;
 	int		lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
 	/*
-	 * A container's port is its tap (stage 5; tap), sent only once it
-	 * is seen in the container's netns (tap_moved, monitor_tap_ready).
+	 * A container's port is its tap, sent only once it is seen in the
+	 * container's netns (tap_moved, monitor_tap_ready).
 	 */
 	struct monitor_port	port;
 	int		tap;
@@ -266,11 +266,11 @@ static struct monitor_port	monitor_backup = { .fd = -1 };
 static uint64_t			monitor_screen_in_scene;
 
 /*
- * GPU hang blame (doc/design-gpu-blame.md; mon_hang.h): the monitor's own
- * reader on /dev/kmsg, from the end at the loop's start; the join's
- * waiting records; the reaped vmm-gfx pids and the ends that excuse an H
- * with no pid; dom0's and no one's hangs, and the trip, whose flag is
- * never cleared while the monitor runs.
+ * GPU hang blame (mon_hang.h): the monitor's own reader on /dev/kmsg,
+ * from the end at the loop's start; the join's waiting records; the
+ * reaped vmm-gfx pids and the ends that excuse an H with no pid; dom0's
+ * and no one's hangs, and the trip, whose flag is never cleared while the
+ * monitor runs.
  */
 static int			monitor_hang_fd = -1;
 static struct mon_hang_join	monitor_hang_join;
@@ -280,8 +280,7 @@ static struct mon_hang_trip	monitor_hang_trip;
 /*
  * F9's record of this boot's hangs (helper.h): the counts, the last
  * HELPER_HANGS_LAST, the records lost, the full resets; and the run-time
- * gate (doc/design-gpu-blame.md, "Turning the shared paths on"), its
- * reason, and whether the trip was a wedge.
+ * gate, its reason, and whether the trip was a wedge.
  */
 static struct helper_gpu_hangs	monitor_hang_book;
 static int			monitor_hang_gate_ok;
@@ -353,16 +352,15 @@ static int			monitor_out_main = -1, monitor_out_gfx = -1;
 static struct dev_box	devs = { .disp = -1 };
 
 /*
- * The held GPUs' hand-off (mon_scrub.h, doc/design-gpu-handoff.md): one
- * GPU at a time.
+ * The held GPUs' hand-off (mon_scrub.h): one GPU at a time.
  */
 static struct mon_scrub		monitor_scrub = { .phase = MON_SCRUB_IDLE,
 				    .child = -1, .ch = -1 };
 /*
- * A NIC measured on this box (mon_nicm.h, doc/design-nic-measure.md):
- * F9's; its scratch VM's control end, kept till its reap (-1 none), and
- * its VMM's stderr, its own beside the trunk's; the net VM's kernel
- * digest, which a record binds (ok 0: none read).
+ * A NIC measured on this box (mon_nicm.h): F9's; its scratch VM's control
+ * end, kept till its reap (-1 none), and its VMM's stderr, its own beside
+ * the trunk's; the net VM's kernel digest, which a record binds (ok 0:
+ * none read).
  */
 static struct mon_nicm		monitor_nicm = { .g = -1, .pid = -1,
 				    .group = -1 };
@@ -371,19 +369,17 @@ static struct mon_log		monitor_nicm_out;
 static uint8_t			monitor_netvm_kernel[GPU_ROM_SHA];
 static int			monitor_netvm_kernel_ok;
 /*
- * The gfx VM (mon_gfxvm.h, doc/design-gfx-vm.md): the monitor's own child,
- * its display backend, its slots' vmm-gfx beside it; its VMM's stderr and
- * each slot's vmm-gfx's.  mon_gfxvm_init at the loop's start, before any
- * session.
+ * The gfx VM (mon_gfxvm.h): the monitor's own child, its display backend,
+ * its slots' vmm-gfx beside it; its VMM's stderr and each slot's
+ * vmm-gfx's.  mon_gfxvm_init at the loop's start, before any session.
  */
 static struct mon_gfxvm		monitor_gfxvm;
 static struct mon_log		monitor_gfxvm_out;
 static struct mon_log		monitor_gfxvm_slot_out[GFXVM_SLOTS];
 /*
- * The screen VM (mon_screen.h, doc/design-gfx-all-vm.md): the monitor's
- * own child, its vmm-gfx beside it; its VMM's stderr and its vmm-gfx's;
- * its vmm-gfx's hangs, counted as a VM's.  mon_screen_init at the loop's
- * start.
+ * The screen VM (mon_screen.h): the monitor's own child, its vmm-gfx
+ * beside it; its VMM's stderr and its vmm-gfx's; its vmm-gfx's hangs,
+ * counted as a VM's.  mon_screen_init at the loop's start.
  */
 static struct mon_screen	monitor_screen;
 static struct mon_log		monitor_screen_out;
@@ -595,9 +591,8 @@ writen(int fd, const void *buf, size_t n)
 
 /*
  * Send a helper_resp with its descriptors: bus_fd, and after it
- * frame_fd, a VM's frame channel (doc/design-vm-frames.md, decision
- * 3).  If bus_fd < 0, none goes (an error response); if frame_fd < 0,
- * bus_fd alone.
+ * frame_fd, a VM's frame channel.  If bus_fd < 0, none goes (an error
+ * response); if frame_fd < 0, bus_fd alone.
  */
 static int
 send_resp(int ctl_fd, const struct helper_resp *resp, int bus_fd,
@@ -801,9 +796,9 @@ monitor_store_stamp(void)
  * The store's one time, taken as swmdata mounts: the oldest modify time in
  * it, the directory's and its files'.  A power cut during a point leaves
  * the directory at that hour, and the images no world had open still hold
- * the one time (doc/design-timemachine.md, "The store's one time, kept").
- * A point's .part a power cut left is unlinked.  The directory is given
- * the one time; monitor_store_stamp gives it to every file after.
+ * the one time.  A point's .part a power cut left is unlinked.  The
+ * directory is given the one time; monitor_store_stamp gives it to every
+ * file after.
  */
 static struct timespec		monitor_store_one;
 static int			monitor_store_timed;
@@ -851,10 +846,9 @@ monitor_store_time_put(void)
 }
 
 /*
- * Time travel's host (lib/libtt/tt.h, doc/design-libtt.md): what only the
- * monitor has, for libtt.  ttvm is the monitor's own
- * (session_backup_config, D20): its output here, and an NFS or SMB
- * place's port on the switch monitor_backup.
+ * Time travel's host (lib/libtt/tt.h): what only the monitor has, for
+ * libtt.  ttvm is the monitor's own (session_backup_config): its output
+ * here, and an NFS or SMB place's port on the switch monitor_backup.
  */
 static struct mon_log		monitor_place_out;
 static pid_t	monitor_launch(struct session_config *cfg);
@@ -943,8 +937,8 @@ tth_flat_name(const void *arg, const char *label, const char *hour,
 }
 
 /*
- * The flat store of parts 1 and 2 into a home's new directory: its
- * points and anchor (points_move), then the world's record's place.
+ * The old flat store into a home's new directory: its points and
+ * anchor (points_move), then the world's record's place.
  */
 static int
 tth_adopt(void *arg, int dfd, const char *dir, const char *label)
@@ -1106,8 +1100,7 @@ monitor_home_label(const char *name)
 
 /*
  * The session ms's disk whose points libtt takes: its home's, or a VM
- * session's own disk (doc/design-points-later.md, A), which holds its
- * home; 0 none.
+ * session's own disk, which holds its home; 0 none.
  */
 static int
 monitor_points_disk(const struct monitor_session *ms)
@@ -1249,9 +1242,9 @@ monitor_tt_home(struct monitor_session *ms)
 }
 
 /*
- * A container session's root, mapped (doc/design-points-later.md, D):
- * libtt's in the session's root slot, its points of its label.  Not
- * rescue's own root, which a rollback runs on.
+ * A container session's root, mapped: libtt's in the session's root
+ * slot, its points of its label.  Not rescue's own root, which a
+ * rollback runs on.
  */
 static void
 monitor_tt_root(const struct monitor_session *ms)
@@ -1550,19 +1543,17 @@ note_compositor_exit(int status)
 /*
  * The battery: the box's init's alone.  Every system battery (type Battery,
  * scope not Device: a HID mouse's capacity is a control transfer to it), the
- * fullest counted -- a ThinkPad drains one before the other -- read each
- * MONITOR_BAT_DRAIN_MS while one discharges, each MONITOR_BAT_AC_MS
- * otherwise ("Every 5 min"), each MONITOR_BAT_F8_MS while F8 is open
- * (its draw too, read then alone), and at once on a power_supply uevent
- * (monitor_power_every): the firmware runs through the EC each read, so
- * the battery's reader child reads them (monitor_power, monitor_sense),
- * never a loop ("all acpi reads and sensor reads must be async"); each
- * record it sends judged (monitor_battery).  Discharging, at
- * BAT_LOW_PCT or below ALERT_BATTERY_LOW, at BAT_OFF_PCT or below
- * ALERT_BATTERY_OFF, both amber ("Amber band, urgent words"), each once
- * a crossing and again only once it charged back above; at BAT_DOWN_PCT
- * or below the clean power-off, its alert first if it was not up, the
- * monitor's quit path ("Power off cleanly"; sleep is not offered).
+ * fullest counted -- a laptop with two drains one before the other -- read
+ * each MONITOR_BAT_DRAIN_MS while one discharges, each MONITOR_BAT_AC_MS
+ * otherwise, each MONITOR_BAT_F8_MS while F8 is open (its draw too, read
+ * then alone), and at once on a power_supply uevent (monitor_power_every):
+ * the firmware runs through the EC each read, so the battery's reader child
+ * reads them (monitor_power, monitor_sense), never a loop; each record it
+ * sends judged (monitor_battery).  Discharging, at BAT_LOW_PCT or below
+ * ALERT_BATTERY_LOW, at BAT_OFF_PCT or below ALERT_BATTERY_OFF, both amber,
+ * each once a crossing and again only once it charged back above; at
+ * BAT_DOWN_PCT or below the clean power-off, its alert first if it was not
+ * up, the monitor's quit path.
  */
 #define MONITOR_BAT_DRAIN_MS	30000
 #define MONITOR_BAT_AC_MS	300000
@@ -1731,10 +1722,10 @@ monitor_battery(const struct helper_power *p, long long now)
 			return (0);	/* begun */
 		/*
 		 * Said first, its alert if none was up; and only on the next
-		 * poll still at it ("Confirm on the next poll"), a draining
-		 * poll's 30 s on -- not an event's, which the firmware sends
-		 * in a burst, its 0 cached the second (battery.c) -- as a
-		 * glitch at boot or a battery's insert reads 0 for a moment.
+		 * poll still at it, a draining poll's 30 s on -- not an
+		 * event's, which the firmware sends in a burst, its 0 cached
+		 * the second (battery.c) -- as a glitch at boot or a
+		 * battery's insert reads 0 for a moment.
 		 */
 		if (monitor_bat_down != 0 &&
 		    now - monitor_bat_down < MONITOR_BAT_DRAIN_MS)
@@ -1893,9 +1884,8 @@ monitor_boot_log_open(const char *dir, const char *kmsg)
 		return (-1);
 	}
 	/*
-	 * One sync, not one a record: O_SYNC wrote each of a boot's 840
-	 * in about 35 ms on a spinning disk, 30 s before the compositor
-	 * drew.
+	 * One sync, not one a record: O_SYNC on each record of a boot
+	 * holds the compositor back for seconds on a slow disk.
 	 */
 	monitor_log_fd = fd;
 	monitor_boot_log_sync();
@@ -3214,15 +3204,14 @@ gpu_report_gate(const struct dev_box *box, size_t g)
 }
 
 /*
- * The gate on each held GPU of the box device_gpu_hold kept (doc/gpu.md),
- * each said in a line: plain attributes, no config space, so nothing
- * held is woken.  Byol's or a test's init's box holds none.
+ * The gate on each held GPU of the box device_gpu_hold kept, each said in
+ * a line: plain attributes, no config space, so nothing held is woken.
+ * Byol's or a test's init's box holds none.
  */
 void
 device_gpu_gate(const char *sysroot)
 {
 	struct dev_box	*box = &devs;
-	long long	 t0 = monitor_now_ms();
 	size_t		 i;
 
 	for (i = 0; i < box->ng; i++)
@@ -3231,7 +3220,6 @@ device_gpu_gate(const char *sysroot)
 			gpu_gate(sysroot, box, i, GPU_EXPECT_STUB);
 			gpu_report_gate(box, i);
 		}
-	warnx("gpu: the gate in %lld ms", monitor_now_ms() - t0);
 }
 
 /*
@@ -3258,7 +3246,7 @@ monitor_gpu_gate(void)
 	int			 f;
 
 	device_gpu_gate("/sys");
-	/* Whether the firmware fenced DMA before the kernel (Risk 6). */
+	/* Whether the firmware fenced DMA before the kernel. */
 	if (devs.box == GPU_BOX_READ) {
 		if ((f = gpu_dmar_flags("/sys")) < 0)
 			warnx("gpu: no DMAR table");
@@ -3377,34 +3365,31 @@ static int
 device_box_scan(const char *sysroot, const char *iomem, const char *cmdline,
     struct dev_box *box)
 {
-	long long	t0;
 
 	if (dev_box_read(sysroot, iomem, box) != 0) {
 		warn("gpu: the PCI devices");
 		return (-1);
 	}
-	t0 = monitor_now_ms();
 	dev_box_facts(sysroot, cmdline, box);
-	warnx("gpu: the fixed facts in %lld ms", monitor_now_ms() - t0);
 	return (0);
 }
 
 /*
- * The GPUs at boot (doc/gpu.md, the driver policy).  The kernel's pci-stub
- * holds every display-class and accelerator-class device (host.fragment's
- * command line); this pass, PID 1's bringup (bin/swm-wl/main.c) as soon as
- * /sys and /dev are up, before anything looks for the display GPU, releases
- * the display GPU to its own driver and keeps the rest for VMs: every other
- * GPU, and the functions of its card in its slot (its vendor's audio, USB-C
- * or UCSI: an AMD APU's slot also holds the CPU's USB and PSP, another
- * vendor's, which keep their drivers).  No display GPU found: every GPU
- * released, nothing held.  No pci-stub (a kernel that holds none):
- * nothing written.  The ids not removed: nothing released (it would go
- * back to pci-stub).  The gate's fixed facts are read before the hold,
- * while every port is awake under pci-stub (cmdline: /proc/cmdline, NULL
- * for none).  Each GPU's table rows are matched after the
- * release, on the drivers then bound, and the box kept.  Returns the
- * functions held, read back, or -1 when the PCI devices cannot be read.
+ * The GPUs at boot.  The kernel's pci-stub holds every display-class and
+ * accelerator-class device (host.fragment's command line); this pass, PID
+ * 1's bringup (bin/swm-wl/main.c) as soon as /sys and /dev are up, before
+ * anything looks for the display GPU, releases the display GPU to its own
+ * driver and keeps the rest for VMs: every other GPU, and the functions of
+ * its card in its slot (its vendor's audio, USB-C or UCSI: an AMD APU's
+ * slot also holds the CPU's USB and PSP, another vendor's, which keep their
+ * drivers).  No display GPU found: every GPU released, nothing held.  No
+ * pci-stub (a kernel that holds none): nothing written.  The ids not
+ * removed: nothing released (it would go back to pci-stub).  The gate's
+ * fixed facts are read before the hold, while every port is awake under
+ * pci-stub (cmdline: /proc/cmdline, NULL for none).  Each GPU's table rows
+ * are matched after the release, on the drivers then bound, and the box
+ * kept.  Returns the functions held, read back, or -1 when the PCI devices
+ * cannot be read.
  */
 int
 device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
@@ -3443,14 +3428,14 @@ device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 }
 
 /*
- * byol's GPUs (doc/design-byol-sessions.md, "What it costs": a VM session
- * draws on the GPU by native context).  byol's swm-wl is no PID 1 and
- * its kernel, Void's, has no pci-stub: nothing is held or released, every
- * GPU keeps its driver.  The box is read as the hold reads it -- the
- * display GPU, the gate's fixed facts, each GPU's table rows -- so the
- * gate and the VMs' shared paths see the GPUs; without it every VM fell
- * to software rendering.  No whole GPU goes to a VM: none is held, and
- * the box is GPU_BOX_SHARED, so no screen VM or gfx VM starts.
+ * byol's GPUs (a VM session draws on the GPU by native context).
+ * byol's swm-wl is no PID 1 and its kernel, Void's, has no
+ * pci-stub: nothing is held or released, every GPU keeps its driver.  The
+ * box is read as the hold reads it -- the display GPU, the gate's fixed
+ * facts, each GPU's table rows -- so the gate and the VMs' shared paths
+ * see the GPUs; without it every VM fell to software rendering.  No whole
+ * GPU goes to a VM: none is held, and the box is GPU_BOX_SHARED, so no
+ * screen VM or gfx VM starts.
  */
 static void
 device_gpu_read(const char *sysroot, const char *iomem, const char *cmdline)
@@ -3628,8 +3613,8 @@ monitor_sensor_rapl(const char *sysroot, long long now,
  * w83627hf: hwmonN/device/fanN_input, its name there too).  A hwmon whose
  * device is runtime-suspended is not read, as the read would wake it (an
  * Intel Arc dGPU, i915's fan1_input, never sleeping under a pass each
- * 5 s): each reading is HELPER_SENSOR_ASLEEP ("can we not read the fan
- * selectively?").  The CPU's power last, monitor_sensor_rapl's.
+ * 5 s): each reading is HELPER_SENSOR_ASLEEP.  The CPU's power last,
+ * monitor_sensor_rapl's.
  */
 int
 monitor_sensors(const char *sysroot, long long now,
@@ -3704,25 +3689,24 @@ monitor_sensors(const char *sysroot, long long now,
  * what the firmware may hold for seconds, and send each pass on their
  * end, SENSE_FD, as one record; the monitor polls its ends and keeps the
  * last record of each (monitor_sense_read), so a slow read holds a
- * reader alone, never the monitor's loop nor a client waiting on it
- * ("all acpi reads and sensor reads must be async").  Two, so a hwmon's
- * read stuck in the kernel never starves the battery's: MONITOR_SENSE_HW, every
- * hwmon and RAPL zone each MONITOR_SENSOR_MS; MONITOR_SENSE_BAT, the power
- * supplies each monitor_power_every, and at once when the monitor asks
- * (a power_supply uevent, F8 opened: struct sense_cmd).
+ * reader alone, never the monitor's loop nor a client waiting on it.
+ * Two, so a hwmon's read stuck in the kernel never starves the battery's:
+ * MONITOR_SENSE_HW, every hwmon and RAPL zone each MONITOR_SENSOR_MS;
+ * MONITOR_SENSE_BAT, the power supplies each monitor_power_every, and at
+ * once when the monitor asks (a power_supply uevent, F8 opened: struct
+ * sense_cmd).
  *
- * Its cage: its end alone, as the hand-off's children
- * (doc/design-dom0-priority.md, Rule 3); the held master is not in its
- * copy (MADV_WIPEONFORK, monitor_keys.c), nor is any other key (each is
- * zeroed after its use).  As root, chroot to sysroot, so nothing but
- * /sys is there to open; RAPL's energy_uj, root's and 0400, opened then
- * (monitor_rapl_open); then SENSE_UID with no capability, so it reads
- * what anyone may and writes nothing; it dies with the monitor;
+ * Its cage: its end alone, as the hand-off's children; the held master is
+ * not in its copy (MADV_WIPEONFORK, monitor_keys.c), nor is any other key
+ * (each is zeroed after its use).  As root, chroot to sysroot, so nothing
+ * but /sys is there to open; RAPL's energy_uj, root's and 0400, opened
+ * then (monitor_rapl_open); then SENSE_UID with no capability, so it
+ * reads what anyone may and writes nothing; it dies with the monitor;
  * Landlock, where the kernel has it, reading sysroot's class and devices
- * alone; then its filter: open, read, a
- * directory's entries, its memory, a send with no address to the
- * monitor, the clock, a wait on its end, and exit.  A cage that fails
- * exits MONITOR_SENSE_CAGE, before its first record.
+ * alone; then its filter: open, read, a directory's entries, its memory,
+ * a send with no address to the monitor, the clock, a wait on its end,
+ * and exit.  A cage that fails exits MONITOR_SENSE_CAGE, before its first
+ * record.
  */
 #define SENSE_FD	3
 #define SENSE_WAIT_MAX	300000	/* a reader's start again: at most so far */
@@ -4751,8 +4735,8 @@ tm_session_ok(const char s[SESSION_NAME_MAX])
 }
 
 /*
- * TM_STATUS (doc/design-timemachine.md, "F11"): the session asked for,
- * checked, and libtt's status of its home.
+ * TM_STATUS: the session asked for, checked, and libtt's status of its
+ * home.
  */
 static int
 handle_tm_status(int ctl_fd)
@@ -5543,12 +5527,12 @@ monitor_disk_alert(int sync_fd, uint32_t code)
 }
 
 /*
- * The world's mark (world_mark.h, doc/design-gfx-all-vm.md, "The trusted
- * path"), derived from the master now held, to the compositor, which draws
- * it on the lock: once, before the loop, into the pair made moments
- * before, as a dead end goes (monitor_disk_alert).  No master, no world
- * open: no mark, and the lock shows none.  One that cannot be sent means
- * the compositor is gone, which the helper wire's hang-up ends.
+ * The world's mark (world_mark.h), derived from the master now held, to
+ * the compositor, which draws it on the lock: once, before the loop, into
+ * the pair made moments before, as a dead end goes (monitor_disk_alert).
+ * No master, no world open: no mark, and the lock shows none.  One that
+ * cannot be sent means the compositor is gone, which the helper wire's
+ * hang-up ends.
  */
 static void
 monitor_mark(int sync_fd)
@@ -5571,7 +5555,7 @@ monitor_mark(int sync_fd)
 }
 
 /*
- * Layer 1 (M7 D1): read dom0.fstab, and open and mount each crypt line -- the
+ * Layer 1: read dom0.fstab, and open and mount each crypt line -- the
  * swmdata FDE -- with the shared disk key from the boot handoff, before the
  * monitor serves a request (the session images live on it).  The key is
  * taken once and wiped here, so it is resident only for this call.  With no
@@ -6251,10 +6235,10 @@ monitor_gpu_put(int dir, const char *name, const uint8_t *blob, size_t n)
 }
 
 /*
- * A GPU's note (doc/design-gpu-handoff.md, "The note"): sealed here, then
- * written by a child of the monitor's, which closes every descriptor but
- * the directory's first (monitor_gpu_put).  The give never waits for it;
- * its child's reap is the loop's.  No world, no directory: none written.
+ * A GPU's note: sealed here, then written by a child of the monitor's,
+ * which closes every descriptor but the directory's first
+ * (monitor_gpu_put).  The give never waits for it; its child's reap is
+ * the loop's.  No world, no directory: none written.
  */
 static void
 monitor_gpu_note(const struct gpu_rom_note *note)
@@ -6522,13 +6506,12 @@ monitor_vm_no_gpu(const char *vm)
 }
 
 /*
- * Device g given whole to who (doc/design-gpu-handoff.md, "A VM's
- * start"): its gate and topology read again, expecting vfio-pci; the
- * tree with its probe's proofs; then given, its container, group and
- * functions into *c, *gr and fns.  A gate that fails holds it for the
- * boot; a tree that falls leaves it ready; each says its line, tag
- * first, and raises its alert, the device its object and who its
- * session.  0 given; -1 not.
+ * Device g given whole to who: its gate and topology read again,
+ * expecting vfio-pci; the tree with its probe's proofs; then given, its
+ * container, group and functions into *c, *gr and fns.  A gate that fails
+ * holds it for the boot; a tree that falls leaves it ready; each says its
+ * line, tag first, and raises its alert, the device its object and who
+ * its session.  0 given; -1 not.
  */
 static int
 monitor_give_whole(size_t g, const char *tag, const char *who,
@@ -6860,11 +6843,11 @@ monitor_nic_id(size_t g, struct gpu_rom_id *id)
 }
 
 /*
- * The NICs measured here and approved (doc/design-nic-measure.md), at the
- * loop's start: each NIC its release row leaves unmeasured, its record
- * read; one that holds for its card, address, group and the net VM's
- * kernel is allowed for the boot (mon_nicm_apply), each said.  The
- * kernel's digest read once, only with such a NIC in the box.
+ * The NICs measured here and approved, at the loop's start: each NIC its
+ * release row leaves unmeasured, its record read; one that holds for its
+ * card, address, group and the net VM's kernel is allowed for the boot
+ * (mon_nicm_apply), each said.  The kernel's digest read once, only with
+ * such a NIC in the box.
  */
 static void
 monitor_nic_here(void)
@@ -7172,10 +7155,10 @@ monitor_vm_gpu_kills(void)
  * with a whole GPU (vfio_group) takes the GSP firmware instead
  * (session_gpufw_open), never the overlay.  A path not given: its line
  * into line, and its alert (gpu_vmm_path), said and raised once the VM
- * has started; else 0.  The gfx VM's pick (doc/design-gfx-vm.md, decision
- * 7), while a slot of it is free: its slot into *gfxvm, and the next path
- * down into *fallback, for an ADD that fails; else *gfxvm 0.  The whole
- * GPU first (monitor_vm_whole): given, its index into *given, else -1.
+ * has started; else 0.  The gfx VM's pick, while a slot of it is free:
+ * its slot into *gfxvm, and the next path down into *fallback, for an ADD
+ * that fails; else *gfxvm 0.  The whole GPU first (monitor_vm_whole):
+ * given, its index into *given, else -1.
  */
 static uint32_t
 monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
@@ -7216,9 +7199,8 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 	if (*given < 0)
 		gpu_tree(device_box(), &vm, NULL, &pick);
 	/*
-	 * The shared paths only with the gate and no trip
-	 * (doc/design-gpu-blame.md, "Turning the shared paths on"): the
-	 * gate read again at each VM start on a shared path while it holds.
+	 * The shared paths only with the gate and no trip: the gate read
+	 * again at each VM start on a shared path while it holds.
 	 */
 	if (monitor_hang_gate_ok &&
 	    !monitor_hang_trip.tripped &&
@@ -7300,17 +7282,16 @@ monitor_gfx_gpu(const struct session_config *cfg, struct mon_gfx_gpu *gpu,
 }
 
 /*
- * A client of the gfx VM (doc/design-gfx-vm.md, "A client's start"), in
- * slot, the one free at its pick: its port's pair (mon_gfxvm_port), its
- * end pipe and its frame channel's pair (end 0 the compositor's, taking
- * descriptors; end 1 the gfx VM's VMM's, taking none); ADD with the
- * port's end 0 and the frame channel's end 1 on -W; then the client's
- * VMM, -G venus, the port's end 1 as -R and the pipe's write end as -E.
- * The monitor keeps the pipe's read end, and the compositor's end only
- * until the CREATE answer carries it (doc/design-gfx-vm.md, "Frames to
- * dom0").  A frame channel that cannot be made: frames copied, a line.
- * A port, pipe or ADD that fails: the next path down (fallback), as for
- * a VM not a client, with ALERT_GPU_NOT_GIVEN.  The VMM's pid, or -1.
+ * A client of the gfx VM, in slot, the one free at its pick: its port's
+ * pair (mon_gfxvm_port), its end pipe and its frame channel's pair (end 0
+ * the compositor's, taking descriptors; end 1 the gfx VM's VMM's, taking
+ * none); ADD with the port's end 0 and the frame channel's end 1 on -W;
+ * then the client's VMM, -G venus, the port's end 1 as -R and the pipe's
+ * write end as -E.  The monitor keeps the pipe's read end, and the
+ * compositor's end only until the CREATE answer carries it.  A frame
+ * channel that cannot be made: frames copied, a line.  A port, pipe or
+ * ADD that fails: the next path down (fallback), as for a VM not a
+ * client, with ALERT_GPU_NOT_GIVEN.  The VMM's pid, or -1.
  */
 static pid_t
 monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
@@ -7392,11 +7373,11 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 }
 
 /*
- * A session VM's quiesce (doc/design-points-later.md, A1): its disk
- * the encrypted image the monitor mapped, not ttvm, the net VM
- * or the gfx VM.  A SOCK_SEQPACKET pair: the VMM's end -Q, cfg's until
- * the launch; the monitor's on ms, libtt's to use.  None made, no
- * quiesce: its points are crash-consistent.
+ * A session VM's quiesce: its disk the encrypted image the monitor
+ * mapped, not ttvm, the net VM or the gfx VM.  A SOCK_SEQPACKET pair:
+ * the VMM's end -Q, cfg's until the launch; the monitor's on ms,
+ * libtt's to use.  None made, no quiesce: its points are
+ * crash-consistent.
  */
 static void
 monitor_qz_pair(struct monitor_session *ms, struct session_config *cfg)
@@ -7416,11 +7397,10 @@ monitor_qz_pair(struct monitor_session *ms, struct session_config *cfg)
 
 /*
  * A session whose disk libtt takes points of (monitor_points_disk) waits
- * at its start for the hour's point (doc/design-timemachine.md): a
- * container with its home mounted, a VM before its VMM.  A SOCK_STREAM
- * pair: the session's end point_gate, cfg's until the launch; the
- * monitor's on ms, libtt's from monitor_tt_home, which says go.  None
- * made, it does not wait.
+ * at its start for the hour's point: a container with its home mounted, a
+ * VM before its VMM.  A SOCK_STREAM pair: the session's end point_gate,
+ * cfg's until the launch; the monitor's on ms, libtt's from
+ * monitor_tt_home, which says go.  None made, it does not wait.
  */
 static void
 monitor_gate_pair(struct monitor_session *ms, struct session_config *cfg)
@@ -8014,8 +7994,8 @@ answer:
 }
 
 /*
- * SCREEN_VERIFY: the compositor holds no unlock secret (M7 Design A), so it
- * ships the typed lock-screen password here and the monitor -- which owns the
+ * SCREEN_VERIFY: the compositor holds no unlock secret, so it ships the
+ * typed lock-screen password here and the monitor -- which owns the
  * salted-bcrypt screen hash -- answers match/deny.  The password is a secret:
  * it is wiped the instant the verdict is computed, before the reply is sent,
  * on every path.  The reply is a bare status, no error string, no fd.
@@ -8700,9 +8680,8 @@ monitor_trunk_find(void)
 }
 
 /*
- * A VM's vmm-gfx (doc/design-vmm-gfx.md), found as the trunk's VMM is,
- * at each start of one.  "" when none: a VM on a 3D path then gets no
- * GPU, and an alert.
+ * A VM's vmm-gfx, found as the trunk's VMM is, at each start of one.  ""
+ * when none: a VM on a 3D path then gets no GPU, and an alert.
  */
 static void
 monitor_gfx_find(void)
@@ -9010,8 +8989,8 @@ monitor_chan_drain(void)
 }
 
 /*
- * A container's tap goes to the trunk only from the container's netns
- * (stage 5): its device's netns (TUNGETDEVNETNS) the launcher's, not
+ * A container's tap goes to the trunk only from the container's netns:
+ * its device's netns (TUNGETDEVNETNS) the launcher's, not
  * the monitor's -- never a tap still here, whose frames would be the
  * dom0's own going up the trunk as the container's.  Asked until it is
  * seen moved: a tap never comes back (tun has no netns refund, and the
@@ -9207,14 +9186,14 @@ monitor_gfxvm_slots_kill(int y[GFXVM_SLOTS][3])
 }
 
 /*
- * The gfx VM's start (doc/design-gfx-vm.md, "Its start"): the role's
- * parent cgroup and its memory.max; each slot's vmm-gfx in dom0, -G nctx
- * -S on the display GPU's render node, its socket and frame channel of
- * the kind a VM's are -- end 0 the gfx VM's VMM's, taking descriptors;
- * end 1 vmm-gfx's, taking none --, and its end pipe; then the VMM, -W the
- * control socket's end that takes descriptors, the monitor's end taking
- * none, and the four slots as -Y.  The monitor keeps -W's other end and
- * the end pipes' read ends.  Any failure: what started killed, the wait.
+ * The gfx VM's start: the role's parent cgroup and its memory.max; each
+ * slot's vmm-gfx in dom0, -G nctx -S on the display GPU's render node,
+ * its socket and frame channel of the kind a VM's are -- end 0 the gfx
+ * VM's VMM's, taking descriptors; end 1 vmm-gfx's, taking none --, and
+ * its end pipe; then the VMM, -W the control socket's end that takes
+ * descriptors, the monitor's end taking none, and the four slots as -Y.
+ * The monitor keeps -W's other end and the end pipes' read ends.  Any
+ * failure: what started killed, the wait.
  */
 static void
 monitor_gfxvm_start(uint64_t now)
@@ -9441,11 +9420,11 @@ monitor_screen_end(const char *why)
 }
 
 /*
- * The screen VM's start (doc/design-gfx-all-vm.md, "The screen VM"): its
- * VMM from the monitor's own tree on the signed screen image, its vmm-gfx
- * first on the display GPU's render node, with its frame and import
- * channels (mon_gfx_launch); then its three ends to the compositor on the
- * sync channel.  Any failure: what started killed, the wait.
+ * The screen VM's start: its VMM from the monitor's own tree on the
+ * signed screen image, its vmm-gfx first on the display GPU's render
+ * node, with its frame and import channels (mon_gfx_launch); then its
+ * three ends to the compositor on the sync channel.  Any failure: what
+ * started killed, the wait.
  */
 static void
 monitor_screen_start(uint64_t now)
@@ -9639,9 +9618,8 @@ monitor_screen_stop(void)
 }
 
 /*
- * GPU hang blame's reader (doc/design-gpu-blame.md, "Where the records
- * come from"): /dev/kmsg for the monitor alone, read-only, non-blocking,
- * moved past the last record at the loop's start (decision 2): records
+ * GPU hang blame's reader: /dev/kmsg for the monitor alone, read-only,
+ * non-blocking, moved past the last record at the loop's start: records
  * from before are not counted, no session ran then.  A reader that does
  * not open is said; blame then sees no hang.
  */
@@ -9737,7 +9715,7 @@ monitor_hang_trip_now(const char *why)
 			mon_gfx_kill(&msessions[i].gfx);
 	/* The gfx VM's slots are dom0 vmm-gfx on the shared paths too. */
 	monitor_gfxvm_end("the shared paths are off");
-	/* So is the screen's: dom0 draws with pixman (decision 12). */
+	/* So is the screen's: dom0 draws with pixman. */
 	monitor_screen_end("the shared paths are off");
 	mon_async_raise(&monitor_alerts, ALERT_GPU_HANGS_OFF, ALERT_OBJ_NONE,
 	    MON_ASYNC_NAME_NONE, (uint64_t)monitor_now_ms());
@@ -9762,7 +9740,7 @@ monitor_hang_vm(struct monitor_session *ms, uint64_t usec)
 		    "runs on with no GPU", ms->name);
 		/*
 		 * A client of the gfx VM: its slot taken, the slot's vmm-gfx
-		 * killed, the slot out until the next start (decision 9).
+		 * killed, the slot out until the next start.
 		 * Else the monitor's own kill: mon_gfx_judge raises no loss.
 		 */
 		if ((slot = mon_gfxvm_slot_of(&monitor_gfxvm,
@@ -9778,9 +9756,9 @@ monitor_hang_vm(struct monitor_session *ms, uint64_t usec)
 }
 
 /*
- * The screen's hang (doc/design-gfx-all-vm.md, "Hangs"): counted as a
- * VM's, its line; a take ends the screen, which restarts with its wait
- * not reset (mon_screen.h).  One after its vmm-gfx's reap: its line.
+ * The screen's hang: counted as a VM's, its line; a take ends the screen,
+ * which restarts with its wait not reset (mon_screen.h).  One after its
+ * vmm-gfx's reap: its line.
  */
 static void
 monitor_hang_screen(uint64_t usec, int grace)
@@ -9916,7 +9894,7 @@ monitor_hang_rec(const char *buf, size_t len, void *arg)
 
 /*
  * A pass of the reader: at most MON_HANG_PASS records, each lost run one
- * hang of no one (decision 9), then the joins whose window has ended.
+ * hang of no one, then the joins whose window has ended.
  * Drained before the pass's session lines and before reap_sessions, so a
  * record lands before the reap of the vmm-gfx it names.
  */
@@ -10157,10 +10135,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_dhcp_on = 0;
 	}
 	/*
-	 * The nat clients' rules before any lease: out
-	 * nowhere until one, then the masquerade out its NIC alone and its
-	 * subnet dropped, set before its address (net_nat_lease_hook).  No
-	 * rules, no address.
+	 * The nat clients' rules before any lease: out nowhere until one,
+	 * then the masquerade out its NIC alone and its subnet dropped,
+	 * set before its address (net_nat_lease_hook).  No rules, no
+	 * address.
 	 */
 	if (monitor_dhcp_on && (net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
 	    net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0, NULL) != 0)) {
@@ -10519,7 +10497,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			mon_gfx_end_event(&monitor_screen.gfx);
 		}
 
-		/* Hang records before the pass's session lines (decision 2). */
+		/* Hang records before the pass's session lines. */
 		monitor_hang_pass();
 
 		/* The sessions' output, a pass's worth (monitor_out_pass). */
@@ -11018,8 +10996,8 @@ privsep_init(void)
 				warn("privsep: RLIMIT_CORE");
 		}
 		/*
-		 * M7 Design A: read the world master from the stub's boot handoff
-		 * HERE -- in the root monitor, AFTER the fork, so the compositor
+		 * Read the world master from the stub's boot handoff HERE --
+		 * in the root monitor, AFTER the fork, so the compositor
 		 * child never inherits it -- and destroy the handoff file.  A
 		 * missing handoff is not fatal (encrypted sessions then refuse);
 		 * the monitor holds the master for the box's life and derives each
@@ -11111,9 +11089,9 @@ privsep_init(void)
 	/*
 	 * Not dumpable by its own call, whatever the suid_dumpable sysctl
 	 * says: the compositor's table holds the display's master file,
-	 * which sets the screen's modes (doc/design-dom0-priority.md,
-	 * Rule 5), so no program of its uid may trace it or take its
-	 * descriptors (pidfd_getfd needs the right to trace).
+	 * which sets the screen's modes, so no program of its uid may
+	 * trace it or take its descriptors (pidfd_getfd needs the right
+	 * to trace).
 	 */
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
 		warn("privsep: PR_SET_DUMPABLE");

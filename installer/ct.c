@@ -15,8 +15,8 @@
  */
 
 /*
- * swmtool ct -- byol's containers (doc/design-byol-containers.md): a
- * Void root each, a runit service each, as swmtool vm's VMs (sv.c).
+ * swmtool ct -- byol's containers: a Void root each, a runit service
+ * each, as swmtool vm's VMs (sv.c).
  *
  *   swmtool ct start [--temp] <name>	run it (temporary: an overlay, its
  *					writes in a tmpfs)
@@ -1321,8 +1321,8 @@ ct_packages(const char *name, char *const av[])
 
 /*
  * Root, or a user in their own place (ct_place_user, their record's):
- * doc/design-byol-containers.md, "Rootless".  A command root's alone
- * asks vm_root, which a user is refused by.  0, or -1 said.
+ * containers run rootless.  A command root's alone asks vm_root, which a
+ * user is refused by.  0, or -1 said.
  */
 static int
 ct_who(void)

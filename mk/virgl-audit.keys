@@ -1,0 +1,19 @@
+# The keys virglrenderer.audit may give a line that names memory a
+# guest maps (mk/agent.mk, VIRGL_AUDIT_KEYS): one a line, each a read
+# of that memory found in virglrenderer and judged.  A line that reads
+# none of it is keyed own, which agent.mk adds.
+ban
+extra
+gfxvm
+guest
+head
+reply
+ring-buffer
+ring-start
+rsp-len
+rsp-offset
+seqno
+status
+stream
+tail
+unmap

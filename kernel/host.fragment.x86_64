@@ -119,11 +119,10 @@ CONFIG_INTEL_QUICKI2C=y
 CONFIG_I2C_AMD_MP2=y
 
 # CPU idle on Intel.  Without intel_idle the idle loop falls to acpi_idle,
-# which knows only the C-states the firmware's _CST lists; on the Dell
-# Precision 5490 (Meteor Lake) the package then stays out of its deep
-# states and the fan runs with nothing to do.  intel_idle knows the
-# states of each generation from its own tables (drivers/idle/intel_idle.c,
-# MTL included).
+# which knows only the C-states the firmware's _CST lists; on some Meteor
+# Lake laptops the package then stays out of its deep states and the fan
+# runs with nothing to do.  intel_idle knows the states of each generation
+# from its own tables (drivers/idle/intel_idle.c, MTL included).
 CONFIG_INTEL_IDLE=y
 
 # Fans and temperatures, read by the monitor for F8.  The CPU's: coretemp
@@ -234,15 +233,15 @@ CONFIG_DRM_XE=y
 CONFIG_SYSFB_SIMPLEFB=y
 CONFIG_DRM_SIMPLEDRM=y
 
-# GPUs for VMs (doc/gpu.md).  pci-stub holds every display-class device at
-# boot (host.fragment's command line); VFIO gives one whole to a VM: the group
+# GPUs for VMs.  pci-stub holds every display-class device at boot
+# (host.fragment's command line); VFIO gives one whole to a VM: the group
 # and container model, type1, no iommufd (its own allow_unsafe_interrupts,
-# which the gate does not read).  Pinned off: VFIO with no IOMMU, vfio-pci's
-# VGA region and its Intel onboard GPU quirks (no onboard GPU goes to a VM),
-# SR-IOV, PCI peer-to-peer DMA, and the paths a Thunderbolt or hot-plugged GPU
-# would arrive by (USB4, PCIe, ACPI and SHPC hotplug).  The VGA arbiter
-# names the boot VGA device the monitor releases.  i915's error capture
-# names the process a GPU hang blames.
+# which the gate does not read).  Pinned off: VFIO with no IOMMU,
+# vfio-pci's VGA region and its Intel onboard GPU quirks (no onboard GPU
+# goes to a VM), SR-IOV, PCI peer-to-peer DMA, and the paths a Thunderbolt
+# or hot-plugged GPU would arrive by (USB4, PCIe, ACPI and SHPC hotplug).
+# The VGA arbiter names the boot VGA device the monitor releases.
+# i915's error capture names the process a GPU hang blames.
 CONFIG_PCI_STUB=y
 CONFIG_VFIO=y
 CONFIG_VFIO_PCI=y
@@ -283,12 +282,12 @@ CONFIG_DRM_XE_PREEMPT_TIMEOUT=100000
 # CONFIG_DRM_I915_PXP is not set
 # CONFIG_INTEL_MEI_GSC_PROXY is not set
 
-# A GPU's BARs in a VM with large pages (doc/design-vm-vfio.md, decision
-# 13): VFIO maps a 2 MiB or 1 GiB page of a BAR only where the kernel
-# has huge PFN mappings, which x86 selects with TRANSPARENT_HUGEPAGE
-# alone (arch/x86/Kconfig).  The default stays never: a PFN mapping with
-# a large-page handler ignores the policy (mm/huge_memory.c), so BARs get
-# large pages and ordinary memory none unless a program asks.
+# A GPU's BARs in a VM with large pages: VFIO maps a 2 MiB or 1 GiB page of
+# a BAR only where the kernel has huge PFN mappings, which x86 selects with
+# TRANSPARENT_HUGEPAGE alone (arch/x86/Kconfig).  The default stays never:
+# a PFN mapping with a large-page handler ignores the policy
+# (mm/huge_memory.c), so BARs get large pages and ordinary memory none
+# unless a program asks.
 CONFIG_TRANSPARENT_HUGEPAGE=y
 CONFIG_TRANSPARENT_HUGEPAGE_NEVER=y
 

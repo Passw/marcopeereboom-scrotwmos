@@ -559,7 +559,7 @@ owner_cgroup(const char *proc, uint32_t pid, const char *p, size_t n,
 	}
 	/*
 	 * A gfx VM slot's vmm-gfx, its own cgroup, no deeper: the hang is the
-	 * client's in that slot, by the monitor's own ADD (decision 9).
+	 * client's in that slot, by the monitor's own ADD.
 	 */
 	if (starts(p, n, CG_GFXVM, LEN(CG_GFXVM))) {
 		if (n != LEN(CG_GFXVM) + 1 || p[n - 1] < '1' ||

@@ -278,10 +278,10 @@ peer_client(const char *path, int ready)
 }
 
 /*
- * The seat serves only the compositor's pid (doc/design-dom0-priority.md,
- * Rule 4): a client whose SO_PEERCRED pid is another is closed at accept,
- * a program of the same uid among them; the compositor's later connect
- * is served; once the compositor is reaped (peer -1), nothing is.
+ * The seat serves only the compositor's pid: a client whose SO_PEERCRED pid is
+ * another is closed at accept, a program of the same uid among them; the
+ * compositor's later connect is served; once the compositor is reaped (peer
+ * -1), nothing is.
  */
 static void
 test_accept_peer(void)

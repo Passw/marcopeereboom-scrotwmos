@@ -128,7 +128,7 @@ done(void)
 	exit(rv);
 }
 
-/* INT, TERM or HUP: the .sh's trap -- clean up, exit 1. */
+/* INT, TERM or HUP: clean up, exit 1. */
 static void
 stopped(void)
 {
@@ -556,7 +556,7 @@ leg_baddns(void)
 	finish("baddns");
 }
 
-/* --- badntp: a loopback time server costs it, not the lease -------- */
+/* --- badntp: a loopback time server costs it, not the lease --- */
 static void
 leg_badntp(void)
 {
@@ -568,7 +568,7 @@ leg_badntp(void)
 	finish("badntp");
 }
 
-/* --- the clients' resolver from a lease: refused servers, none ------- */
+/* --- the clients' resolver from a lease: refused servers, none -- */
 static void
 leg_resolver(void)
 {

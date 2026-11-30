@@ -15,23 +15,21 @@
  */
 
 /*
- * gpu_rom_probe -- M0 of the GPU hand-off (doc/design-gpu-handoff.md,
- * "The measure"): the probe's steps 3 to 11 ("The probe: the ROM and the
- * attach") on a GPU function already on vfio-pci, as root on the host,
- * each step timed.  The members of its group; the attach, the domain
- * left empty, allow_unsafe_interrupts read again; the device and its
- * reset flag; the hot-reset probe; ATS Control; where the ROM comes from
- * (resource's seventh line); the ROM through VFIO's region with Memory
- * Space Enable set, in preads of 256 bytes, into SHA-256, and walked as
- * the kernel walks it (drivers/pci/rom.c, pci_get_rom_size) for the
- * length the digest covers; the detach.  For M0's record: every image
- * the ROM holds, past the kernel's last-image flag; the same ROM through
- * the sysfs rom file; config 0x50; the Device Status error bits of the
- * GPU and its root port.  -s sets config 0x50's bit 0 through VFIO for
- * the ROM read and puts it back; -r reads the sysfs rom file too, after
- * the detach.  One "name value" line each; the exit is 0 when the ROM
- * read whole, 1 on "no ROM image" or "ROM unreadable", 2 on a fault of
- * the probe.
+ * gpu_rom_probe -- the GPU hand-off's probe of the ROM and the attach,
+ * on a GPU function already on vfio-pci, as root on the host, each step
+ * timed.  The members of its group; the attach, the domain left empty,
+ * allow_unsafe_interrupts read again; the device and its reset flag; the
+ * hot-reset probe; ATS Control; where the ROM comes from (resource's
+ * seventh line); the ROM through VFIO's region with Memory Space Enable
+ * set, in preads of 256 bytes, into SHA-256, and walked as the kernel
+ * walks it (drivers/pci/rom.c, pci_get_rom_size) for the length the
+ * digest covers; the detach.  For the record: every image the ROM holds,
+ * past the kernel's last-image flag; the same ROM through the sysfs rom
+ * file; config 0x50; the Device Status error bits of the GPU and its
+ * root port.  -s sets config 0x50's bit 0 through VFIO for the ROM read
+ * and puts it back; -r reads the sysfs rom file too, after the detach.
+ * One "name value" line each; the exit is 0 when the ROM read whole, 1
+ * on "no ROM image" or "ROM unreadable", 2 on a fault of the probe.
  */
 
 #include <sys/ioctl.h>
@@ -300,7 +298,7 @@ main(int argc, char *argv[])
 	if (cfg_rd(dev, CFG_SHADOW, &shadow, 4) == 0)
 		printf("cfg_0x50 0x%08x\n", shadow);
 
-	/* 3. The members. */
+	/* The members. */
 	t = usec();
 	(void)snprintf(buf, sizeof(buf), "/sys/kernel/iommu_groups/%d/devices",
 	    grp);
@@ -312,7 +310,7 @@ main(int argc, char *argv[])
 	}
 	printf("t_members_us %ld\n", usec() - t);
 
-	/* 4. The attach, no memory mapped. */
+	/* The attach, no memory mapped. */
 	t = usec();
 	(void)snprintf(buf, sizeof(buf), "/dev/vfio/%d", grp);
 	if ((cfd = open("/dev/vfio/vfio", O_RDWR | O_CLOEXEC)) < 0 ||
@@ -324,15 +322,15 @@ main(int argc, char *argv[])
 	if (ioctl(gfd, VFIO_GROUP_SET_CONTAINER, &cfd) != 0)
 		err(2, "VFIO_GROUP_SET_CONTAINER");
 	if (ioctl(cfd, VFIO_SET_IOMMU, VFIO_TYPE1v2_IOMMU) != 0) {
-		printf("check3 refused: %s\n", strerror(errno));
+		printf("iommu attach refused: %s\n", strerror(errno));
 		return (2);
 	}
 	if (file_read("/sys/module/vfio_iommu_type1/parameters/"
 	    "allow_unsafe_interrupts", buf, sizeof(buf)) == 0)
 		printf("allow_unsafe_interrupts %s\n", buf);
-	printf("check3 proven\nt_attach_us %ld\n", usec() - t);
+	printf("iommu attach proven\nt_attach_us %ld\n", usec() - t);
 
-	/* 5. The device and its reset flag. */
+	/* The device and its reset flag. */
 	t = usec();
 	if ((dfd = ioctl(gfd, VFIO_GROUP_GET_DEVICE_FD, dev)) < 0)
 		err(2, "VFIO_GROUP_GET_DEVICE_FD");
@@ -342,7 +340,7 @@ main(int argc, char *argv[])
 	    di.flags, (di.flags & VFIO_DEVICE_FLAGS_RESET) != 0,
 	    di.num_regions, usec() - t);
 
-	/* 6. The hot-reset probe. */
+	/* The hot-reset probe. */
 	t = usec();
 	hr = calloc(1, sizeof(*hr) + 8 * sizeof(hr->devices[0]));
 	if (hr == NULL)
@@ -359,13 +357,13 @@ main(int argc, char *argv[])
 	free(hr);
 	printf("t_hot_reset_info_us %ld\n", usec() - t);
 
-	/* 7. ATS Control, for the log. */
+	/* ATS Control, for the log. */
 	if ((ats = ecap_find(dev, 0x000f)) == 0)
 		printf("ats none\n");
 	else if (cfg_rd(dev, ats + 6, &cmd, 2) == 0)
 		printf("ats control 0x%04x enable %d\n", cmd, cmd >> 15);
 
-	/* 8. Where the ROM comes from: resource's seventh line. */
+	/* Where the ROM comes from: resource's seventh line. */
 	(void)snprintf(buf, sizeof(buf), "%s/resource", sysdir);
 	if ((f = fopen(buf, "r")) == NULL)
 		err(2, "%s", buf);
@@ -377,7 +375,7 @@ main(int argc, char *argv[])
 	printf("rom_bar 0x%llx-0x%llx flags 0x%llx source %s\n", rs, re, rf,
 	    rs != 0 ? "card" : "boot copy");
 
-	/* 9. The ROM, with Memory Space Enable set through VFIO. */
+	/* The ROM, with Memory Space Enable set through VFIO. */
 	t = usec();
 	ci.index = VFIO_PCI_CONFIG_REGION_INDEX;
 	if (ioctl(dfd, VFIO_DEVICE_GET_REGION_INFO, &ci) != 0)
@@ -436,7 +434,7 @@ main(int argc, char *argv[])
 	    (off_t)(ci.offset + CFG_SHADOW)) != 4)
 		warn("cfg 0x50 back");
 
-	/* 10. Detach: the device closed (its reset), the group unset. */
+	/* Detach: the device closed (its reset), the group unset. */
 	t = usec();
 	(void)close(dfd);
 	if (ioctl(gfd, VFIO_GROUP_UNSET_CONTAINER) != 0)

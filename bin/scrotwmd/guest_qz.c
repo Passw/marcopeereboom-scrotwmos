@@ -15,13 +15,12 @@
  */
 
 /*
- * The guest's quiesce (doc/design-points-later.md, A1; lib/libsession/
- * qz.h): PID 1 opens port 2 of the console before it forks, the one
- * port that is the monitor's, and a thread of its own serves it: hello,
- * then each freeze (syncfs, then FIFREEZE of the root) and thaw.  While
- * the root is frozen the thread touches only memory, the port and the
- * clock: a write to the root would wait for the thaw that only it
- * makes.
+ * The guest's quiesce (lib/libsession/qz.h): PID 1 opens port 2 of the
+ * console before it forks, the one port that is the monitor's, and a
+ * thread of its own serves it: hello, then each freeze (syncfs, then
+ * FIFREEZE of the root) and thaw.  While the root is frozen the thread
+ * touches only memory, the port and the clock: a write to the root
+ * would wait for the thaw that only it makes.
  */
 
 #include "bin/scrotwmd/guest.h"

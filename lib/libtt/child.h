@@ -15,16 +15,15 @@
  */
 
 /*
- * The place child (doc/design-byol-timetravel.md, "The tools"): the
- * place's half of a job on byol, serve.c on the same wire as ttvm's
- * console, for ttd, tt and the restore.  tt and the restore fork theirs
- * before they read a key; ttd forks one at each job, holding what ttd
- * holds then.  Each waits for one job, then serves it in a mount
- * namespace of its own, memory locked, not dumpable.  It is root on the
- * box: a child the place took over could read its parent's memory and
- * the store's mapping, so it guards no secret from the place.  The
- * kernel that holds the key parses the place: its cost (tt(8)).  A tt
- * run has TT_CHILD_JOBS of them: tt place's make and its first copy.
+ * The place child: the place's half of a job on byol, serve.c on the same
+ * wire as ttvm's console, for ttd, tt and the restore.  tt and the
+ * restore fork theirs before they read a key; ttd forks one at each job,
+ * holding what ttd holds then.  Each waits for one job, then serves it in
+ * a mount namespace of its own, memory locked, not dumpable.  It is root
+ * on the box: a child the place took over could read its parent's memory
+ * and the store's mapping, so it guards no secret from the place.  The
+ * kernel that holds the key parses the place: its cost (tt(8)).  A tt run
+ * has TT_CHILD_JOBS of them: tt place's make and its first copy.
  */
 
 #ifndef LIBTT_CHILD_H

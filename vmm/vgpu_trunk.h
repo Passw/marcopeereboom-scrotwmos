@@ -15,8 +15,7 @@
  */
 
 /*
- * vgpu_trunk -- the gfx VM's trunk (doc/design-gfx-vm.md, "The gfx VM's
- * VMM: ports and the trunk"), one header for the gfx VM's VMM, its
+ * vgpu_trunk -- the gfx VM's trunk, one header for the gfx VM's VMM, its
  * agent, the monitor and the tests, beside vmm/vgpu_wire.h and in its
  * form.
  *
@@ -29,11 +28,11 @@
  *	tag word (u32) | length (u32) | one message of that length
  *
  * The tag word's top 2 bits are the message's channel: the wire, the
- * frame channel, or the trunk's own messages (decision 13); its low 30
- * bits the tag.  The VMM gives each ADD a new tag, the slot's
- * generation times GFXVM_SLOTS plus the slot less 1, so a tag's slot is
- * one modulo and no tag comes twice in a gfx VM's life (decision 22).
- * Each message keeps its own vgw_hdr, exactly as its sender wrote it.
+ * frame channel, or the trunk's own messages; its low 30 bits the tag.
+ * The VMM gives each ADD a new tag, the slot's generation times
+ * GFXVM_SLOTS plus the slot less 1, so a tag's slot is one modulo and
+ * no tag comes twice in a gfx VM's life.  Each message keeps its own
+ * vgw_hdr, exactly as its sender wrote it.
  *
  * The VMM checks every record from the gfx VM.  A header it cannot
  * trust -- a length of 0 or past VGT_MSG_MAX -- ends the whole trunk at
@@ -44,31 +43,29 @@
  * honest race and dropped, no strike.  One of a tag never given is bad
  * content.
  *
- * The trunk's own messages take vgw_hdr's shape, in a type space of
- * their own.  ADD and DEL are the VMM's, to the agent: ADD before any
- * record of its tag, DEL after the VMM closed the port (decision 14).
- * END is the agent's: that tag's vmm-gfx ended, and the VMM closes the
- * port.  MAP_REPLY and EXPORT_REPLY of a kind name a client's memory
- * (decision 16).  The one kind known is GEM, of a MAP_REPLY (decisions
- * 34 and 37): G, the blob's resource on the slot's device in the gfx
- * VM.  The VMM holds G to that device's blobs, then asks the slot's
+ * The trunk's own messages take vgw_hdr's shape, in a type space of their
+ * own.  ADD and DEL are the VMM's, to the agent: ADD before any record of
+ * its tag, DEL after the VMM closed the port.  END is the agent's: that
+ * tag's vmm-gfx ended, and the VMM closes the port.  MAP_REPLY and
+ * EXPORT_REPLY of a kind name a client's memory.  The one kind known is
+ * GEM, of a MAP_REPLY: G, the blob's resource on the slot's device in the
+ * gfx VM.  The VMM holds G to that device's blobs, then asks the slot's
  * vmm-gfx in dom0 for its dma-buf on the slot's frame channel (MAPX,
  * vmm/vgpu_frame.h), one at a time a slot, and sends the client a
  * MAP_REPLY with it; the tag's later records wait behind it.  The
- * compositor's EXPORT on a client's frame channel goes up as a record
- * of the frame channel; the agent's EXPORT_REPLY of kind GEM names G
- * (decision 54), which the VMM holds to the slot's device and asks the
- * slot's vmm-gfx for with EXPORTX (decision 55), behind any MAPX, and
- * sends the compositor its EXPORT_REPLY with the dma-buf.
+ * compositor's EXPORT on a client's frame channel goes up as a record of
+ * the frame channel; the agent's EXPORT_REPLY of kind GEM names G too,
+ * which the VMM holds to the slot's device and asks the slot's vmm-gfx
+ * for with EXPORTX, behind any MAPX, and sends the compositor its
+ * EXPORT_REPLY with the dma-buf.
  *
  * The control socket, -W: the monitor's records to the VMM, one a
  * SEQPACKET message, as the net VM's trunk's (lib/libsession/
  * net_switch.h).  ADD names the slot and the client's guest RAM, with
- * its cpu.max (decision 28), with the port's descriptor, and the
- * client's frame channel end or none, the VMM's end of the compositor's;
- * DEL names the slot.  There is no reply: an ADD the VMM refuses is
- * known from its log.  The two ends ship in one release, so the record
- * has no version.
+ * its cpu.max, with the port's descriptor, and the client's frame
+ * channel end or none, the VMM's end of the compositor's; DEL names the
+ * slot.  There is no reply: an ADD the VMM refuses is known from its
+ * log.  The two ends ship in one release, so the record has no version.
  *
  * Little-endian, uint32_t and uint64_t only, every field naturally
  * aligned; the sizes are asserted below.
@@ -123,7 +120,7 @@ struct vgt_hdr {
 
 /*
  * ADD: the slot, 1 to GFXVM_SLOTS; the client's cpu.max, percent of one
- * CPU, 0 for none (decision 28); the client's guest RAM.
+ * CPU, 0 for none; the client's guest RAM.
  */
 struct vgt_add {
 	struct vgw_hdr	hdr;
@@ -157,9 +154,9 @@ struct vgt_gem {
 };
 
 /*
- * EXPORT_REPLY of kind GEM (decision 54): the EXPORT's sequence number
- * in the header, its code (vmm/vgpu_frame.h's EXPORT_REPLY codes), R,
- * and with OK G, else 0.
+ * EXPORT_REPLY of kind GEM: the EXPORT's sequence number in the
+ * header, its code (vmm/vgpu_frame.h's EXPORT_REPLY codes), R, and
+ * with OK G, else 0.
  */
 struct vgt_xgem {
 	struct vgw_hdr	hdr;
@@ -187,7 +184,7 @@ struct vgt_ctl {
 #define GFXVM_SLOT_HV		(8ULL << 30)
 /*
  * A slot's GPU device in the gfx VM, by its ACPI _UID (vmm/acpi.c:
- * VR06 to VR09, decision 36): slot 1's is 6.
+ * VR06 to VR09): slot 1's is 6.
  */
 #define GFXVM_SLOT_ACPI_UID(slot)	(5U + (slot))
 
@@ -250,19 +247,15 @@ vgt_client_type(uint32_t type)
 }
 
 /*
- * The bad-content records before the trunk ends, in a gfx VM's life
- * (doc/design-gfx-vm.md, "The trunk").
+ * The bad-content records before the trunk ends, in a gfx VM's life.
  */
 #define GFXVM_STRIKES		3
 
 /*
- * A port's byte bucket, port to trunk (decision 20): the trunk's own
- * saturated rate, so one client alone never waits on it, and a burst
- * of 16 ms of it.  Measured on an Intel Core Ultra 7 165H (, Linux
- * 7.2.10 host, guest-std 7.2.9) with the bucket off,
- * regress/trunk_bench's fair leg (test_vm_trunk.sh): four ports
- * flooding SUBMIT pieces moved 2940 MB/s in all.  The measure sets it again
- * from M3's peak.
+ * A port's byte bucket, port to trunk: the trunk's own saturated rate,
+ * so one client alone never waits on it, and a burst of 16 ms of it.
+ * The rate is what regress/trunk_bench's fair leg (test_vm_trunk.sh)
+ * moves with the bucket off: four ports flooding SUBMIT pieces.
  */
 #define GFXVM_PORT_RATE		2900000000ULL	/* bytes a second */
 #define GFXVM_PORT_BURST	(GFXVM_PORT_RATE * 16 / 1000)
@@ -300,15 +293,15 @@ struct vgt_stats {
 };
 
 /*
- * The GEM leg (doc/design-gfx-vm.md, decisions 37 to 45).  A slot's MAPX
- * is answered within GFXVM_MAPX_MS, else the port closes; one whose G
- * vmm-gfx has not yet made (gem 1) waits to be sent within that time,
- * looked at again each VGT_WAIT_MS.  While one is
- * out, its tag's later records wait in their port's queue, in order:
- * what vmm-gfx sends a client then is a REPLY, a FENCE_SIGNALED, a
- * MAP_REPLY or a GEM record, each at most VGT_HELD_LEN bytes, one for
- * each chain the client holds (VGW_HOLD_MAX) and the one being mapped.
- * A longer record, or one past the queue, is bad content.
+ * The GEM leg.  A slot's MAPX is answered within GFXVM_MAPX_MS, else
+ * the port closes; one whose G vmm-gfx has not yet made (gem 1) waits
+ * to be sent within that time, looked at again each VGT_WAIT_MS.
+ * While one is out, its tag's later records wait in their port's
+ * queue, in order: what vmm-gfx sends a client then is a REPLY, a
+ * FENCE_SIGNALED, a MAP_REPLY or a GEM record, each at most
+ * VGT_HELD_LEN bytes, one for each chain the client holds
+ * (VGW_HOLD_MAX) and the one being mapped.  A longer record, or one
+ * past the queue, is bad content.
  */
 #define GFXVM_MAPX_MS		1000
 #define VGT_WAIT_MS		1
@@ -370,8 +363,8 @@ struct vgt_port {
 #define GFXVM_EXPORT_MS		1000
 
 /*
- * A slot's frame channel to its vmm-gfx in dom0 (-Y), the trunk's
- * (decision 41), and the MAPX out on it: its sequence number, the tag
+ * A slot's frame channel to its vmm-gfx in dom0 (-Y), the trunk's,
+ * and the MAPX out on it: its sequence number, the tag
  * and MAP it answers, G and the size, and its deadline.  The slot is busy
  * while it is out, whatever port it was for: a port closed, or deleted
  * and added again, waits for it too.  answered: the last MAPX a reply
@@ -396,25 +389,23 @@ struct vgt_frame {
 };
 
 /*
- * The slots' devices in the gfx VM, vmm/virtio_gpu.c's (decision 43):
- * mark, the count of contexts and blobs slot's device has made; gem,
- * whether res is a live HOST3D MAPPABLE blob of slot's device of exactly
- * size, it and its context made after mark: 0 it is, -1 it is not, -2
- * the device is dead, 1 it is but vmm-gfx has not yet answered its
- * BLOB_CREATE, so a MAPX now could reach vmm-gfx before the blob; and
- * in *cache the cache type of the gfx VM's own live map of it, 0 when
- * it has none (decision 52).  Called with
- * the trunk's lock held; they take the device's after it, never the
- * other way.  NULL with no -Y: a GEM record is then bad content.
+ * The slots' devices in the gfx VM, vmm/virtio_gpu.c's: mark, the count
+ * of contexts and blobs slot's device has made; gem, whether res is a
+ * live HOST3D MAPPABLE blob of slot's device of exactly size, it and its
+ * context made after mark: 0 it is, -1 it is not, -2 the device is dead,
+ * 1 it is but vmm-gfx has not yet answered its BLOB_CREATE, so a MAPX now
+ * could reach vmm-gfx before the blob; and in *cache the cache type of
+ * the gfx VM's own live map of it, 0 when it has none.  Called with the
+ * trunk's lock held; they take the device's after it, never the other
+ * way.  NULL with no -Y: a GEM record is then bad content.
  */
 struct vgt_ops {
 	uint64_t	(*mark)(uint32_t slot);
 	int		(*gem)(uint32_t slot, uint32_t res, uint64_t size,
 			    uint64_t mark, uint32_t *cache);
 	/*
-	 * The same for an EXPORT's G (decision 55): a live HOST3D
-	 * SHAREABLE blob of slot's device, it and its context made after
-	 * mark, any size.
+	 * The same for an EXPORT's G: a live HOST3D SHAREABLE blob of
+	 * slot's device, it and its context made after mark, any size.
 	 */
 	int		(*exp)(uint32_t slot, uint32_t res, uint64_t mark);
 };
@@ -455,7 +446,6 @@ struct vgt_trunk {
 	const struct vgt_ops *ops;
 	struct vgt_frame fr[GFXVM_SLOTS];
 	uint64_t	fseq;		/* the last MAPX's */
-	uint64_t	mapx_ns;	/* the last good MAPX, out to reply */
 };
 
 void	vgt_init(struct vgt_trunk *t, uint64_t rate, uint64_t burst);
@@ -479,7 +469,7 @@ int	vgt_frame_poll(struct vgt_trunk *t, struct pollfd *pfd, uint64_t now);
  * EXPORTX_REPLY read and answered, the port's queue then served; a
  * channel that broke closed, with the port its request was for; each
  * request past its deadline ends its port.  A compositor's: its EXPORT
- * owed the agent, one out at a time, a new one replacing one out;
+ * owed to the agent, one out at a time, a new one replacing one out;
  * anything else, or its hang-up, closes that channel alone; an EXPORT
  * past its deadline forgotten, its late reply dropped.
  */

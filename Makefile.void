@@ -6,8 +6,8 @@
 #
 # xbps first, then the whole system, then the lists: a partial upgrade
 # can put libgbm out of step with Mesa.  deps-test is what make and make
-# test need (ci.yml), deps-media what make media needs (nightly.yml),
-# deps all of them, with the proofs' and the test legs'.
+# test need, deps-media what make media needs, deps all of them, with
+# the proofs' and the test legs'.
 
 XBPS_INSTALL = xbps-install
 

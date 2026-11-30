@@ -43,10 +43,9 @@
  *
  * -b is a disk: an open, read-write regular file, presented to the
  * guest as virtio-blk.  The launcher opened it; we never see a path.
- * -p makes the guest ttvm (doc/design-timemachine-place.md,
- * "ttvm"): headless, its bus vmm/backup_wire.h's records and no
- * pixel window, standalone its flavor "ttvm"; it needs -f and takes no
- * -G, -T, -W, -X, -s, -V, -C, -A or -u.  -r, only with -p, is a second
+ * -p makes the guest ttvm: headless, its bus vmm/backup_wire.h's records
+ * and no pixel window, standalone its flavor "ttvm"; it needs -f and takes
+ * no -G, -T, -W, -X, -s, -V, -C, -A or -u.  -r, only with -p, is a second
  * disk, open read-only, its own device that offers VIRTIO_BLK_F_RO and
  * refuses every write: the point ttvm copies from.
  *
@@ -58,25 +57,24 @@
  * the net VM is headless; and no socket for stdio: its filter lets sendmsg
  * through, which can carry a descriptor the filter cannot see.
  *
- * -W makes the guest the gfx VM (doc/design-gfx-vm.md): <fd> is the
- * control socket the monitor sends each client's port on, and the
- * console gets a third port, the trunk, that carries the ports' messages
- * (virtio_console.c, vgfx_trunk.c, vgpu_trunk.h).  It takes no -G, -R
- * or -E, no -T, -n, -N, -s, -g or -S, no -V, -C or -A, and no -b
- * (decision 18), and no -u: the gfx VM holds nothing it has no use for.
- * Its flavor, standalone, is "gfxvm" (kernel/gfxvm.fragment), and the
- * guest is told its role, swm_gfx=trunk (decision 25).  A bus
- * (-f) only one that takes no descriptor, no framebuffer on it, and no
- * socket for stdio, as the net VM's; its timer slack is 1 ns, so its
- * vcpus' sleeps, vkr's ring waits inside the gfx VM, end on time.
- * -Q makes the console's port 2 a session VM's quiesce
- * (doc/design-points-later.md, A1): <fd> the monitor's SOCK_SEQPACKET,
- * relayed to the guest's PID 1 and back (virtio_console.c).  It needs a
- * disk (-b), the one PID 1 freezes, and takes no -p, -T or -W: the
- * ttvm, the net VM and the gfx VM have no point to take.
+ * -W makes the guest the gfx VM: <fd> is the control socket the monitor
+ * sends each client's port on, and the console gets a third port, the
+ * trunk, that carries the ports' messages (virtio_console.c, vgfx_trunk.c,
+ * vgpu_trunk.h).  It takes no -G, -R or -E, no -T, -n, -N, -s, -g or -S,
+ * no -V, -C or -A, and no -b, and no -u: the gfx VM holds nothing it has
+ * no use for.  Its flavor, standalone, is "gfxvm" (kernel/gfxvm.fragment),
+ * and the guest is told its role, swm_gfx=trunk.  A bus (-f) only one that
+ * takes no descriptor, no framebuffer on it, and no socket for stdio, as
+ * the net VM's; its timer slack is 1 ns, so its vcpus' sleeps, vkr's ring
+ * waits inside the gfx VM, end on time.
+ * -Q makes the console's port 2 a session VM's quiesce: <fd> the monitor's
+ * SOCK_SEQPACKET, relayed to the guest's PID 1 and back
+ * (virtio_console.c).  It needs a disk (-b), the one PID 1 freezes, and
+ * takes no -p, -T or -W: the ttvm, the net VM and the gfx VM have no point
+ * to take.
  * -Y n:rfd:ffd:efd, once for each slot n, 1 to VGPU_DEVS, or not at
- * all, only with -W, gives slot n's GPU device (decisions 33 and 35):
- * the socket to its dom0 vmm-gfx, its frame channel and its end pipe.
+ * all, only with -W, gives slot n's GPU device: the socket to its dom0
+ * vmm-gfx, its frame channel and its end pipe.
  *
  * -k boots the kernel open on a descriptor as it is — the host's own
  * vmlinuz, trusted as the host is, with -i the initramfs that carries
@@ -105,17 +103,16 @@
  * too, is the end pipe's write end, closed when the device ends, so the
  * monitor learns it; none takes neither (virtio_gpu.c).
  *
- * -C, -V and -A give the guest whole devices (doc/design-vm-vfio.md,
- * vfio.c): -C the VFIO container and -V a device's group, once a group,
- * at most 4, each opened by root, read-write, and -A the devices'
- * functions, 0000:bb:dd.f, a list of 1 to 8, each device on a slot of
- * its own.  They go together, on a plain VM or the trunk: no 3D GPU path
- * (a VM with a whole GPU has no host-visible region).  Such a VM has
- * no balloon: its RAM is pinned for the devices.  A -C or -V that is no
- * VFIO file ends it with 1, as any bad argument does; a device the VMM
- * cannot set up ends it with a code of its own, 5 to 8 (vmm_exit.h); a
- * device error and the host's request for the device end a running
- * guest with 9 and 10.
+ * -C, -V and -A give the guest whole devices (vfio.c): -C the VFIO
+ * container and -V a device's group, once a group, at most 4, each opened
+ * by root, read-write, and -A the devices' functions, 0000:bb:dd.f, a list
+ * of 1 to 8, each device on a slot of its own.  They go together, on a
+ * plain VM or the trunk: no 3D GPU path (a VM with a whole GPU has no
+ * host-visible region).  Such a VM has no balloon: its RAM is pinned for
+ * the devices.  A -C or -V that is no VFIO file ends it with 1, as any bad
+ * argument does; a device the VMM cannot set up ends it with a code of its
+ * own, 5 to 8 (vmm_exit.h); a device error and the host's request for the
+ * device end a running guest with 9 and 10.
  */
 
 #include "vmm/vmm.h"
@@ -140,7 +137,7 @@
  */
 _Static_assert(VMM_RAM_SIZE == SESSION_VM_RAM_DEFAULT,
     "vmm.h VMM_RAM_SIZE and session.h SESSION_VM_RAM_DEFAULT must match");
-/* The gfx VM's clients' cpu.max, the monitor's bound (decision 28). */
+/* The gfx VM's clients' cpu.max is the monitor's bound. */
 _Static_assert(GFXVM_CPU_MAX_PCT == SESSION_CPU_MAX_PCT,
     "vgpu_trunk.h GFXVM_CPU_MAX_PCT and session.h SESSION_CPU_MAX_PCT "
     "must match");
@@ -379,13 +376,12 @@ bus_takes_no_rights(int fd)
 
 /*
  * On a 3D GPU path -R is the one socket of the VMM's that takes a
- * descriptor (doc/design-vmm-gfx.md, decision 1).  The monitor made the
- * bus's end here and a switch port's take none (session_bus_pair,
- * net_switch_pair): checked, as the trunk's bus is.  The stdio is the
- * launcher's and may be a journald stream, which takes them: made to
- * take none on its own end, the end the kernel asks.  A descriptor that
- * is no AF_UNIX socket has nothing to take; a kernel before 6.16, which
- * cannot say, refused -R's own check already.
+ * descriptor.  The monitor made the bus's end here and a switch port's
+ * take none (session_bus_pair, net_switch_pair): checked, as the trunk's
+ * bus is.  The stdio is the launcher's and may be a journald stream, which
+ * takes them: made to take none on its own end, the end the kernel asks.
+ * A descriptor that is no AF_UNIX socket has nothing to take; a kernel
+ * before 6.16, which cannot say, refused -R's own check already.
  */
 static void
 sockets_take_none(int bus, int net)
@@ -603,7 +599,7 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	    (int)sizeof(iparg))
 		errx(VMM_EXIT_FAILURE, "ip cmdline too long");
 	/*
-	 * The clients' resolver the operator named (-D, 3c), printed from
+	 * The clients' resolver the operator named (-D), printed from
 	 * the parsed address, never the string it came as.
 	 */
 	dnsarg[0] = '\0';
@@ -615,7 +611,7 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 			errx(VMM_EXIT_FAILURE, "dns cmdline too long");
 	}
 	/*
-	 * The net VM's time servers the operator named (-P, 3d-3), printed
+	 * The net VM's time servers the operator named (-P), printed
 	 * the same way, from the parsed addresses.
 	 */
 	ntparg[0] = '\0';
@@ -637,13 +633,13 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * the probe waits for the console port, so /init has hvc0 as its
 	 * stdout); a panic before then prints nothing, and panic=-1
 	 * still ends the VM, even with another vcpu inside the driver's
-	 * send (kernel/patches/0004; doc/design-vm-pci.md, decision 14).
-	 * Any other kernel, a config's own, keeps ttyS0: its driver may
-	 * be a module, with no console until our agent inserts it, and
-	 * lack kernel/patches/0003, so the lines before would be lost; on
-	 * the UART it boots as it always has.  The choice is the kernel's
-	 * provenance alone, never a file's name or the options that
-	 * carried it.  The UART and the device stay either way.
+	 * send (kernel/patches/0004).  Any other kernel, a config's own,
+	 * keeps ttyS0: its driver may be a module, with no console until
+	 * our agent inserts it, and lack kernel/patches/0003, so the
+	 * lines before would be lost; on the UART it boots as it always
+	 * has.  The choice is the kernel's provenance alone, never a
+	 * file's name or the options that carried it.  The UART and the
+	 * device stay either way.
 	 *
 	 * The trunk's guest is told its role, and only -T tells it (the
 	 * agent sets up one VLAN a port, kernel/fb_cmdline.c); it has no
@@ -657,11 +653,10 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * agent that outgrows RAM should fail as out of memory, not at an
 	 * arbitrary half.
 	 *
-	 * The gfx VM is told its role the same way, and only -W tells it
-	 * (doc/design-gfx-vm.md, decision 25); none of the words above but
-	 * the console's goes beside it.  swm_gpu=compute (-U, with the whole
-	 * GPU): the guest inserts nvidia-uvm and makes its nodes
-	 * (doc/design-gpu-compute.md, decision 1).
+	 * The gfx VM is told its role the same way, and only -W tells it;
+	 * none of the words above but the console's goes beside it.
+	 * swm_gpu=compute (-U, with the whole GPU): the guest inserts
+	 * nvidia-uvm and makes its nodes.
 	 */
 	n = snprintf(buf, len,
 	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s%s",
@@ -965,7 +960,7 @@ main(int argc, char **argv)
 	/*
 	 * Whole devices: the container, the groups and the functions
 	 * together, on a plain VM or the trunk -- no host-visible region (no
-	 * 3D path) (doc/design-vm-vfio.md, "The descriptors").
+	 * 3D path).
 	 */
 	if ((vfc >= 0 || nvfg > 0 || vfa != NULL) &&
 	    (vfc < 0 || nvfg == 0 || vfa == NULL))
@@ -976,16 +971,15 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "-U needs the GPU: -C, -V and -A");
 	/*
 	 * No GPU device at all beside a whole GPU, -G none too: the guest
-	 * copies its frames into the window itself (doc/design-vfio-copyout.md,
-	 * decision 4), and a 3D path would want a host-visible region.
+	 * copies its frames into the window itself, and a 3D path would
+	 * want a host-visible region.
 	 */
 	if (nvfg > 0 && gpath != NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-V takes no -G: a VM with a whole GPU has no virtio-gpu "
 		    "device");
 	/*
-	 * ttvm (doc/design-timemachine-place.md, "ttvm"):
-	 * a bus, the place's disk or network, and the point read-only;
+	 * ttvm: a bus, the place's disk or network, and the point read-only;
 	 * nothing of a screen, a share, a GPU or a user.  The read-only disk
 	 * is its alone.
 	 */
@@ -1134,7 +1128,7 @@ main(int argc, char **argv)
 	 * ttvm's place disk (-p -b) is read and written O_DIRECT:
 	 * dom0 caches none of the place, so the read-back before a publish
 	 * and the scrub read the medium, never dom0's copy of what the guest
-	 * wrote (doc/design-timemachine-place.md, "The scrub").
+	 * wrote.
 	 */
 	if (disk >= 0 && vblk_start(&vm, disk, 0, place) != 0)
 		errx(VMM_EXIT_FAILURE, "disk setup failed");

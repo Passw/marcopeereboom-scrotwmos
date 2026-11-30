@@ -15,8 +15,8 @@
  */
 
 /*
- * test_gkms -- a VM's frames on its GPU device (bin/scrotwmd/guest_kms.c,
- * doc/design-vm-gpu.md), on a fake libdrm: the scanout found; a
+ * test_gkms -- a VM's frames on its GPU device (bin/scrotwmd/guest_kms.c),
+ * on a fake libdrm: the scanout found; a
  * buffer the frame's size, its pitch the stride, a framebuffer, mapped,
  * shown in a mode of that size; the same size, no ioctl; a resize, the
  * new buffer shown before the old one goes; a refused mode, the old

@@ -15,8 +15,7 @@
  */
 
 /*
- * main.c -- swm-tt as PID 1 of ttvm, time travel's VM
- * (doc/design-timemachine-place.md, "ttvm"): devtmpfs and sysfs
+ * main.c -- swm-tt as PID 1 of ttvm, time travel's VM: devtmpfs and sysfs
  * mounted, the bus opened, dom0's commands (vmm/backup_wire.h) served
  * one at a time (libtt's serve.c), the power off at DONE or when the
  * bus is gone.  Here: the VM's disks, its agent_host (lib/libtt/agent.h;

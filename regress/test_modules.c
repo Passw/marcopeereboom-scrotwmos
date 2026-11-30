@@ -18,9 +18,8 @@
  * test_modules — the agent's module-list parser, on every shape of
  * list: with and without a final newline, blank lines, an empty list,
  * one-character lines, and more lines than the agent will honour.
- * make guestrd writes every line with a newline, which is why the bug
- * this proves against (the last byte of an unterminated last line
- * dropped) never showed in a boot.
+ * make guestrd ends every line with a newline, so a boot never shows
+ * an unterminated last line; its last byte must not be dropped.
  */
 
 #include "kernel/modules.h"

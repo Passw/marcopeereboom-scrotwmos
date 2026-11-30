@@ -16,7 +16,7 @@
 
 /*
  * test_resolv -- a switch client's resolver bound over its volume's
- * resolv.conf (kernel/resolv.c, 3c), as its PID 1 binds it, in a mount
+ * resolv.conf (kernel/resolv.c), as its PID 1 binds it, in a mount
  * namespace of the test's own over a scratch root: a tmpfs /run, and an
  * /etc as the volume left it.  A regular file is covered: its content the
  * gateway's line, the same inode as /run's copy, the mount read-only,

@@ -74,7 +74,7 @@
  * "2026-10-24T20:00:00"): the CMOS clock set there, and no kvmclock, whose
  * wall clock is the host's and would win; the kernel then reads the CMOS
  * clock at boot.  So boots of one disk can each start hours after the
- * last (the time travel leg, doc/design-timemachine.md).
+ * last (the time travel leg).
  *
  * --usb-disk: the --img disk is a USB stick (usb-storage on its own xHCI
  * controller), not virtio, as the appliance's stick is on metal: the
@@ -90,7 +90,7 @@
  * itself off; qemu must end on its own, exit 0, within OFF_SECS, or exit 4.
  *
  * --place IMG: a USB disk beside the boot disk, removable, on an xHCI
- * controller of its own: a backup place (doc/design-timemachine-place.md),
+ * controller of its own: a backup place,
  * there from the boot, so the box authorizes it in its boot window.
  * --place-out: its controller there, the disk not in until a --plug.
  * --place-slow, a step: the place's disk's writes throttled from there on
@@ -117,7 +117,7 @@
  * 10.0.2.100:80 gets one HTTP answer, "swm-net-ok": a session proves it
  * reached the network without the host's.
  *
- * --lan: --net addressed as a home LAN is: 192.168.1.0/24, router
+ * --lan: --net addressed as a typical home LAN: 192.168.1.0/24, router
  * 192.168.1.1, name server 192.168.1.3, the lease from 192.168.1.145, the
  * domain localdomain; the HTTP answer at 192.168.1.100:80.
  *

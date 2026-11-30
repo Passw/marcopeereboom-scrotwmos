@@ -16,7 +16,7 @@
 
 /*
  * pci_client -- the guest's half of test_vm_pci.sh, run as /init in the
- * guest (doc/design-vm-pci.md).  It reads what the guest's kernel
+ * guest.  It reads what the guest's kernel
  * made of the VM's PCI bus, from the /sys and /proc it mounts, and says
  * it on the console:
  *
@@ -550,7 +550,7 @@ wr32(volatile uint8_t *r, uint32_t off, uint32_t v)
 }
 
 /*
- * The storm (check-vfio's storm leg; doc/design-vm-vfio.md, Risk 13):
+ * The storm (check-vfio's storm leg):
  * the AHCI disk at 00:02.0 taken from its driver and driven from here,
  * through its registers in BAR 5.  Port 0's command list is a page of
  * guest RAM whose first command points its table at PC_STORM_IOVA,

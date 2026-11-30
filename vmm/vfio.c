@@ -15,8 +15,8 @@
  */
 
 /*
- * vfio — whole devices given to the VM through VFIO (doc/design-vm-vfio.md):
- * a GPU, or the net VM's NICs.
+ * vfio — whole devices given to the VM through VFIO: a GPU, or the net
+ * VM's NICs.
  *
  * The launcher hands the VMM the VFIO container (-C) and the devices'
  * groups (-V, once a group), all opened by root, and the PCI addresses of
@@ -51,8 +51,7 @@
  * The allowlist, the FLR hiding and the three bits bind config space
  * alone: a BAR mapped whole is mapped with all it holds, and NVIDIA's
  * BAR0 mirrors the device's config space from 0x88000, where the guest
- * writes the device's own registers past the VMM and past VFIO
- * (doc/design-vm-vfio.md, "The config mirror", decision 12).  A BAR's
+ * writes the device's own registers past the VMM and past VFIO.  A BAR's
  * trapped pages, the MSI-X table's and the PBA's, and a BAR VFIO does
  * not let the VMM map, are the device's region, read and written with
  * preadv and pwritev (bar_io), but for the table and the PBA themselves,
@@ -564,10 +563,10 @@ out:
 }
 
 /*
- * The reset before start (doc/design-vm-vfio.md), a device at a time in
- * slot order: VFIO_DEVICE_RESET of each of its functions in -A's order
- * when VFIO reset each at its open (VFIO_DEVICE_FLAGS_RESET); else, or
- * when one fails, the hot reset.
+ * The reset before start, a device at a time in slot order:
+ * VFIO_DEVICE_RESET of each of its functions in -A's order when VFIO reset
+ * each at its open (VFIO_DEVICE_FLAGS_RESET); else, or when one fails, the
+ * hot reset.
  */
 static int
 reset_slot(int slot)
@@ -742,11 +741,10 @@ cap_find(const struct vfio_fn *f, uint8_t id)
 }
 
 /*
- * The PCI Express capability the guest sees (doc/design-vm-vfio.md,
- * "The function on the bus"): the device's, as a root-complex
- * integrated endpoint with no link, no slot and no port registers;
- * Device Capabilities without FLR, so the guest cannot reset the
- * function through config space; Device Control and Device Control 2
+ * The PCI Express capability the guest sees: the device's, as a
+ * root-complex integrated endpoint with no link, no slot and no port
+ * registers; Device Capabilities without FLR, so the guest cannot reset
+ * the function through config space; Device Control and Device Control 2
  * the guest's to write in the bus's copy, the FLR bit never; the status
  * registers 0.  Its length, or 0 when the device has none.
  */
@@ -784,14 +782,12 @@ pcie_cap(struct vfio_fn *f)
 }
 
 /*
- * The device's MSI-X capability, read once: its table and its PBA,
- * each inside its BAR, else -1; a mapped BAR's pages that hold them
- * trapped, whole pages, so they exit even when the BAR is mapped
- * (doc/design-vm-pci.md, "What step 19 must hold to"); and, when VFIO
- * offers the index, the bus's MSI-X where the device has it, the
- * table's vectors up to PCI_MSIX_MAX, inside the pages trapped, the
- * guest told of no more: VFIO's count is the table's size
- * (vfio_pci_get_irq_count).
+ * The device's MSI-X capability, read once: its table and its PBA, each
+ * inside its BAR, else -1; a mapped BAR's pages that hold them trapped,
+ * whole pages, so they exit even when the BAR is mapped; and, when VFIO
+ * offers the index, the bus's MSI-X where the device has it, the table's
+ * vectors up to PCI_MSIX_MAX, inside the pages trapped, the guest told of
+ * no more: VFIO's count is the table's size (vfio_pci_get_irq_count).
  */
 static int
 msix_traps(const struct vfio_fn *f, struct pci_func *pf)
@@ -845,8 +841,7 @@ msix_traps(const struct vfio_fn *f, struct pci_func *pf)
  * beside it.  The host and the guest address then agree at 2 MiB and
  * 1 GiB, and VFIO inserts large pages (vfio_pci_core.c,
  * vfio_pci_mmap_huge_fault) where the kernel has them.  Whole means
- * NVIDIA's config mirror in BAR0 too: the guest's, unfiltered (decision
- * 12).
+ * NVIDIA's config mirror in BAR0 too: the guest's, unfiltered.
  */
 static int
 bar_map(struct vfio_fn *f, int i, uint64_t size)
@@ -1257,16 +1252,15 @@ signal_set(struct vfio_fn *f, uint32_t index, int *efd)
 }
 
 /*
- * The error and request signals' thread.  An error is a notice after
- * the fact: VFIO's handler signals and answers that the device can
- * recover (vfio_pci_core_aer_err_detected), and the host's recovery
- * goes on without waiting for this thread, so the link may be reset
- * already.  The VM is stopped when the thread sees it; the reset at its
- * end, and the card held until power-off, are the boundary.  A request
- * (the host unbinding the device) stops it clean, and the VMM's exit
- * closes the device so the unbind goes on.  Each fire is said once,
- * with its function, and read to zero.  No guest-written data is
- * parsed here.
+ * The error and request signals' thread.  An error is a notice after the
+ * fact: VFIO's handler signals and answers that the device can recover
+ * (vfio_pci_core_aer_err_detected), and the host's recovery goes on
+ * without waiting for this thread, so the link may be reset already.  The
+ * VM is stopped when the thread sees it; the reset at its end, and the
+ * card held until power-off, are the boundary.  A request (the host
+ * unbinding the device) stops it clean, and the VMM's exit closes the
+ * device so the unbind goes on.  Each fire is said once, with its
+ * function, and read to zero.  No guest-written data is parsed here.
  */
 static void *
 signal_thread(void *arg)

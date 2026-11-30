@@ -15,14 +15,14 @@
  */
 
 /*
- * The monitor's book for the gfx VM (mon_gfxvm.h; doc/design-gfx-vm.md,
- * "The monitor: start, clients, end").  The gfx VM is the monitor's own
- * child, as the net VM is: a fixed config, a fixed uid, the signed gfxvm
- * image, started with the monitor whenever its row is allowed, never at
- * a client.  On its display backend each of its four slots has a vmm-gfx
- * in dom0, native context with -S, launched before the VMM, which gets
- * each slot's socket, frame channel and end pipe as -Y.  The monitor
- * keeps the end pipes' read ends, one a slot vmm-gfx, as for a VM's.
+ * The monitor's book for the gfx VM (mon_gfxvm.h).  The gfx VM is the
+ * monitor's own child, as the net VM is: a fixed config, a fixed uid, the
+ * signed gfxvm image, started with the monitor whenever its row is
+ * allowed, never at a client.  On its display backend each of its four
+ * slots has a vmm-gfx in dom0, native context with -S, launched before
+ * the VMM, which gets each slot's socket, frame channel and end pipe as
+ * -Y.  The monitor keeps the end pipes' read ends, one a slot vmm-gfx, as
+ * for a VM's.
  *
  * A client: the monitor takes a free slot, makes the port's pair, sends
  * ADD with the port's end on -W, and launches the client's VMM with
@@ -276,7 +276,7 @@ mon_gfxvm_release(struct mon_gfxvm *v, int client)
 
 	if ((slot = mon_gfxvm_slot_of(v, client)) == 0)
 		return (0);
-	/* The DEL owed has no owner: the session's index is free again. */
+	/* The DEL owed has no owner: the session's index is free. */
 	v->s[slot - 1].client = -1;
 	if (v->pid != -1)
 		v->s[slot - 1].del = 1;

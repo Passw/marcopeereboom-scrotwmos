@@ -15,7 +15,7 @@
  */
 
 /*
- * pci — the VM's PCI bus: config space and BARs (doc/design-vm-pci.md).
+ * pci — the VM's PCI bus: config space and BARs.
  *
  * The guest finds bus 0 through the ACPI tables alone (acpi.c) and
  * reaches each function's config space through the ECAM, one MMIO exit
@@ -43,17 +43,17 @@
  * 64-bit window is prefetchable and Linux puts no other BAR in one
  * (drivers/pci/bus.c, pci_bus_alloc_from_region).
  *
- * Passed-through functions (vfio.c, doc/design-vm-vfio.md).  A BAR with
- * a host mapping is a memslot of each mapped piece while it is decoded,
- * from slot PCI_SLOT_BASE, at the address it is decoded at: the table
- * makes and takes them each time it is built, every one that goes
- * before every one that comes.  Its trapped pages, and a BAR with no
- * mapping, exit to the function's handler.  The command register's
- * three writable bits go to the device through the function's cmd:
- * Memory Space Enable set before the memslots come, cleared after they
- * go.  A function that asks for INTx gets a GSI from 16 and a pin no
- * other function of its slot has, which the DSDT's _PRT names
- * (pci_prt); the guest finds a line by slot and pin alone.
+ * Passed-through functions (vfio.c).  A BAR with a host mapping is a
+ * memslot of each mapped piece while it is decoded, from slot
+ * PCI_SLOT_BASE, at the address it is decoded at: the table makes and
+ * takes them each time it is built, every one that goes before every one
+ * that comes.  Its trapped pages, and a BAR with no mapping, exit to the
+ * function's handler.  The command register's three writable bits go to
+ * the device through the function's cmd: Memory Space Enable set before
+ * the memslots come, cleared after they go.  A function that asks for INTx
+ * gets a GSI from 16 and a pin no other function of its slot has, which
+ * the DSDT's _PRT names (pci_prt); the guest finds a line by slot and pin
+ * alone.
  *
  * Every access is served on the vcpu that took the exit.  The bus lock
  * guards the function table, every config space and the decode table; a
@@ -83,26 +83,25 @@
  * the PBA bit while masked, the eventfd while routed.  None of what the
  * guest gets wrong here is hostile: it reaches no one but that guest.
  *
- * A passed-through function's vectors (doc/design-vm-vfio.md,
- * "Interrupts") are the device's: VFIO writes their eventfds in the host
- * kernel, and the bus never fires them.  Its table and PBA sit in the
- * device's own BARs, on pages that exit.  Each vector has its irqfd only
- * while it is deliverable: a masked vector's interrupts count in its
- * eventfd, and putting the irqfd back delivers them once, as KVM's
- * assign does when the count is above zero; a read of its pending bit
- * is a ppoll of the eventfd with no wait, which reads nothing.  Plain
- * MSI is such a function's alone: its vectors are deliverable while
- * Enable is set and MSI-X's is not, and unmasked when the capability
- * masks; one with no mask commits at Enable and at each write of its
- * data word (decision 6).  The function's mode, INTx, MSI or MSI-X, is
- * the device's to hear (struct pci_func's irq): the vectors that become
- * deliverable are armed first, then the device told, then the vectors
- * that stopped lose their irqfds.  Every route commit, irqfd change and
- * call the device makes for a mode counts against the function's
- * budget.  Past it, a vcpu whose config or table write could make
- * another sleeps until the debt is paid before the exit does anything,
- * holding no lock, in pci_mmio; an exit begun under it makes its
- * changes whole, and what it made past the budget the next seconds pay.
+ * A passed-through function's vectors are the device's: VFIO writes their
+ * eventfds in the host kernel, and the bus never fires them.  Its table
+ * and PBA sit in the device's own BARs, on pages that exit.  Each vector
+ * has its irqfd only while it is deliverable: a masked vector's interrupts
+ * count in its eventfd, and putting the irqfd back delivers them once, as
+ * KVM's assign does when the count is above zero; a read of its pending
+ * bit is a ppoll of the eventfd with no wait, which reads nothing.  Plain
+ * MSI is such a function's alone: its vectors are deliverable while Enable
+ * is set and MSI-X's is not, and unmasked when the capability masks; one
+ * with no mask commits at Enable and at each write of its data word.  The
+ * function's mode, INTx, MSI or MSI-X, is the device's to hear (struct
+ * pci_func's irq): the vectors that become deliverable are armed first,
+ * then the device told, then the vectors that stopped lose their irqfds.
+ * Every route commit, irqfd change and call the device makes for a mode
+ * counts against the function's budget.  Past it, a vcpu whose config or
+ * table write could make another sleeps until the debt is paid before the
+ * exit does anything, holding no lock, in pci_mmio; an exit begun under it
+ * makes its changes whole, and what it made past the budget the next
+ * seconds pay.
  *
  * The locks, in the order taken: the bus lock; the device's own (struct
  * pci_func's lock), around what the device must see whole; the vector
@@ -558,15 +557,15 @@ msix_said(struct pci_msix *m, uint32_t kind)
 static __thread struct timespec	owed;
 
 /*
- * n changes to the function's interrupts, under the vector lock; n 0
- * only brings the count to this second (spent).  At a new second, a
+ * n changes to the function's interrupts, under the vector lock; n 0 only
+ * brings the count to this second (spent).  At a new second, a
  * passed-through function pays PCI_BUDGET off the count for each second
  * gone, down to 0: what an exit made past the budget is a debt the next
  * seconds pay, in spent's sleep, so over time it makes PCI_BUDGET a
  * second.  The bus's own functions never sleep, so nothing would pay
- * theirs: their count starts again at 0.  Each change
- * past the budget is counted, the first said.  A passed-through
- * function's next exit then finds the budget spent.
+ * theirs: their count starts again at 0.  Each change past the budget is
+ * counted, the first said.  A passed-through function's next exit then
+ * finds the budget spent.
  */
 static void
 budget(struct pci_fn *f, uint32_t n)
@@ -1337,7 +1336,7 @@ cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
 		f->cmd(vm, f->arg, now);
 	/*
 	 * Of MSI, a write that covers the data word at any width is a data
-	 * write (decision 6).
+	 * write.
 	 */
 	if (vw || touches(reg, len, PCI_COMMAND))
 		mirror(vm, f, m->nmsi != 0 && touches(reg, len, msi_reg(m,

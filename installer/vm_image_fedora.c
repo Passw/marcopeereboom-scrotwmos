@@ -16,7 +16,7 @@
 
 /*
  * swmtool vm image build <recipe> -- a base image by its OS's net
- * install (doc/design-byol-vms.md, "Build: fedora-45").
+ * install.
  *
  *   swmtool vm image build <recipe> [--dir DIR]
  *	the recipe (vm_recipe.c) run: its release's signed CHECKSUM

@@ -42,7 +42,7 @@ extern struct wlr_output_layout	*output_layout;
 extern struct wlr_scene_tree	*desktop_tree;
 /* dom0's frame is up on the output: the lock, a band, a panel there. */
 bool	dom0_frame_up(struct wlr_output *);
-/* A session's buffer dom0 gave it (the allow list); NULL, not one. */
+/* A session's buffer dom0 gave it (its allow list); NULL, not one. */
 struct bus_session;
 struct wlr_buffer;
 const struct bus_session *bus_buffer_given(struct wlr_buffer *);
@@ -78,8 +78,8 @@ void	screen_redrawn(struct wlr_scene_buffer *, struct wlr_buffer *);
 bool	screen_shows(struct wlr_output *);
 void	screen_flip(struct wlr_output *, bool again);
 /*
- * Before a modeset of the output (decision 7): true while it must wait,
- * the screen's frame on it till the scene's frame has flipped there;
+ * Before a modeset of the output: true while it must wait, the
+ * screen's frame on it till the scene's frame has flipped there;
  * screen_scene_drew says the scene committed the output.
  */
 bool	screen_hold_modeset(struct wlr_output *);

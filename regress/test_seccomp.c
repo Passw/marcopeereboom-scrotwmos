@@ -303,7 +303,7 @@ probe_dom0(int out)
 }
 
 /*
- * The dom0 compositor's DRM call list (doc/design-gfx-all-vm.md, Rule 1),
+ * The dom0 compositor's DRM call list,
  * on /dev/null, where every ioctl the filter passes fails ENOTTY: one it
  * lists passes to the kernel, KMS's, a dumb buffer's, PRIME's, a
  * timeline's, i915's GEM_CREATE and GETPARAM; an ioctl of another type

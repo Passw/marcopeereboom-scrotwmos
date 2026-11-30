@@ -63,7 +63,7 @@
 
 /* The name servers a lease carries at most. */
 #define NET_DHCP_DNS_MAX	3
-/* The time servers (option 42, 3d) a lease carries at most. */
+/* The time servers (option 42) a lease carries at most. */
 #define NET_DHCP_NTP_MAX	4
 
 /*
@@ -173,10 +173,10 @@ struct net_dhcp {
 	const char		*resolv;	/* resolver file; NULL: none */
 	const char		*who;		/* its owner, in its log */
 	/*
-	 * The router's rules for a lease about to be applied:
-	 * called by net_dhcp_dispatch with the new lease before its address
-	 * goes on, nd still holding the old; non-zero refuses the lease.
-	 * NULL: none.  Set after net_dhcp_init.
+	 * The router's rules for a lease about to be applied: called by
+	 * net_dhcp_dispatch with the new lease before its address goes on,
+	 * nd still holding the old; non-zero refuses the lease.  NULL:
+	 * none.  Set after net_dhcp_init.
 	 */
 	int			(*apply)(const struct net_dhcp *,
 				    const struct net_dhcp_lease *, const void *);

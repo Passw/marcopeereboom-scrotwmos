@@ -16,7 +16,7 @@
 #
 #
 # test_dom0_globals.sh -- the dom0 compositor's renderer pair and its
-# globals (doc/design-dom0-gpu.md).
+# globals.
 #
 # The fully-static musl dom0 swm-wl is run headless, as an ordinary
 # process, from an empty environment.  It draws with pixman alone, and
@@ -28,12 +28,12 @@
 #
 # Two fake sessions (buf_session) say bus minors 5 and 6.  Each gets
 # BUF_FORMATS with n 0 at the screen's size: with no screen VM to draw
-# them, dom0 takes no dma-buf (doc/design-gfx-all-vm.md, decision 19).
-# The minor 6 one sends four buffers anyway; dom0 refuses them, and at
-# the third says its frames are copied for good and raises the alert
-# (#02040001), once, and the session lives on.
-# With n 0 every one is refused at the mode, before check 0: the checks
-# themselves need the screen VM up on i915, a booted box's test.
+# them, dom0 takes no dma-buf.  The minor 6 one sends four buffers
+# anyway; dom0 refuses them, and at the third says its frames are
+# copied for good and raises the alert (#02040001), once, and the
+# session lives on.  With n 0 every one is refused at the mode, before
+# check 0: the checks themselves need the screen VM up on i915, a
+# booted box's test.
 #
 # usage: test_dom0_globals.sh <wl_globals> <buf_session>
 

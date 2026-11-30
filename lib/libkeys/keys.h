@@ -46,10 +46,10 @@
  * examiner can count the live slots but cannot tell which world is which,
  * and none is marked fake.  This is deliberately NOT VeraCrypt-grade
  * hiding (which would also hide the count, and need constant-work
- * unlock); true hidden deniability, if wanted, lives at the data layer.
- * Which boot image a world loads is not in this container
- * either: the stub derives the boot-blob filename from the master and the
- * typed username (a hash), so no cleartext map links a slot to an image.
+ * unlock); true hidden deniability, if wanted, belongs at the data
+ * layer.  Which boot image a world loads is not in this container either:
+ * the stub derives the boot-blob filename from the master and the typed
+ * username (a hash), so no cleartext map links a slot to an image.
  *
  * The container is bound to the blob it unlocks by a public id: the id is
  * associated data in every slot's AEAD, so a slot lifted into a container
@@ -74,9 +74,9 @@
  * type/rounds/salt/nonce) is not itself authenticated: the AEAD stops a
  * forged master, but an attacker who can write the file can still strip a
  * slot or roll back to an older copy.  Nothing catches that: the box
- * keeps no counter off the disk, and byol's TPM boot writes no TPM NV
- * (doc/design-byol-tpm.md), so it keeps none either.  The TOTP mark after
- * the slots is the one part under a MAC (keys_totp_mark), the disk key's.
+ * keeps no counter off the disk, and byol's TPM boot writes no TPM NV,
+ * so it keeps none either.  The TOTP mark after the slots is the one part
+ * under a MAC (keys_totp_mark), the disk key's.
  */
 
 #define KEYS_MASTER_LEN		32
@@ -100,10 +100,9 @@
  * decoy world is just a username+password world, so slots are uniform and
  * reveal nothing.  TPM stays distinct only because it is a different
  * unlock path (auto, not a typed credential), not a different kind of
- * world: the master under a random key the TPM seals to the boot's PCRs
- * (doc/design-byol-tpm.md), no bcrypt, rounds 0.  Value 2 was RECOVERY,
- * now folded into PASSWORD and left reserved so an old container carrying
- * it is refused.
+ * world: the master under a random key the TPM seals to the boot's PCRs,
+ * no bcrypt, rounds 0.  Value 2 was RECOVERY, now folded into PASSWORD
+ * and left reserved so an old container carrying it is refused.
  *
  * 4 and 5 are byol's TPM-and-password mode's (D): TPM_PASSWORD wraps the
  * master under (user, password) mixed with the key the TPM gives back, so
@@ -328,14 +327,14 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  * and the two labels domain-separate the name from the key).
  *
  * A world has two kinds of blob, each named under its own label:
- *   KEYS_BLOB_BOOT  a sealed boot image (UKI), one per username.  D2: an A/B
+ *   KEYS_BLOB_BOOT  a sealed boot image (UKI), one per username.  An A/B
  *                   world has two usernames on one master (marco -> slot A,
  *                   marcob -> slot B); the username is hashed into the name,
  *                   so each slot finds its own image, and the per-blob key
  *                   (which binds the name) differs too.
  *   KEYS_BLOB_DISK  the sealed swmdata (layer-1) FDE volume key,
  *                   KEYS_DISK_KEY_LEN bytes, one per master (A and B share
- *                   it).  D1: the disk key is the SAME in every world (any
+ *                   it).  The disk key is the SAME in every world (any
  *                   world opens the disk); each world seals its own copy
  *                   under its own master.
  *   KEYS_BLOB_HOME  the sealed key of a world's home image,
@@ -362,17 +361,16 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *   KEYS_BLOB_FIRMWARE the machine's firmware, one on the ESP for every
  *                   world: named and keyed not by a master but by
  *                   keys_firmware_master, from the disk key every world
- *                   opens (D1).  The stub opens it and serves the archive
+ *                   opens.  The stub opens it and serves the archive
  *                   keys_firmware_cpio makes of it first in the initrd.
  *   KEYS_BLOB_GPU   a held GPU's record, one per GPU and master: its ROM's
  *                   source, length, watched length and digest, as the
- *                   world approved it (doc/design-gpu-handoff.md, "The
- *                   record").  It lives in /swmdata/gpu, which the monitor
- *                   reads.
+ *                   world approved it.  It lives in /swmdata/gpu,
+ *                   which the monitor reads.
  *   KEYS_BLOB_GPU_NOTE the note beside it: which guest was last given
  *                   that GPU, until a probe after it matches the record.
  *   KEYS_BLOB_NIC   a network card measured on its box and approved
- *                   there (doc/design-nic-measure.md), one per card and
+ *                   there, one per card and
  *                   master, beside the GPU records in /swmdata/gpu.
  *   KEYS_BLOB_KERNELS not a blob: the name of the world's kernel store,
  *                   one image per master in the image store on swmdata,
@@ -382,8 +380,8 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *   KEYS_BLOB_PLACE  the world's record: KEYS_PLACE_REC_LEN bytes
  *                   (keys_place_rec_build) in the store, one a world,
  *                   written at install: its settings (F12), and of parts
- *                   1 and 2 its place, moved into a session's directory
- *                   (doc/design-libtt.md); a session's record is sealed
+ *                   1 and 2 its place, moved into a session's directory;
+ *                   a session's record is sealed
  *                   under keys_tt_master.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
@@ -424,14 +422,13 @@ int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	    const char *user, char out[KEYS_BLOB_NAME_LEN + 1]);
 
 /*
- * The name of a home's point (doc/design-timemachine.md) into out:
- * KEYS_POINT_NAME_LEN hex chars, an image name's length, plus a NUL.
- * label is the home image's (no space in it), hour the point's
- * ("YYYYMMDDTHHZ"); the two, joined by a space, are framed by their
- * length under a label of the points' own, so a point's name is no other
- * blob's.  The world recreates it; to anyone else it is random.  0, or -1
- * on a missing part or a label and hour longer than KEYS_WORLD_USER_MAX,
- * with out set to "".
+ * The name of a home's point into out: KEYS_POINT_NAME_LEN hex chars, an
+ * image name's length, plus a NUL.  label is the home image's (no space
+ * in it), hour the point's ("YYYYMMDDTHHZ"); the two, joined by a space,
+ * are framed by their length under a label of the points' own, so a
+ * point's name is no other blob's.  The world recreates it; to anyone
+ * else it is random.  0, or -1 on a missing part or a label and hour
+ * longer than KEYS_WORLD_USER_MAX, with out set to "".
  */
 #define KEYS_POINT_NAME_LEN	32	/* hex: the first 16 digest bytes */
 int	keys_point_name(const uint8_t master[KEYS_MASTER_LEN],
@@ -439,8 +436,8 @@ int	keys_point_name(const uint8_t master[KEYS_MASTER_LEN],
 	    char out[KEYS_POINT_NAME_LEN + 1]);
 
 /*
- * The name of a home's anchor (doc/design-timemachine-place.md, "The
- * anchor"), the clone of the point last copied to its place, into out:
+ * The name of a home's anchor, the clone of the point last copied to its
+ * place, into out:
  * a point's length, so in the store it is one more point to anyone
  * without the master, under a label of its own.  label is the home
  * image's.  0, or -1 as keys_point_name.
@@ -449,11 +446,10 @@ int	keys_anchor_name(const uint8_t master[KEYS_MASTER_LEN],
 	    const char *label, char out[KEYS_POINT_NAME_LEN + 1]);
 
 /*
- * The name of a copy at a backup place (doc/design-timemachine-place.md)
- * into out: KEYS_COPY_NAME_LEN hex chars plus a NUL, from the place's
- * names key and the copy's hour ("YYYYMMDDTHHZ"), under a label of its
- * own.  0, or -1 on no hour or one longer than KEYS_WORLD_USER_MAX, with
- * out set to "".
+ * The name of a copy at a backup place into out: KEYS_COPY_NAME_LEN hex
+ * chars plus a NUL, from the place's names key and the copy's hour
+ * ("YYYYMMDDTHHZ"), under a label of its own.  0, or -1 on no hour or
+ * one longer than KEYS_WORLD_USER_MAX, with out set to "".
  */
 #define KEYS_COPY_NAME_LEN	32	/* hex: the first 16 digest bytes */
 int	keys_copy_name(const uint8_t names[KEYS_MASTER_LEN], const char *hour,
@@ -493,36 +489,35 @@ int	keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
 	    uint8_t key_out[KEYS_DATA_KEY_LEN]);
 
 /*
- * A session's time travel master (doc/design-libtt.md): its record is
- * sealed under it, so a record moved into another session's directory,
- * or another world's, does not open.  dir is the session's directory
- * name in the store's tt/, non-empty, at most KEYS_DATA_ID_MAX; the
- * label is its own, so it never aliases a data key of the same name.
- * 0, or -1.
+ * A session's time travel master: its record is sealed under it, so a
+ * record moved into another session's directory, or another world's,
+ * does not open.  dir is the session's directory name in the store's
+ * tt/, non-empty, at most KEYS_DATA_ID_MAX; the label is its own, so
+ * it never aliases a data key of the same name.  0, or -1.
  */
 int	keys_tt_master(const uint8_t master[KEYS_MASTER_LEN], const char *dir,
 	    uint8_t out[KEYS_MASTER_LEN]);
 
 /*
- * A session's directory name in the store's tt/ (doc/design-libtt.md):
- * KEYS_TT_DIR_LEN hex chars plus a NUL, from the world's master and the
- * session's name, under a label of its own.  Every world holds the disk
- * key, the decoy too, and sees the store's names: this one names no
- * session and no world to anyone without the master, and no two worlds
- * share it.  0, or -1 on an empty, NULL or over-long name, or one with a
- * '/', with out set to "".
+ * A session's directory name in the store's tt/: KEYS_TT_DIR_LEN hex
+ * chars plus a NUL, from the world's master and the session's name,
+ * under a label of its own.  Every world holds the disk key, the decoy
+ * too, and sees the store's names: this one names no session and no
+ * world to anyone without the master, and no two worlds share it.  0, or
+ * -1 on an empty, NULL or over-long name, or one with a '/', with out
+ * set to "".
  */
 #define KEYS_TT_DIR_LEN		32	/* hex: the first 16 digest bytes */
 int	keys_tt_dir(const uint8_t master[KEYS_MASTER_LEN],
 	    const char *session, char out[KEYS_TT_DIR_LEN + 1]);
 
 /*
- * Screen-unlock verifier (M7 Design A).  keys_screen_hash computes a 32-byte
- * SALTED BCRYPT password hash the compositor stores so its lock screen can
- * check a re-typed password WITHOUT keys.wrap and WITHOUT an ESP mount.  The
- * salt is derived deterministically from the master under a distinct label
- * (no RNG -- the stub has none -- and no salt travels; dom0 re-derives it), so
- * it is unique per world and shared with no other domain.  bcrypt keeps it slow,
+ * Screen-unlock verifier.  keys_screen_hash computes a 32-byte SALTED BCRYPT
+ * password hash the compositor stores so its lock screen can check a
+ * re-typed password WITHOUT keys.wrap and WITHOUT an ESP mount.  The salt is
+ * derived deterministically from the master under a distinct label (no RNG
+ * -- the stub has none -- and no salt travels; dom0 re-derives it), so it is
+ * unique per world and shared with no other domain.  bcrypt keeps it slow,
  * so the human password stays hard to crack even if the hash and master both
  * leak.  The stub computes it once with the master it unwrapped and travels it;
  * dom0 re-derives on each unlock and compares.  keys_screen_verify returns 0
@@ -568,15 +563,15 @@ int	keys_screen_verify(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
 	    const uint8_t hash[KEYS_SCREEN_HASH_LEN]);
 
 /*
- * The stub->dom0 boot handoff (M7 Design A): the stub travels the world master,
- * the screen hash, the disk key and the world's home key through a root-only
- * channel (an appended initrd, see
- * KEYS_HANDOFF_FILE below), read once by the root dom0 monitor and then wiped.
- * Explicit little-endian byte layout, not a struct cast:
+ * The stub->dom0 boot handoff: the stub travels the world master, the screen
+ * hash, the disk key and the world's home key through a root-only channel
+ * (an appended initrd, see KEYS_HANDOFF_FILE below), read once by the root
+ * dom0 monitor and then wiped.  Explicit little-endian byte layout, not a
+ * struct cast:
  *   magic(4) || version(4) || flags(4) || master(32) || screen_hash(32) ||
  *   disk_key(64) || home_key(64); KEYS_HANDOFF_LEN.
  * disk_key is the shared swmdata (layer-1) FDE volume key, which the stub
- * opened from this world's disk blob (D1).  home_key is the key of the home
+ * opened from this world's disk blob.  home_key is the key of the home
  * image the world opens, from its home blob, when it has one: flags says so
  * (KEYS_HANDOFF_HOME), and without it the field is zero: a clear flag
  * over a field that is not all zero is refused, never ignored.
@@ -607,13 +602,13 @@ int	keys_handoff_parse(const uint8_t *buf, size_t len,
 	    uint8_t home_key_out[KEYS_HOME_KEY_LEN], int *have_home);
 
 /*
- * The handoff CHANNEL (Design A): an appended initrd.  The stub serves a
- * one-file newc cpio to the kernel's EFI stub through the Linux initrd
- * protocol (LoadFile2 on the LINUX_EFI_INITRD_MEDIA vendor device path).
- * The kernel unpacks it into the rootfs after its built-in initramfs, so
- * the payload appears as /KEYS_HANDOFF_FILE: a regular file, mode 0400,
- * uid 0, gid 0, exactly KEYS_HANDOFF_LEN bytes.  The root monitor reads it,
- * overwrites it with zeros and unlinks it.
+ * The handoff CHANNEL: an appended initrd.  The stub serves a one-file newc
+ * cpio to the kernel's EFI stub through the Linux initrd protocol
+ * (LoadFile2 on the LINUX_EFI_INITRD_MEDIA vendor device path).  The kernel
+ * unpacks it into the rootfs after its built-in initramfs, so the payload
+ * appears as /KEYS_HANDOFF_FILE: a regular file, mode 0400, uid 0, gid 0,
+ * exactly KEYS_HANDOFF_LEN bytes.  The root monitor reads it, overwrites it
+ * with zeros and unlinks it.
  *
  * Not an EFI variable: after ExitBootServices a volatile variable is
  * read-only, so dom0 could not delete it and the master stayed in firmware
@@ -674,10 +669,10 @@ int	keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
 #define KEYS_TPM_PCR		8
 
 /*
- * byol's TPM boot (doc/design-byol-tpm.md).  The stub hashes the kernel,
- * the initrd (dracut's, before the key's archive) and the command line
- * (its file's bytes, without the line ends after them), in that order,
- * into PCR KEYS_TPM_PCR, from zero; each kernel's sealed KEK,
+ * byol's TPM boot.  The stub hashes the kernel, the initrd (dracut's,
+ * before the key's archive) and the command line (its file's bytes,
+ * without the line ends after them), in that order, into PCR
+ * KEYS_TPM_PCR, from zero; each kernel's sealed KEK,
  * KEYS_BYOL_DIR/<ver>/KEYS_BYOL_TPM_FILE, opens only with those and PCR 4
  * (the stub) and 7 (Secure Boot) as they were.  A boot the TPM opened
  * starts its session locked: the stub adds KEYS_BYOL_TPM_ARG to the
@@ -849,13 +844,13 @@ void	keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
 int	keys_firmware_rec(uint8_t *out, size_t cap, size_t *len,
 	    const char *name, const uint8_t *data, uint32_t dlen);
 /*
- * The layout chosen at install (doc/design-settings.md, decision 3): one
- * well-known file on the ESP, KEYS_KEYMAP_ESP, a compiled keymap the
- * stub serves unread as KEYS_KEYMAP_FILE, over the image's own keymap at
- * that name.  Install always writes it, US too; with none (an install
- * from before), the image's.  Bounded, never parsed: a changed one that
- * loads is another layout, one that does not is US (swm-wl).  Passwords
- * are read in the layout keys.wrap names (KEYS_LAYOUT_FILE).
+ * The layout chosen at install: one well-known file on the ESP,
+ * KEYS_KEYMAP_ESP, a compiled keymap the stub serves unread as
+ * KEYS_KEYMAP_FILE, over the image's own keymap at that name.  Install
+ * always writes it, US too; with none (an install from before), the
+ * image's.  Bounded, never parsed: a changed one that loads is another
+ * layout, one that does not is US (swm-wl).  Passwords are read in the
+ * layout keys.wrap names (KEYS_LAYOUT_FILE).
  */
 #define KEYS_KEYMAP_ESP		"keymap.xkb"
 #define KEYS_KEYMAP_FILE	"etc/scrotwmos/keymap.xkb"
@@ -903,8 +898,7 @@ void	keys_firmware_digest(const uint8_t *pt, size_t len,
  * the key: a blob renamed, moved to another world, or whose
  * salt/nonce/ptlen/ciphertext is tampered derives a different key or fails
  * the Poly1305 tag and will not open.  Only ver sits outside the
- * authentication; a wrong ver is refused before any crypto.  (A later slice
- * appends a fixed-size Ed25519 signature after the tag.)
+ * authentication; a wrong ver is refused before any crypto.
  */
 #define KEYS_BLOB_VERSION	1
 #define KEYS_BLOB_HDR_LEN	(1 + KEYS_SALT_LEN + KEYS_NONCE_LEN + 8)
@@ -1129,13 +1123,13 @@ int	keys_image_accept(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
 	    struct keys_image_hdr *h);
 
 /*
- * A backup place (keys_place.c; doc/design-timemachine-place.md): its own
- * secret, the place master, and two keys made with it, the manifest key
- * (seals each copy's manifest) and the names key (keys_copy_name), none
- * derived from the world's master, so the place outlives the box.  The
- * generation goes up at each password change (keys_place_rekey: a new
- * place master; the manifest and names keys never change, so no
- * manifest is written at a change).  Generations rank headers only.
+ * A backup place (keys_place.c): its own secret, the place master, and
+ * two keys made with it, the manifest key (seals each copy's manifest)
+ * and the names key (keys_copy_name), none derived from the world's
+ * master, so the place outlives the box.  The generation goes up at
+ * each password change (keys_place_rekey: a new place master; the
+ * manifest and names keys never change, so no manifest is written at a
+ * change).  Generations rank headers only.
  *
  * The header, a file on the place, KEYS_PLACE_HDR_LEN bytes:
  *   0 magic "SWMPLACE"  8 version u32  12 zero u32
@@ -1166,8 +1160,8 @@ int	keys_place_new(struct keys_place *p,
 /* A password change: a new place master, gen + 1. */
 int	keys_place_rekey(struct keys_place *p);
 /*
- * A password change that also revokes the old one's manifests (D19
- * overturned): a new place master, manifest key and names key, gen + 1.
+ * A password change that also revokes the old one's manifests: a new
+ * place master, manifest key and names key, gen + 1.
  * The copies made before are kept by their pins (keys_pins).
  */
 int	keys_place_rotate(struct keys_place *p);
@@ -1199,15 +1193,15 @@ int	keys_place_verify(const uint8_t *hdr, size_t len,
 int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
 
 /*
- * The recovery phrase (keys_phrase.c; doc/design-points-later.md, F): a
- * 16-byte key derived from the world's master, so the box keeps nothing
- * for it and can show it again, written as 12 words of the BIP-39
- * English list (VENDOR/bip39-english.txt): its 128 bits and a 4-bit
- * checksum, the first four bits of the key's SHA-256, 11 bits a word,
- * the first bit first: BIP-39's words and checksum, not its seed.  A
- * word is read whole or by its first four letters or more, in any case,
- * words apart by any white space.  The words as keys_phrase_words writes
- * them are byol D's recovery: KEYS_RECOVERY_USER's password.
+ * The recovery phrase (keys_phrase.c): a 16-byte key derived from the
+ * world's master, so the box keeps nothing for it and can show it again,
+ * written as 12 words of the BIP-39 English list
+ * (VENDOR/bip39-english.txt): its 128 bits and a 4-bit checksum, the
+ * first four bits of the key's SHA-256, 11 bits a word, the first bit
+ * first: BIP-39's words and checksum, not its seed.  A word is read
+ * whole or by its first four letters or more, in any case, words apart
+ * by any white space.  The words as keys_phrase_words writes them are
+ * byol D's recovery: KEYS_RECOVERY_USER's password.
  */
 #define KEYS_PHRASE_KEY_LEN	16
 #define KEYS_PHRASE_WORDS	12
@@ -1307,9 +1301,9 @@ int		keys_totp_mark_check(const struct keys_wrap *kw,
 		    const uint8_t *seal);
 
 /*
- * A world's file (keys_place.c; doc/design-points-later.md, F): one in
- * each place directory beside h0 and h1, KEYS_WORLD_LEN bytes whatever
- * it holds.  It brings the world's master to a new box:
+ * A world's file (keys_place.c): one in each place directory beside h0
+ * and h1, KEYS_WORLD_LEN bytes whatever it holds.  It brings the
+ * world's master to a new box:
  *   0 magic "SWMWORLD"  8 version u32  12 zero u32  16 id, 12 random
  *     bytes made at each seal
  *  28 the master sealed under the home key (the place's header gives it
@@ -1360,17 +1354,16 @@ int	keys_world_open(const uint8_t *in, size_t len,
 	    size_t cap, size_t *bodylen);
 
 /*
- * The place record (KEYS_BLOB_PLACE): the place's kind and address, an
- * SMB user and password, the place's keys and generation, and the screen
- * hash its header was last wrapped under.  KEYS_PLACE_PENDING: a password
- * change under way (doc/design-timemachine-place.md, "A password
- * change"): place.master and gen the new ones, old the master before, so
- * a header of either opens and a redo has every key.  hdr: the place's
- * current header, the bytes h0 and h1 hold, so each job holds them to it
- * and writes again any it lost, both too, with no password; pending, the
- * new one, made at the change under the new password (the place may not
- * be there then), written as h1 then h0 at the place's next job, and kept
- * once the change is done.  It is sealed under the password at
+ * The place record (KEYS_BLOB_PLACE): the place's kind and address, an SMB
+ * user and password, the place's keys and generation, and the screen hash
+ * its header was last wrapped under.  KEYS_PLACE_PENDING: a password
+ * change under way: place.master and gen the new ones, old the master
+ * before, so a header of either opens and a redo has every key.  hdr: the
+ * place's current header, the bytes h0 and h1 hold, so each job holds them
+ * to it and writes again any it lost, both too, with no password; pending,
+ * the new one, made at the change under the new password (the place may
+ * not be there then), written as h1 then h0 at the place's next job, and
+ * kept once the change is done.  It is sealed under the password at
  * KEYS_PLACE_ROUNDS and under the place master, both of which the record
  * holds a better key to (the screen hash at fewer rounds, the master
  * itself): it adds nothing to what the record opens.  Zeros only in a
@@ -1379,20 +1372,18 @@ int	keys_world_open(const uint8_t *in, size_t len,
  * KEYS_PLACE_UNCLEAN:
  * a copy ended uncleanly (the disk pulled, the VM killed, the power cut),
  * so the next copy scrubs its base before it builds on it.
- * KEYS_PLACE_TM_SET: F11 set the points' switch (doc/design-timemachine.md,
- * "F11"), on with KEYS_PLACE_TM_ON; neither, dom0.conf's `points' decides;
- * TM_ON alone is no record.  A world with no place keeps them too: kind
- * NONE, the version and the flags, the rest zeros but the settings and
- * the networks.  The settings (doc/design-settings.md): F12's, the
- * world's, KEYS_SETTINGS_LEN bytes at the end of version 2, a place or
- * none; each field 0 for not set (the dom0's default), the block's
- * unused bytes zeros.  The block's room holds one more of the world's,
- * never sent to the compositor: phrase, the wall clock's seconds the
- * recovery phrase was last shown (swmtool place phrase), 0 never; so
+ * KEYS_PLACE_TM_SET: F11 set the points' switch, on with KEYS_PLACE_TM_ON;
+ * neither, dom0.conf's `points' decides; TM_ON alone is no record.  A
+ * world with no place keeps them too: kind NONE, the version and the
+ * flags, the rest zeros but the settings and the networks.  The settings:
+ * F12's, the world's, KEYS_SETTINGS_LEN bytes at the end of version 2, a
+ * place or none; each field 0 for not set (the dom0's default), the
+ * block's unused bytes zeros.  The block's room holds one more of the
+ * world's, never sent to the compositor: phrase, the wall clock's seconds
+ * the recovery phrase was last shown (swmtool place phrase), 0 never; so
  * the record keeps its one size.  A release before it reads a block
  * holding the time as the default settings: a write there keeps the
- * defaults and loses the time (doc/design-settings.md).  The anchor
- * (doc/design-timemachine-place.md, D21): the copy the home's anchor was
+ * defaults and loses the time.  The anchor: the copy the home's anchor was
  * last copied as, its hour and sequence, the SHA-512 of its sealed
  * manifest as the place holds it, and the anchor's inode, birth time
  * and size in the store; copy "" before the first.  Scrubbed: the wall
@@ -1506,7 +1497,7 @@ int	keys_wifi_pmk(const struct keys_wifi *w,
 				    KEYS_PLACE_ANCHOR_LEN + \
 				    KEYS_PLACE_HDR_LEN + KEYS_SETTINGS_LEN)
 #define KEYS_PLACE_REC_V1_LEN	(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN)
-/* Version 3: the era before a rotation, pending (D19 overturned). */
+/* Version 3: the era before a rotation, pending. */
 #define KEYS_PLACE_REC_V3_LEN	(KEYS_PLACE_REC_V2_LEN + 2 * KEYS_PLACE_KEY_LEN)
 /* Version 4: the Wi-Fi networks after it. */
 #define KEYS_PLACE_REC_LEN	(KEYS_PLACE_REC_V3_LEN + KEYS_WIFI_LEN)
@@ -1544,8 +1535,8 @@ int	keys_place_rec_parse(const uint8_t *in, size_t len,
 	    struct keys_place_rec *r);
 
 /*
- * A world's file's body (doc/design-points-later.md, F): what a new box
- * takes back of the world, its record and its config.
+ * A world's file's body: what a new box takes back of the world, its
+ * record and its config.
  *   0 version u32  4 the record, KEYS_PLACE_REC_LEN (keys_place_rec_build)
  *   then the config's length u32 and keys_config_build's frame of it:
  *   dom0.conf and the hostname; no fstab and no firmware, the box's;
@@ -1606,11 +1597,11 @@ struct keys_manifest {
 void	keys_chunk_hash(const void *buf, size_t len,
 	    uint8_t out[KEYS_CHUNK_HASH_LEN]);
 /*
- * A place's pins (D19 overturned): the file "pins" on the place, sealed
- * under the current manifest key and named "pins", listing the copies
- * made under an earlier manifest key: each copy's name, the SHA-512 of
- * its sealed manifest as the place holds it, and the era whose key opens
- * that manifest; the eras' keys follow.  A manifest that opens under the
+ * A place's pins: the file "pins" on the place, sealed under the current
+ * manifest key and named "pins", listing the copies made under an
+ * earlier manifest key: each copy's name, the SHA-512 of its sealed
+ * manifest as the place holds it, and the era whose key opens that
+ * manifest; the eras' keys follow.  A manifest that opens under the
  * current key is a copy's; one that opens only under an era's key is a
  * copy's only when its name and hash are pinned, so the old password,
  * which gives an old manifest key, seals no manifest a restore takes.  A

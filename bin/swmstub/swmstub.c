@@ -15,7 +15,7 @@
  */
 
 /*
- * swmstub: the scrotwmos M6 appliance boot stub.
+ * swmstub: the scrotwmos appliance boot stub.
  *
  * The EFI stub that prompts username + password, unwraps keys.wrap,
  * derives a per-world boot blob's filename and key, authenticates and
@@ -50,11 +50,11 @@
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 
 /*
- * The Design A boot handoff: master + screen hash + the swmdata disk key +
- * the world's home key (when it has one), as a one-file cpio the kernel
+ * The boot handoff: master + screen hash + the swmdata disk key + the
+ * world's home key (when it has one), as a one-file cpio the kernel
  * unpacks into its rootfs (keys.h KEYS_HANDOFF_FILE), where the dom0
- * monitor reads it once and destroys it.  This is the deliberate, ratified exception to the stub's "inherit
- * no secret" rule.
+ * monitor reads it once and destroys it.  It is the one exception to
+ * the stub's "inherit no secret" rule.
  *
  * The channel is the Linux initrd protocol, served by unlock.c
  * (handoff_offer): the kernel takes it as its initrd, and it is wiped
@@ -119,15 +119,15 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 }
 
 /*
- * The layout chosen at install (doc/design-settings.md, decision 3): the
- * ESP's KEYS_KEYMAP_ESP, a compiled keymap, laid unread as
- * KEYS_KEYMAP_FILE after the world's config, over the image's own keymap
- * at that name.  Install always writes it; no file (an install from
- * before), or one out of bounds: nothing laid, the image's.  It is
- * never parsed here: a changed one is another layout, or US where it
- * does not load (swm-wl).  The prompt reads its keys in the layout
- * keys.wrap names (con_layout), laid beside it (KEYS_LAYOUT_FILE): the
- * dom0 reads its passwords as this prompt read them.
+ * The layout chosen at install: the ESP's KEYS_KEYMAP_ESP, a compiled
+ * keymap, laid unread as KEYS_KEYMAP_FILE after the world's config,
+ * over the image's own keymap at that name.  Install always writes it;
+ * no file (an install from before), or one out of bounds: nothing
+ * laid, the image's.  It is never parsed here: a changed one is
+ * another layout, or US where it does not load (swm-wl).  The prompt
+ * reads its keys in the layout keys.wrap names (con_layout), laid
+ * beside it (KEYS_LAYOUT_FILE): the dom0 reads its passwords as this
+ * prompt read them.
  */
 static void
 keymap_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *layout)
@@ -236,7 +236,7 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 }
 
 /*
- * The disk key (D1: the same in every world), sealed per world on the
+ * The disk key (the same in every world), sealed per world on the
  * ESP under a master-derived name, and with it keys.wrap's TOTP mark
  * checked against seal, the digest of the TOTP seal codes_take read
  * (NULL: none), on every boot: every world has a disk blob, so one that
@@ -409,10 +409,10 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	welcome(st, &look, pinned_warning());	/* a TEST key's warning */
 
 	/*
-	 * Read the key container off the ESP through the firmware.  It holds
-	 * only wrapped (ciphertext) key material -- not a secret in the clear
-	 * -- so no wipe is owed here; the unwrapped master in the crypto slice
-	 * will be.  Without it there is nothing to unlock, so a failure halts.
+	 * Read the key container off the ESP through the firmware.  It
+	 * holds only wrapped (ciphertext) key material -- not a secret in
+	 * the clear -- so it needs no wipe; the unwrapped master does.
+	 * Without it there is nothing to unlock, so a failure halts.
 	 */
 	s = esp_read(image, st, u"keys.wrap", ESP_KEYS_MAX, &keys, &keys_len);
 	if (s != EFI_SUCCESS) {
@@ -432,16 +432,16 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	con_layout(kw.layout);
 
 	/*
-	 * The unlock (unlock.c).  Design A boot handoff: at the one
-	 * point where the master and the typed password are both live,
-	 * screen_live computes the screen-unlock hash, a salted bcrypt of the
-	 * password (the salt derives from the master, so no RNG and no salt
-	 * travels).  handoff_build then builds the handoff archive (master,
-	 * hash, the swmdata disk key and the home key); handoff_offer serves
-	 * it to the kernel as its initrd just before StartImage.  A failure
-	 * to BUILD it is non-fatal: the box still boots, only without a
-	 * data-unlock capability for the OS.  The later stack_wipe() still
-	 * scrubs the stack copies before LoadImage.
+	 * The unlock (unlock.c) and the boot handoff: at the one point where
+	 * the master and the typed password are both live, screen_live
+	 * computes the screen-unlock hash, a salted bcrypt of the password
+	 * (the salt derives from the master, so no RNG and no salt travels).
+	 * handoff_build then builds the handoff archive (master, hash, the
+	 * swmdata disk key and the home key); handoff_offer serves it to the
+	 * kernel as its initrd just before StartImage.  A failure to BUILD
+	 * it is non-fatal: the box still boots, only without a data-unlock
+	 * capability for the OS.  The later stack_wipe() still scrubs the
+	 * stack copies before LoadImage.
 	 */
 	sc.ok = 0;
 	with = codes_take(image, st, &codes, seal);
@@ -494,11 +494,11 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	/*
 	 * This slot's boot blob: its filename derived from the master and the
-	 * typed username (D2: marco -> slot A, marcob -> slot B of one master)
-	 * -- there is no cleartext map on disk from a slot to its image; the
-	 * filename is a hash, public yet revealing nothing of the master.  It
-	 * is read whole (up to KEYS_BOOT_BLOB_MAX) and decrypted and
-	 * authenticated in place with the per-blob key derived from the master
+	 * typed username (each username its own slot of one master) -- there
+	 * is no cleartext map on disk from a slot to its image; the filename
+	 * is a hash, public yet revealing nothing of the master.  It is read
+	 * whole (up to KEYS_BOOT_BLOB_MAX) and decrypted and authenticated
+	 * in place with the per-blob key derived from the master
 	 * (keys_blob_open -> keys_blob_key + NaCl secretbox).  This is the
 	 * master's last use, so it is wiped the instant blob_read returns, on
 	 * every path.  A failed open (wrong world/master or tamper) is terminal
@@ -560,13 +560,13 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	    "scrotwmos boot image");
 
 	/*
-	 * SLICE 5 INVARIANT (the last secret-scrub before we hand off): the
-	 * master is wiped (its last use, keys_blob_open, has returned), and
+	 * INVARIANT (the last secret-scrub before the hand-off): the master
+	 * is wiped (its last use, keys_blob_open, has returned), and
 	 * stack_wipe() below scrubs the window the crypto ran on -- bcrypt's
 	 * SHA512(password) residue and the SHA-512/secretbox locals keys.c
 	 * could not clear -- so the memory the next stage inherits carries no
-	 * key material but the one ratified exception, the handoff archive,
-	 * which handoff_load_file wipes once the kernel has copied it.
+	 * key material but the one exception, the handoff archive, which
+	 * handoff_load_file wipes once the kernel has copied it.
 	 * handoff_offer, after LoadImage, installs protocols only.
 	 * NOTHING that touches or re-derives a secret may run after this
 	 * stack_wipe(): the verify above handled only public data, and

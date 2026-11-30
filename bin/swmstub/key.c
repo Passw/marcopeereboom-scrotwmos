@@ -18,12 +18,12 @@
  * The one public key (Ed25519) this loader trusts, built in: one key per
  * purpose, the signify way (lib/libkeys/keys.h, the key-separation
  * invariant).  Built twice from this file: with the release key for
- * swmstub (dom0 kernels), with the installer key for swminstall (installer
- * kernels).  A loader links exactly one, so neither takes the other's
- * kernel.  The key rides inside the loader, so trusting it follows from
- * trusting the loader.  Nothing yet signs the loader for Secure Boot or
- * measures it, so whoever writes the ESP
- * replaces the loader, and its key, with it.
+ * swmstub (dom0 kernels), with the installer key for swminstall
+ * (installer kernels).  A loader links exactly one, so neither takes the
+ * other's kernel.  The key rides inside the loader, so trusting it
+ * follows from trusting the loader.  Nothing yet signs the loader for
+ * Secure Boot or measures it, so whoever writes the ESP replaces the
+ * loader, and its key, with it.
  *
  * There is DELIBERATELY no default.  A loader that verifies against an
  * unnamed key is a signing backdoor: whoever holds that key's secret can

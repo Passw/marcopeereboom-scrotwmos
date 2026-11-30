@@ -16,10 +16,10 @@
 
 
 /*
- * provision -- M7 appliance provisioning, install-time: the one provisioner.
+ * provision -- appliance provisioning, install-time: the one provisioner.
  *
  * ONE call, provision, lays a whole install, and ONE process holds every
- * key it makes: the swmdata disk key (D1, shared by every world), a master
+ * key it makes: the swmdata disk key (shared by every world), a master
  * per world, and a home key per world that has a home, in locked memory.
  * It writes every blob the stub opens to the ESP -- per slot the sealed,
  * release-signed boot image and the sealed world config, per world the
@@ -691,9 +691,8 @@ image_name(const struct prov_keys *k, const struct prov_install *in,
  * Every image and share blob in the store, and the store, given the
  * install's one time, access and modify: each was made and filled in
  * turn, and their times would say which is whose to any world that opens
- * swmdata (the ESP gets the same time from the
- * installer).  Their change and birth times cannot be set; they fall
- * within the install.  0, or -1.
+ * swmdata (the ESP gets the same time from the installer).  Their change
+ * and birth times cannot be set; they fall within the install.  0, or -1.
  */
 static int
 store_stamp(const struct prov_keys *k, const struct prov_install *in)
@@ -1883,9 +1882,9 @@ sblob_put(struct prov_keys *k, size_t w, int kind, const uint8_t *pt,
  * One share blob per world in the store, each sealed under its master
  * (the monitor, which holds the master and mounts swmdata, opens it): a
  * sharing world's its own share's key, made here, and label,
- * k->share[w] -- no world holds another's; every
- * other's "none", zeros of one length.  The store shows one blob of one
- * size per world, whatever shares.  0, or -1.
+ * k->share[w] -- no world holds another's; every other's "none", zeros
+ * of one length.  The store shows one blob of one size per world,
+ * whatever shares.  0, or -1.
  */
 static int
 share_blobs(struct prov_keys *k, const struct prov_install *in)
@@ -1912,10 +1911,9 @@ share_blobs(struct prov_keys *k, const struct prov_install *in)
 }
 
 /*
- * The world's record for each world, the decoy too, all zeros: no
- * setting set (doc/design-settings.md).  Every world has one blob of one
- * size, so its presence names no world; F12 writes a world's in place,
- * at its size.  0, or -1.
+ * The world's record for each world, the decoy too, all zeros: no setting
+ * set.  Every world has one blob of one size, so its presence names no
+ * world; F12 writes a world's in place, at its size.  0, or -1.
  */
 static int
 place_blobs(struct prov_keys *k, const struct prov_install *in)
@@ -2157,13 +2155,12 @@ swmdata_make(struct prov_keys *k)
 }
 
 /*
- * byol's store (doc/design-byol-timetravel.md), on the opened LUKS2
- * mapping: XFS with reflink, labelled as a dom0's swmdata, mounted at mnt
- * as the dom0 mounts swmdata (noexec, nosuid, nodev), root's, 0700, for
- * the install's steps after (not in a namespace of its own, as dom0's);
- * its image store, root's alone, and the points' directory in it.  *bytes
- * the mapping's size, in whole sectors.  The image store's fd, or -1
- * said.
+ * byol's store, on the opened LUKS2 mapping: XFS with reflink, labelled
+ * as a dom0's swmdata, mounted at mnt as the dom0 mounts swmdata (noexec,
+ * nosuid, nodev), root's, 0700, for the install's steps after (not in a
+ * namespace of its own, as dom0's); its image store, root's alone, and
+ * the points' directory in it.  *bytes the mapping's size, in whole
+ * sectors.  The image store's fd, or -1 said.
  */
 int
 provision_store_fs(const char *mapping, const char *mnt, uint64_t *bytes)
@@ -2241,9 +2238,9 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 	if ((sfd = provision_store_fs(mapping, mnt, &bytes)) < 0)
 		return (-1);
 	/*
-	 * The root's image LUKS2 of its own under the disk key, made here
-	 * (decision 6): its points and copies ciphertext.  preboot make reads
-	 * it back from the mapping and seals it.
+	 * The root's image LUKS2 of its own under the disk key, made here:
+	 * its points and copies ciphertext.  preboot make reads it back from
+	 * the mapping and seals it.
 	 */
 	if (mlock(disk, sizeof(disk)) != 0)
 		warn("store: mlock");	/* on: the box may lack it */

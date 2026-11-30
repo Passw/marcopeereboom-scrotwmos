@@ -14,8 +14,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# libtt -- time travel (doc/design-libtt.md, doc/design-byol-timetravel.md
-# "The tools"): its points and places (tt.c), the place's own half
+# libtt -- time travel: its points and places (tt.c), the place's own half
 # (agent.c, serve.c, place.c), which ttvm's swm-tt links alone, byol's
 # host of it (byol.c), ttd's and tt's, and tt's place child (child.c).
 

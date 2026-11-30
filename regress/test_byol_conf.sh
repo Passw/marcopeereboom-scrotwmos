@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # test_byol_conf.sh -- byol's config a user may edit, on an update
-# (swmtool fill byol-update, doc/design-byol-update.md): on a plain
+# (swmtool fill byol-update): on a plain
 # directory as the user, a small tree.  No record: the steps alone, the
 # missing files laid, no record made; a second run changes nothing.
 # With the install's record: a file as written takes the release's
@@ -256,7 +256,7 @@ update && ! grep -q '^byol' "$R/etc/scrotwmos/swm-wl.conf" &&
     pass "a '\\' cut by '#', or escaped: the byol line after it removed" ||
     { cat "$W/out" "$R/etc/scrotwmos/swm-wl.conf"; fail "'#' or '\\\\'"; }
 
-# The kernel's command line (doc/design-byol-containers.md, "Disk"):
+# The kernel's command line:
 # rootflags=prjquota added, said, once; to a rootflags word's options;
 # a project quota there already, the line left, unsaid.
 CL="$R/etc/kernel/cmdline"

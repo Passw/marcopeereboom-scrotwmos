@@ -15,14 +15,13 @@
  */
 
 /*
- * A container's disk limit (doc/design-byol-containers.md, "Disk"): an
- * XFS project id per root, its range's start / CT_RANGE_IDS, laid with
- * FS_XFLAG_PROJINHERIT on the directory the copy goes into, before the
- * copy (FS_IOC_FSSETXATTR); its hard block and inode limits by
- * quotactl_fd on that directory, so the fd names the file system and no
- * block device is looked for.  With quota off the id is laid all the
- * same; not XFS, nothing.  The limit's record is the wrapper's CT_DISK
- * file, root's: a user's YAML is the user's.
+ * A container's disk limit: an XFS project id per root, its range's start
+ * / CT_RANGE_IDS, laid with FS_XFLAG_PROJINHERIT on the directory the
+ * copy goes into, before the copy (FS_IOC_FSSETXATTR); its hard block and
+ * inode limits by quotactl_fd on that directory, so the fd names the file
+ * system and no block device is looked for.  With quota off the id is
+ * laid all the same; not XFS, nothing.  The limit's record is the
+ * wrapper's CT_DISK file, root's: a user's YAML is the user's.
  */
 
 #include "installer/ct.h"

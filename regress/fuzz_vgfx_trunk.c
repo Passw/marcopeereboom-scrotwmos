@@ -16,7 +16,7 @@
 
 /*
  * fuzz_vgfx_trunk -- the gfx VM's trunk on the VMM's side
- * (vmm/vgfx_trunk.c; doc/design-gfx-vm.md) under libFuzzer, both
+ * (vmm/vgfx_trunk.c) under libFuzzer, both
  * directions, with four clients on real port pairs.
  *
  * The input's first byte picks the direction and a chunk size.  Down,
@@ -201,7 +201,7 @@ comp_check(int fd)
 	}
 }
 
-/* The records owed up, each of the frame channel an EXPORT. */
+/* The records owed, each of the frame channel an EXPORT. */
 static void
 from_frames(struct vgt_trunk *t)
 {

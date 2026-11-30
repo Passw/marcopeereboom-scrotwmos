@@ -15,22 +15,21 @@
  */
 
 /*
- * test_libtt -- libtt's homes kept apart (doc/design-libtt.md, "Why two
- * homes cannot mix"), through its API alone, with a fake host: the store
- * a scratch directory, each session's record a plain file in its
- * directory, no keys, no VM, no device (so no point is due: points are
- * test_travel's).  Three sessions' homes, each its own points: each
- * status shows its own and none of another's; F11's switch set for one
- * is written to its record alone; a delete drops its points alone; while
- * its child runs every other request waits; a home gone while its child
- * runs, its slot taken by another session, hands the new one nothing of
- * the job's; an open of a point not there, a close of none, and an open
- * with no session's namespace each refused, said; a page's or a look's
- * bad path, a look with no point or no key, refused; an off and a
- * delete under a wrong password refused, the right one in its wait
- * refused too, then done; a session's start held while its point is
- * owed, let go past the bound, at its end, or with points off.  No
- * root; real points, opened in their sessions, are test_libtt_root's.
+ * test_libtt -- libtt's homes kept apart, through its API alone, with a
+ * fake host: the store a scratch directory, each session's record a
+ * plain file in its directory, no keys, no VM, no device (so no point is
+ * due: points are test_travel's).  Three sessions' homes, each its own
+ * points: each status shows its own and none of another's; F11's switch
+ * set for one is written to its record alone; a delete drops its points
+ * alone; while its child runs every other request waits; a home gone
+ * while its child runs, its slot taken by another session, hands the new
+ * one nothing of the job's; an open of a point not there, a close of
+ * none, and an open with no session's namespace each refused, said; a
+ * page's or a look's bad path, a look with no point or no key, refused;
+ * an off and a delete under a wrong password refused, the right one in
+ * its wait refused too, then done; a session's start held while its
+ * point is owed, let go past the bound, at its end, or with points off.
+ * No root; real points, opened in their sessions, are test_libtt_root's.
  */
 
 #include "lib/libtt/tt.h"
@@ -491,9 +490,9 @@ main(void)
 	tally_check(s.home == 0, "b gone: no status");
 
 	/*
-	 * The world's share (decision 32): an image of libtt's past the
-	 * sessions', seen through a session in its group, which opens and
-	 * looks in its points and nothing more.
+	 * The world's share: an image of libtt's past the sessions', seen
+	 * through a session in its group, which opens and looks in its
+	 * points and nothing more.
 	 */
 	tally_check(tt_share_status(t, &p) == 0 && p.kind == 0,
 	    "no share: the world has none to back up");
@@ -525,10 +524,10 @@ main(void)
 	    "the share's points: not deleted or switched from a session");
 
 	/*
-	 * The share's place (decision 33): none while no session in its
-	 * group has one; then a's, its record made beside a's: the same
-	 * place, its own keys and label, a header the place's password
-	 * opens; a's record as it was.
+	 * The share's place: none while no session in its group has
+	 * one; then a's, its record made beside a's: the same place,
+	 * its own keys and label, a header the place's password opens;
+	 * a's record as it was.
 	 */
 	{
 		static struct keys_place_rec	ra, rs, was;

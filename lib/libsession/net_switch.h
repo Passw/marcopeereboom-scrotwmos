@@ -74,16 +74,14 @@
  * port a poll round (and a poll and an ioctl on the rare empty read);
  * down is one sendmsg a frame and never polls; the tag lookup is one
  * index.  The poll set is built again each round, so the kernel adds
- * and removes a wait entry for every live port on every sleep: on
- * aarch64 (make -C regress bench-vnet, pingpong) the
- * trunk's io thread costs 7.7 us a wakeup with one port and 16.8 us
- * with 32, against 7.2 us on a tap -- about 0.3 us a port a wakeup.  A
- * persistent epoll set, which does not grow with the ports, is not
- * used yet.  Every send and receive is
- * MSG_DONTWAIT, not O_NONBLOCK, because the monitor's copy shares the
- * file description.  On Linux a
- * SEQPACKET send to a gone peer is EPIPE and raises no SIGPIPE (POSIX
- * requires one; the VMM ignores SIGPIPE anyway, vmm/main.c).
+ * and removes a wait entry for every live port on every sleep: on aarch64
+ * (make -C regress bench-vnet, pingpong) the trunk's io thread costs 7.7
+ * us a wakeup with one port and 16.8 us with 32, against 7.2 us on a tap
+ * -- about 0.3 us a port a wakeup; a persistent epoll set would not grow
+ * with the ports.  Every send and receive is MSG_DONTWAIT, not
+ * O_NONBLOCK, because the monitor's copy shares the file description.  On
+ * Linux a SEQPACKET send to a gone peer is EPIPE and raises no SIGPIPE
+ * (POSIX requires one; the VMM ignores SIGPIPE anyway, vmm/main.c).
  *
  * The switch owns the descriptors it is given and closes them on
  * removal.  The monitor's copy of the switch end keeps a link alive
@@ -119,13 +117,12 @@
  * is a broken release, and the trunk stops.  There is no reply -- the
  * trunk shuts its side for writing -- so a port the switch refuses is
  * known only from the trunk's log; the monitor keeps its own book of
- * tags and slots and sends only what fits.  What the monitor owes: its end is
+ * tags and slots and sends only what fits.  The monitor's end is
  * close-on-exec and held by the monitor alone, or the EOF that stops the
  * trunk never comes; after the trunk's shutdown that end reads EOF for ever,
  * so it is never polled for input and the trunk's death is learned from its
- * pid; SO_PASSRIGHTS is off on it.  Until 5d a tag comes back with its
- * slot, as the net VM never hears it was dropped; from 5d a tag is sent
- * again only after the net VM's agent has dropped it.
+ * pid; SO_PASSRIGHTS is off on it.  A tag is sent again only after the
+ * net VM's agent has dropped it.
  *
  * Not thread-safe: the caller makes every call from one thread, or
  * under one lock.  Time is the caller's CLOCK_MONOTONIC, nanoseconds.
@@ -266,7 +263,7 @@ int	net_sock_ok(int fd, int rights);
  * the flag, and it still would.  A socket whose flag can be read can be
  * set (net/core/sock.c): only a security module or a filter refuses.
  * The VMM's stdio on a 3D GPU path, the launcher's, which may be a
- * journald stream (doc/design-vmm-gfx.md, decision 1).
+ * journald stream.
  */
 int	net_sock_take_none(int fd);
 
@@ -308,7 +305,7 @@ int	net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
 
 /*
  * Take fd as the port for tag, as net_switch_port_add does, but a tap:
- * a container's, in its own netns (stage 5).  Proved by fstat alone --
+ * a container's, in its own netns.  Proved by fstat alone --
  * a character device 10:200, /dev/net/tun -- as the trunk has no ioctl
  * for it; the monitor proved its flags (IFF_TAP | IFF_NO_PI, no
  * VNET_HDR) and made it non-blocking.  No identity check: every tun fd
@@ -329,7 +326,7 @@ void	net_switch_close(struct net_switch *sw);
 #define NET_SWITCH_CTL_ADD	1	/* the port's fd in SCM_RIGHTS */
 #define NET_SWITCH_CTL_DEL	2	/* no fd; rate and burst 0 */
 /* 3 and 4 are not used. */
-/* A container's tap (stage 5): an ADD, its fd a tap's. */
+/* A container's tap: an ADD, its fd a tap's. */
 #define NET_SWITCH_CTL_ADD_TAP	5
 
 /* One control record; host byte order, both ends one release. */

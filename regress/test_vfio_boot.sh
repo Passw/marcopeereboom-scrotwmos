@@ -15,19 +15,17 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # test_vfio_boot.sh -- swm-vmm with a device passed through VFIO, in
-# nested QEMU (make check-vfio; doc/design-vm-vfio.md; the setup leg,
-# the INTx leg and the MSI, MSI-X, two-function, storm and census
-# legs).  The outer VM (L1) is QEMU q35 with an emulated
-# Intel IOMMU, interrupt remapping on, and our host kernel's config
-# (config.base, host.fragment, host.fragment.x86_64, read back by
+# nested QEMU (make check-vfio).  The outer VM (L1) is QEMU q35 with
+# an emulated Intel IOMMU, interrupt remapping on, and our host kernel's
+# config (config.base, host.fragment, host.fragment.x86_64, read back by
 # kconfig_check), its /init regress/vfio_init.c, the root harness: it
 # binds an emulated device, or a slot's functions, behind a PCIe root
 # port to vfio-pci, writes reset_method, sets RLIMIT_MEMLOCK, opens the
 # files, and runs swm-vmm as a user with -C, -V and -A; the inner guest
 # (L2) is guest-std's config with regress/vfio_l2.fragment over it
-# (AHCI, NVMe and SD disks), built here, never shipped (decision 20),
-# with regress/pci_client.c as its /init.  The device sits on L2's bus 0
-# at 00:02.0.
+# (AHCI, NVMe and SD disks), built here, never shipped, with
+# regress/pci_client.c as its /init.  The device sits on L2's bus 0 at
+# 00:02.0.
 #
 #   setup: the container answers VFIO_CHECK_EXTENSION(TYPE1v2); with
 #      "flr" in reset_method the VMM's lines name VFIO_DEVICE_RESET, the
@@ -59,7 +57,7 @@
 #   pair: an ich9-ahci and an nvme on one slot, one group, reset_method
 #      emptied: one hot reset reaches both, L2 binds both, each reads
 #      its own pin, INTA and INTB, and each disk reads on an IRQ of its
-#      own (decision 22);
+#      own;
 #   lone: the pair's nvme alone, its function 1 and no function 0 in
 #      -A (a Wi-Fi card at 00:14.3, alone): FLR, L2 finds it at 00:02.0,
 #      binds nvme and reads its disk;
@@ -130,11 +128,11 @@ kbuild() {
 	    > "$_obj/build.log" 2>&1 || { tail -20 "$_obj/build.log"; exit 1; }
 }
 
-# The drivers check-vfio's legs bind in L2 (decision 20): the msi, storm
-# and pair legs' ich9-ahci takes ahci over libata, its disk sd over SCSI;
-# the msix and pair legs' nvme takes nvme; the intx leg's sdhci-pci takes
-# sdhci-pci over the MMC core, its card mmc_block.  A leg that binds
-# another driver adds its symbols here and to the fragment.
+# The drivers check-vfio's legs bind in L2: the msi, storm and pair legs'
+# ich9-ahci takes ahci over libata, its disk sd over SCSI; the msix and
+# pair legs' nvme takes nvme; the intx leg's sdhci-pci takes sdhci-pci
+# over the MMC core, its card mmc_block.  A leg that binds another driver
+# adds its symbols here and to the fragment.
 L2_DRIVERS="ATA SATA_AHCI SCSI BLK_DEV_SD BLK_DEV_NVME"
 L2_DRIVERS="$L2_DRIVERS MMC MMC_BLOCK MMC_SDHCI MMC_SDHCI_PCI"
 
@@ -166,7 +164,7 @@ l2check() {
 }
 
 # L1's kernel is the host's config; L2's guest-std's with the test
-# fragment over it (decision 20).
+# fragment over it.
 if [ "$1" != - ]; then
 	KSRC=$(cd "$1" && pwd)
 	l2check "$ROOT/regress/vfio_l2.fragment" || exit 1
@@ -410,7 +408,7 @@ hasnt_re "$OUT/msix.leg" 'DMAR.*[Ff]ault|AER:' \
 has "$OUT/msix.leg" "vfioinit: msix exit 0" "msix: the VMM ends clean"
 
 # Two functions on one slot, one group: one hot reset for both, each a
-# pin and an IRQ of its own (decision 22).
+# pin and an IRQ of its own.
 leg main pair
 has "$OUT/pair.leg" "vfio: VFIO_DEVICE_PCI_HOT_RESET ok, 2 devices, " \
     "pair: one hot reset reaches both"

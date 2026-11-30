@@ -19,7 +19,7 @@
  * root, and each program and file they exec or read, a Void package
  * each.  byol's packages (fill.c byol_base) hold all of them; a host
  * that lacks one is told its packages, never given them: the host's
- * packages are its user's (doc/design-byol-update.md).
+ * packages are its user's.
  */
 
 #include "installer/ct.h"

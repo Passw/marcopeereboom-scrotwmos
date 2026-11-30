@@ -1,16 +1,16 @@
 # guest-std — kconfig fragment over config.base.<arch>.
 #
-# Modules, for NVIDIA's driver alone (doc/design-gpu-compute.md,
-# decision 2): built by this kernel's own build and carried in its own
-# initramfs, so the store's signature over the one Image covers them;
-# inserted by PID 1 before the root switch, which then shuts the loader
-# for good (kernel.modules_disabled).  Every other =m of the base is
-# made =y by make's config rule: a module not in the initramfs would be
-# a driver absent at boot.  Nothing unloads, nothing is signed twice or
-# compressed, and no modprobe: the kernel asks no user program for a
-# module.  Virtio built in so direct kernel load needs no initrd driver
-# dance.  The base (defconfig) already carries serial console, PSCI,
-# cgroup2, and namespaces for systemd-distro userspace.
+# Modules, for NVIDIA's driver alone: built by this kernel's own build
+# and carried in its own initramfs, so the store's signature over the
+# one Image covers them; inserted by PID 1 before the root switch, which
+# then shuts the loader for good (kernel.modules_disabled).  Every other
+# =m of the base is made =y by make's config rule: a module not in the
+# initramfs would be a driver absent at boot.  Nothing unloads, nothing
+# is signed twice or compressed, and no modprobe: the kernel asks no
+# user program for a module.  Virtio built in so direct kernel load
+# needs no initrd driver dance.  The base (defconfig) already carries
+# serial console, PSCI, cgroup2, and namespaces for systemd-distro
+# userspace.
 CONFIG_MODULES=y
 # CONFIG_MODULE_UNLOAD is not set
 # CONFIG_MODULE_FORCE_LOAD is not set
@@ -28,12 +28,12 @@ CONFIG_VIRTIO_CONSOLE=y
 CONFIG_VIRTIO_BLK=y
 
 # The memory balloon, for free page reporting only: a guest declared
-# generously hands back RAM it is not using, and the host discards it, so
-# the VMM's RSS follows what the guest actually uses.  PAGE_REPORTING is
-# the guest side of vmm/virtio_balloon.c; BALLOON_COMPACTION is a hidden
-# symbol VIRTIO_BALLOON selects, so it is not named here (kconfig_check
-# fails a fragment line kconfig does not write back).  CONFIG_MIGRATION
-# is already on in the base config.
+# generously hands back RAM it is not using, and the host discards it,
+# so the VMM's RSS follows what the guest actually uses.  PAGE_REPORTING
+# is the guest side of vmm/virtio_balloon.c; BALLOON_COMPACTION is a
+# hidden symbol VIRTIO_BALLOON selects, so it is not named here
+# (kconfig_check fails a fragment line kconfig does not write back).
+# The base config already has CONFIG_MIGRATION on.
 CONFIG_VIRTIO_BALLOON=y
 CONFIG_PAGE_REPORTING=y
 
@@ -44,36 +44,35 @@ CONFIG_PAGE_REPORTING=y
 CONFIG_FUSE_FS=y
 CONFIG_VIRTIO_FS=y
 
-# 9p was the other shared-fs transport; virtio-fs won, so the guest
-# carries no 9p driver or filesystem -- one fewer guest-to-host parser.
+# virtio-fs is the shared-fs transport, so the guest carries no 9p driver or
+# filesystem -- one fewer guest-to-host parser.
 # CONFIG_NET_9P is not set
 # CONFIG_9P_FS is not set
 
-# Volumes the host formats are XFS (the mkfs-here rule); the guest
-# needs the driver to mount /dev/vda.  ext4 stays in the base config
-# only to read a disk someone else formatted.
+# Volumes the host formats are XFS; the guest needs the driver to mount
+# /dev/vda.  ext4 stays in the base config only to read a disk someone else
+# formatted.
 CONFIG_XFS_FS=y
 CONFIG_VIRTIO_NET=y
 CONFIG_HW_RANDOM_VIRTIO=y
 
-# The GPU device the VMM offers with -G (vmm/virtio_gpu.c,
-# doc/design-vm-gpu.md): the guest's virtio-gpu driver and its KMS, so
-# a guest compositor draws into dumb buffers the VMM flushes into the
-# pixel window.  No fbdev emulation: nothing in the guest draws a
-# console on it.  DRM_KMS_HELPER and the rest come with the driver.
+# The GPU device the VMM offers with -G (vmm/virtio_gpu.c): the guest's
+# virtio-gpu driver and its KMS, so a guest compositor draws into dumb
+# buffers the VMM flushes into the pixel window.  No fbdev emulation:
+# nothing in the guest draws a console on it.  DRM_KMS_HELPER and the
+# rest come with the driver.
 CONFIG_DRM=y
 CONFIG_DRM_VIRTIO_GPU=y
 CONFIG_DRM_VIRTIO_GPU_KMS=y
 # CONFIG_DRM_FBDEV_EMULATION is not set
 # No Intel driver: no VM is given the display GPU whole on any path
-# (doc/gpu.md, the matrix: SR-IOV impossible, the display GPU never
-# VFIO's), so the base's i915 would bind nothing and cost 0.8 MB of each
-# Image (doc/design-gpu-compute.md, "What a box carries").
+# (SR-IOV impossible, the display GPU never VFIO's), so the base's i915
+# would bind nothing and cost 0.8 MB of each Image.
 # CONFIG_DRM_I915 is not set
-# What the guest's GPU stack rests on (doc/design-vm-guest-gpu.md): a
-# buffer as a descriptor, a fence as one, and kcmp, Mesa's second way to
-# tell two descriptors apart.  DRM selects all three today; stated so a
-# change of the base or of DRM's selects cannot drop them quietly.
+# What the guest's GPU stack rests on: a buffer as a descriptor, a fence
+# as one, and kcmp, Mesa's second way to tell two descriptors apart.  DRM
+# selects all three today; stated so a change of the base or of DRM's
+# selects cannot drop them quietly.
 # DMA_SHARED_BUFFER has no prompt: the select is what writes it back.
 CONFIG_DMA_SHARED_BUFFER=y
 CONFIG_SYNC_FILE=y
@@ -158,13 +157,12 @@ CONFIG_USER_NS=y
 # CONFIG_INPUT_JOYDEV is not set
 # CONFIG_VGA_CONSOLE is not set
 # CONFIG_FB is not set
-# The VM's PCI bus (doc/design-vm-pci.md) offers modern virtio functions
-# alone, device ids from 0x1040, and none of them is ever hot-plugged:
-# the legacy virtio-pci driver binds only ids 0x1000 to 0x103f, and PCI
-# hot-plug has no slot.  VIRTIO_PCI_LIB_LEGACY is the legacy driver's
-# library and goes with it.  VIRTIO_PCI_ADMIN_LEGACY stays: it is the
-# modern driver's own (default y, no prompt, it depends on VIRTIO_PCI
-# alone on x86), so it is not named.
+# The VM's PCI bus offers modern virtio functions alone, device ids from
+# 0x1040, and none of them is ever hot-plugged: the legacy virtio-pci driver
+# binds only ids 0x1000 to 0x103f, and PCI hot-plug has no slot.
+# VIRTIO_PCI_LIB_LEGACY is the legacy driver's library and goes with it.
+# VIRTIO_PCI_ADMIN_LEGACY stays: it is the modern driver's own (default y, no
+# prompt, it depends on VIRTIO_PCI alone on x86), so it is not named.
 # CONFIG_VIRTIO_PCI_LEGACY is not set
 # CONFIG_VIRTIO_PCI_LIB_LEGACY is not set
 # CONFIG_HOTPLUG_PCI is not set

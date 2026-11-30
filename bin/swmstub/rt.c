@@ -196,7 +196,7 @@ strcmp(const char *a, const char *b)
  * is weak it could be replaced at link time, so the compiler cannot
  * prove the call has no effect on the buffer and must keep the memset.
  * libkeys wipes all key material through this symbol; in the stub, so
- * does the password.  (Verified not elided at -O2 in the PE build.)
+ * does the password.
  */
 __attribute__((weak)) void __explicit_bzero_hook(void *, size_t);
 

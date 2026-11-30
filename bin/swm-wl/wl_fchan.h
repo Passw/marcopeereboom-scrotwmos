@@ -15,13 +15,12 @@
  */
 
 /*
- * wl_fchan -- dom0's end of a VM's frame channel
- * (doc/design-vm-frames.md): the EXPORT dom0 sends its vmm-gfx for a
- * BUF_ADD that names a resource, and every check on the reply before its
- * descriptor meets fbuf_check.  One EXPORT is out at a time; while it is,
- * the caller reads none of the VM's bus.  No wlroots and no event loop
- * here: the caller watches the descriptor and keeps the timer, so a test
- * can drive both ends.
+ * wl_fchan -- dom0's end of a VM's frame channel: the EXPORT dom0 sends
+ * its vmm-gfx for a BUF_ADD that names a resource, and every check
+ * on the reply before its descriptor meets fbuf_check.  One EXPORT is
+ * out at a time; while it is, the caller reads none of the VM's bus.
+ * No wlroots and no event loop here: the caller watches the descriptor
+ * and keeps the timer, so a test can drive both ends.
  */
 
 #ifndef WL_FCHAN_H

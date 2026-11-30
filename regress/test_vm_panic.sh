@@ -17,13 +17,13 @@
 
 #
 # test_vm_panic.sh -- a guest's panic ends the VM while its console is
-# busy (doc/design-vm-pci.md, decision 14; kernel/patches/0004).  The
-# guest-std blob boots, said to be the tree's (-B), so its console is
-# hvc0, with an initramfs of one program, regress/panic_client.c as
-# /init, on 8 vcpus: a child writes to hvc0 without pause and PID 1
-# ends, so the kernel panics with another CPU in the console driver's
-# send.  panic=-1 must end the VM, exit 4, the guest asking to reboot,
-# inside the -t bound, whose expiry is exit 0.
+# busy (kernel/patches/0004).  The guest-std blob boots, said to be
+# the tree's (-B), so its console is hvc0, with an initramfs of one
+# program, regress/panic_client.c as /init, on 8 vcpus: a child writes
+# to hvc0 without pause and PID 1 ends, so the kernel panics with
+# another CPU in the console driver's send.  panic=-1 must end the VM,
+# exit 4, the guest asking to reboot, inside the -t bound, whose
+# expiry is exit 0.
 #
 #   1. Five boots, our stdout read as it comes: each exits 4, each log
 #      has the panic's line, and each has /init's first line, which it

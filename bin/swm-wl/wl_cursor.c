@@ -15,10 +15,10 @@
  */
 
 /*
- * wl_cursor.c -- the pointer's shape and its tag (doc/design-gfx-all-vm.md,
- * "The trusted path", decision 8).  Beside the arrow dom0 draws a tag: the
- * first two letters of the session that has the keyboard, on a color of
- * a fixed palette by the session's slot, the configured sessions' order.
+ * wl_cursor.c -- the pointer's shape and its tag, the trusted path.
+ * Beside the arrow dom0 draws a tag: the first two letters of the
+ * session that has the keyboard, on a colour of a fixed palette by the
+ * session's slot, the configured sessions' order.
  * Both go in the one buffer the cursor plane shows, which the screen
  * cannot draw on, so the tag names who takes the keys even when the
  * screen draws a false border or one session's pixels in another's box.

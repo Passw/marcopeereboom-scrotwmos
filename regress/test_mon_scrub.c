@@ -16,10 +16,10 @@
 
 /*
  * test_mon_scrub -- the monitor's hand-off of a held GPU
- * (lib/libsession/mon_scrub.c, doc/design-gpu-handoff.md), on a fake
- * sysroot whose writes a fake kernel takes, a fake clock, a fake VFIO,
- * and real take, probe and hold children: the order, each reason, the
- * deadlines, the hold, the states, the alerts, F9's words.
+ * (lib/libsession/mon_scrub.c), on a fake sysroot whose writes a fake
+ * kernel takes, a fake clock, a fake VFIO, and real take, probe and
+ * hold children: the order, each reason, the deadlines, the hold, the
+ * states, the alerts, F9's words.
  */
 
 #define _GNU_SOURCE	/* mkdtemp, symlink, nftw */
@@ -1762,7 +1762,7 @@ test_pick(void)
 	    "guest is named a GPU, the net VM its NIC");
 
 	/*
-	 * The uplink F5 and the alert name: a NUC's Wi-Fi scanned before
+	 * The uplink F5 and the alert name: a box's Wi-Fi scanned before
 	 * its wired, both on the network row that is not measured.
 	 */
 	box_of(&box, fn, 3);
@@ -2331,7 +2331,7 @@ wake_cut(const struct mon_sleep_wake *wk)
 #define WAKE_PCH	"bus/pci/devices/0000:00:14.0"
 
 /*
- * Wake off for a sleep, the NUC's shape: the PCH xHCI 14.0 with a
+ * Wake off for a sleep, a small PC's shape: the PCH xHCI 14.0 with a
  * keyboard (1-2), a mouse (1-5), the sleep button's HID (1-3), a stick
  * (1-4) and a Bluetooth adapter (1-7); the Thunderbolt xHCI 0d.0 with
  * its root hub (usb3) and nothing on it; a root port (1c.4), the Wi-Fi
@@ -2607,7 +2607,7 @@ static const struct mon_nicm_ops	nicm_ops = {
 	.box = nicm_box_id,
 };
 
-/* A GPU and the NUC's I225, the I225 on the network row not measured. */
+/* A GPU and an I225 NIC, the I225 on the network row not measured. */
 static void
 nicm_box(struct dev_box *box, struct gpu_fn *fn)
 {

@@ -142,9 +142,9 @@ spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 
 	/*
 	 * wayland_setenv's lines and the display sockets: the child's, not
-	 * the compositor's env (39e3155); without the sockets an autorun
-	 * client connects to whatever wayland-0 is, the outer compositor
-	 * when this one is nested.  Before _SWM_WS and the token, which win.
+	 * the compositor's env; without the sockets an autorun client
+	 * connects to whatever wayland-0 is, the outer compositor when this
+	 * one is nested.  Before _SWM_WS and the token, which win.
 	 */
 	child_begin();
 

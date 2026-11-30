@@ -50,17 +50,17 @@ PANIC=0004-virtio_console-a-panic-waits-a-bounded-time.patch
 SHUTDOWN=0005-virtio_console-the-console-port-kept-at-shutdown.patch
 BOOTWAIT=0006-virtio_console-the-console-port-waited-for-at-boot.patch
 # What it gives the monitor: every hang named by the live process that
-# made the context, or by no one (doc/design-gpu-blame.md).
+# made the context, or by no one.
 BLAME=0007-i915-a-GPU-hang-names-the-live-process.patch
 # What it gives a guest with a whole NVIDIA GPU: NVIDIA's open driver,
 # grafted at drivers/gpu/nvidia-open by the Makefile, built
-# in after drm/ (doc/design-vfio-copyout.md, decision 1).
+# in after drm/.
 NVHOOK=0011-gpu-NVIDIA-s-open-driver-built-in-after-drm.patch
 # What it gives every kernel on a CPU with ITS: its thunk pages
 # read-only once written, with no modules (no W+X pages).
 ITS_ROX=0012-x86-ITS-thunk-pages-read-only-with-no-modules.patch
 # What it gives a guest with a whole GPU: the card alive after a host's
-# suspend-to-idle, where D3 kills its firmware (doc/design-gpu-handoff.md).
+# suspend-to-idle, where D3 kills its firmware.
 VFIO_S2IDLE=0013-vfio-pci-a-held-device-stays-in-D0-through-suspend-to-idle.patch
 # What it gives the build: zstd at the level the build asks, not kbuild's
 # -19 and -22, which cost minutes for a large initramfs.

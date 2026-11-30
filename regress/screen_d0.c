@@ -16,7 +16,7 @@
 
 /*
  * screen_d0 -- dom0 to a screen VM on the host's GPU, as swm-wl is to it
- * (wl_screen.c; doc/design-gfx-all-vm.md), for test_vm_gpu.sh: one
+ * (wl_screen.c), for test_vm_gpu.sh: one
  * output of SCREEN_D0_W x SCREEN_D0_H on the linear modifier alone, so
  * its frames read back; a buffer of the host's GPU, linear, filled with
  * one color, imported into the screen's vmm-gfx on its import channel

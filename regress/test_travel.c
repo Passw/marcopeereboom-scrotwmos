@@ -16,8 +16,7 @@
 
 /*
  * test_travel -- time travel on the installed box, end to end, through
- * its home's points and a USB backup place (doc/design-timemachine.md,
- * doc/design-timemachine-place.md, "Tests"): ten boots of a copy of a
+ * its home's points and a USB backup place: ten boots of a copy of a
  * disk the install proof laid down, each an hour after the last by the
  * guest's clock (qemu_console --rtc: no kvmclock, the CMOS clock set) and
  * none on a network, so no NTP steps it back.  Each boot of the first
@@ -84,9 +83,9 @@
  *   root      boot 28 with the place in: ab's root copied after its home
  *             and the share's, beside ab's in its directory root, and
  *             place list --root lists it
- *   esp       (doc/design-points-later.md, F) a copy of the disk, its
- *             ESP's head zeroed, made again from its twin by swmtool esp
- *             restore (no password), and booted (30)
+ *   esp       a copy of the disk, its ESP's head zeroed, made again
+ *             from its twin by swmtool esp restore (no password), and
+ *             booted (30)
  *   nfs       the rig's network (regress/netplace.c): the
  *             NFS server on its bridge, the box's uplink on tap1 leased
  *             by dhcp_serve (no time server: the clock stays the test's),
@@ -114,7 +113,7 @@
  *   sameback  the nfs disk takes its own place's copy of 18 back, older
  *             than its home.  25: the first point is that copy, copies go
  *             on, and the disk's points are still there, 19's as it was
- *   dr        (doc/design-points-later.md, F; swmtool.8, "A dead box, a
+ *   dr        (swmtool.8, "A dead box, a
  *             new box") the nfs disk the dead box, copies of the second
  *             install made before newbox boots it the new one.  Its
  *             phrase written down off the dead box (place phrase, on a
@@ -591,10 +590,10 @@ place_init(void)
 }
 
 /*
- * nfs: the rig's network, dhcp_serve on its bridge, the
- * place's address forwarded to the server.  The process enters the
- * rig's network namespace (netplace_up): the last legs' alone.  0; 1 no
- * server image (make -C regress netplace-vm); -1 failed.
+ * nfs: the rig's network, dhcp_serve on its bridge, the place's address
+ * forwarded to the server.  The process enters the rig's network
+ * namespace (netplace_up): the last legs' alone.  0; 1 no server image
+ * (make -C regress netplace-vm); -1 failed.
  */
 #define NFS_ADDR	"nfs:198.51.100.2:/"
 #define NFS_PATH	"n"		/* the export's NFS directory */
@@ -1378,8 +1377,8 @@ want_text(int k, const int *pressed, char *out, size_t len)
 }
 
 /*
- * boot k's point holds the home as the boot left it: its power-down point
- * (doc/design-points-later.md, E), its own press in it.  A boot cut
+ * boot k's point holds the home as the boot left it: its power-down point,
+ * its own press in it.  A boot cut
  * (boot 7) has none and pressed nothing.  Why not, or "".
  */
 static void
@@ -2187,7 +2186,6 @@ esp_why(char *why, size_t len)
 
 	why[0] = '\0';
 	(void)snprintf(copy, sizeof(copy), "%s/esp.img", w);
-	(void)snprintf(out, sizeof(out), "%s/esp-restore.out", outdir);
 	if (disk_copy(img, copy) != 0 || attach(copy, 0, loop,
 	    sizeof(loop)) != 0) {
 		(void)snprintf(why, len, "no copy of the disk, or no loop");
@@ -2742,10 +2740,10 @@ main(int argc, char *argv[])
 	    why[0] != '\0' ? ": " : "", why);
 
 	/*
-	 * quiesce (doc/design-points-later.md, A1): a boot a minute before
-	 * its hour, the place out.  The hour passes with vm1's guest up:
-	 * its point then is taken quiesced, its PID 1 freezing its root
-	 * for the clone and thawing it after.
+	 * quiesce: a boot a minute before its hour, the place out.  The
+	 * hour passes with vm1's guest up: its point then is taken
+	 * quiesced, its PID 1 freezing its root for the clone and
+	 * thawing it after.
 	 */
 	boot(QZ_BOOT, WORLD, pass1, "session ab: launched", 1,
 	    (const char *[]){ "--until", "session vm3: launched", "--until",
@@ -2760,9 +2758,9 @@ main(int argc, char *argv[])
 	    "up: its point taken frozen, clean, the guest thawed after%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/*
-	 * root (doc/design-points-later.md, D): a boot with the place in,
-	 * the copies of ab's home and the share first, then ab's root's,
-	 * beside ab's in its directory root; place list --root lists it.
+	 * root: a boot with the place in, the copies of ab's home and
+	 * the share first, then ab's root's, beside ab's in its
+	 * directory root; place list --root lists it.
 	 */
 	boot(ROOT_BOOT, WORLD, pass1, "session ab: launched", 0,
 	    /*
@@ -2785,9 +2783,9 @@ main(int argc, char *argv[])
 	    why[0] != '\0' ? ": " : "", why);
 
 	/*
-	 * esp (doc/design-points-later.md, F): a copy of the disk, its ESP's
-	 * head zeroed (a dead FAT, the store whole), made again from its twin
-	 * in rescue's way (swmtool esp restore, no password), and booted.
+	 * esp: a copy of the disk, its ESP's head zeroed (a dead FAT, the
+	 * store whole), made again from its twin in rescue's way (swmtool
+	 * esp restore, no password), and booted.
 	 */
 	esp_why(why, sizeof(why));
 	tally_check(why[0] == '\0', "esp: a dead ESP made again from its twin, "

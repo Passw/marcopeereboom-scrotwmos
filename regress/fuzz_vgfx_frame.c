@@ -16,7 +16,7 @@
 
 /*
  * fuzz_vgfx_frame -- libFuzzer harness for vmm-gfx's frame channel
- * (bin/vmm-gfx/gfx.c, vmm/vgpu_frame.h; doc/design-vm-frames.md):
+ * (bin/vmm-gfx/gfx.c, vmm/vgpu_frame.h):
  * vgf_check, and the compositor's bytes to the server's export, between
  * the VMM's creates and unrefs of the blobs they name, on the fake
  * virglrenderer and vkr of regress/vgfx_virgl.c.  fuzz_vgfx_wire fuzzes

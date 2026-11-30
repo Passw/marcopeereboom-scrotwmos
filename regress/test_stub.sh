@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The M6 EFI boot stub unlocks a real keys.wrap under real firmware.
+# The EFI boot stub unlocks a real keys.wrap under real firmware.
 #
 # We build swmstub.efi (freestanding gcc + freestanding libkeys -> ld
 # i386pep -> PE32+ EFI app, no gnu-efi), write a keys.wrap fixture with
@@ -108,8 +108,8 @@ export SWM_CONFDIR="$WORK/conf"
 mkdir -p "$WORK/esp/EFI/BOOT"
 cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 # mkkeys writes keys.wrap AND drops the payload at this world's derived
-# boot-blob filename (plaintext, this slice), so the stub finds the same
-# name it computes from the master.
+# boot-blob filename (plaintext), so the stub finds the same name it
+# computes from the master.
 "$MKKEYS" "$WORK/esp/keys.wrap" "$TEST_USER" "$TEST_PASS" "$PAYLOAD" \
 	> "$WORK/mkkeys.log" \
 	|| { fail "mkkeys could not write the keys.wrap fixture"; tally_done; }

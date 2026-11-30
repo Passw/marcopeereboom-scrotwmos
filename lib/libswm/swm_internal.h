@@ -225,16 +225,15 @@ struct swm_color {
 /*
  * Session class (the tier).  Default is an ordinary session with a
  * private disk; a template updates a shared image under the monitor's
- * one-writer lock.  The other tiers named in doc/arch.html (pet,
- * disposable, native) are not implemented yet and are refused.
+ * one-writer lock.  The other tiers (pet, disposable, native) are not
+ * implemented yet and are refused.
  */
 #define SWM_SESSION_CLASS_NONE		0
 #define SWM_SESSION_CLASS_TEMPLATE	1
 
 /*
  * What a VM takes a held GPU for, session_gpu (match SESSION_GPU_* in
- * session.h): none, its desktop drawn on it, or that and computing on it
- * (doc/design-gpu-compute.md, decision 1).
+ * session.h): none, its desktop drawn on it, or that and computing on it.
  */
 #define SWM_SESSION_GPU_NONE		0
 #define SWM_SESSION_GPU_GRAPHICS	1
@@ -1061,7 +1060,7 @@ int		swm_started(void);
 
 /*
  * The backend's: what libswm asks of the display as it changes state,
- * each defined by every program that links libswm (doc/arch.html).
+ * each defined by every program that links libswm.
  */
 /* A window's stacking layer may have changed (swm-x11 caches it). */
 void	update_win_layer(struct swm_win *);

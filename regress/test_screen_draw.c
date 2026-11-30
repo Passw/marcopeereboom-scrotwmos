@@ -15,8 +15,8 @@
  */
 
 /*
- * test_screen_draw -- the screen's scene executor (decision 4,
- * bin/scrotwmd/screen_draw.c) on wlroots' pixman renderer, sources in
+ * test_screen_draw -- the screen's scene executor
+ * (bin/scrotwmd/screen_draw.c) on wlroots' pixman renderer, sources in
  * shared memory: a SCENE of known sources and rectangles gives the
  * expected pixels, with each transform, opacity, filter mode and the
  * opaque flag; a source's new pixels are drawn at its damage; each

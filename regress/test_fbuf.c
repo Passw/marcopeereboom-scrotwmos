@@ -498,7 +498,7 @@ states(void)
 }
 
 
-/* The cases the first review named. */
+/* Edge cases: removal, refused serials, epochs, the rate bucket, copies. */
 static void
 more(void)
 {
@@ -612,11 +612,11 @@ unfile(const char *dir, int fd)
 }
 
 /*
- * The buffers dom0 gave (minor 7, bound 3): the file count read from a
- * dma-buf's info, the first count line only, a name's never; a buffer
- * live while dom0 holds its serial or another holds the dma-buf, a count
- * not read counting live; the rest closed and forgotten; at most
- * FBUF_GIVEN kept; every one closed when the session goes.
+ * The buffers dom0 gave: the file count read from a dma-buf's info, the
+ * first count line only, a name's never; a buffer live while dom0 holds
+ * its serial or another holds the dma-buf, a count not read counting
+ * live; the rest closed and forgotten; at most FBUF_GIVEN kept; every one
+ * closed when the session goes.
  */
 static void
 given(void)
@@ -696,10 +696,10 @@ given(void)
 }
 
 /*
- * A release waits for the plane (doc/design-dom0-scanout.md): a buffer
- * something still holds once dom0 has left it stays owed, the others
- * go; let go, it goes at the next take; freed while owed, owed nothing;
- * the session gone, nothing owed, and no busy asked of a freed buffer.
+ * A release waits for the plane: a buffer something still holds once
+ * dom0 has left it stays owed, the others go; let go, it goes at the next
+ * take; freed while owed, owed nothing; the session gone, nothing owed,
+ * and no busy asked of a freed buffer.
  */
 static void
 plane(void)
@@ -738,7 +738,7 @@ plane(void)
 	    "buffer");
 }
 
-/* --- dom0's layout and its make (decision 16) ------------------------- */
+/* --- dom0's layout and its make -------------------------------------- */
 
 static void
 layout(void)

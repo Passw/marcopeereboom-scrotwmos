@@ -16,7 +16,7 @@
 
 /*
  * test_mon_hang -- GPU hang blame's parser and join
- * (lib/libsession/mon_hang.c; doc/design-gpu-blame.md, "Tests").
+ * (lib/libsession/mon_hang.c).
  * The fixture records in regress/mon_hang/ are built from Linux 7.3's
  * printk formats with kernel/patches/0007, each headed with the source
  * lines it comes from; the records the hardware legs copy from a Rocket Lake desktop and
@@ -218,7 +218,7 @@ test_device(void)
 	    "text of amdgpu: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1, t, DICT);
 	tally_check(mon_hang_parse(buf, n, ADDR, "xe", &r) == MON_HANG_NONE,
-	    "a display GPU on xe: no form known (decision 11)");
+	    "a display GPU on xe: no form known");
 	n = rec(buf, sizeof(buf), 5, 1,
 	    "i915 0000:00:03.0: [drm] vmm-gfx[4321] context reset due to GPU "
 	    "hang", DICT);
@@ -689,8 +689,8 @@ test_owner(void)
 	    "grace: 65 reaps, the oldest gone");
 
 	/*
-	 * The screen VM's vmm-gfx (doc/design-gfx-all-vm.md, "Hangs"): its
-	 * pid, its cgroup with its Tgid:, the grace table's SCREEN_NAME.
+	 * The screen VM's vmm-gfx: its pid, its cgroup with its Tgid:,
+	 * the grace table's SCREEN_NAME.
 	 */
 	memset(&g, 0, sizeof(g));
 	screen_gfx = 5000;

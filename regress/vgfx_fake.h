@@ -16,14 +16,14 @@
 
 /*
  * vgfx_fake -- a fake vmm-gfx, the VMM's GPU peer where the real one is
- * not (doc/design-vm-gpu.md): the vgpu_wire.h messages,
+ * not: the vgpu_wire.h messages,
  * spoken from the other end of the VMM's -R socket.  test_vgpu, the
  * fuzzers and check-vm's host process use it.
  *
  * Every message it reads, it reads with recvmsg and room for a
  * descriptor, from an end that takes them: a VMM that sent one would be
  * caught, so each read is a proof that the VMM sends none.  It answers a
- * MAP as vmm-gfx does (doc/design-vmm-gfx.md): a memfd of the
+ * MAP as vmm-gfx does: a memfd of the
  * blob's size, sealed against shrinking and growing, beside an OK
  * MAP_REPLY; and when the blob is unref'd it says the memfd's last word,
  * which the guest wrote through its mapping.

@@ -15,8 +15,8 @@
  */
 
 /*
- * wl_f12.h -- F12 settings' rows and keys (doc/design-settings.md), with
- * no compositor in them: wl_panel.c draws them and takes the keys.
+ * wl_f12.h -- F12 settings' rows and keys, with no compositor in them:
+ * wl_panel.c draws them and takes the keys.
  *
  * The body: a failed save's line and a blank first, when there is one;
  * then POINTER and its six rows, a blank, KEYBOARD and its two.  + and -

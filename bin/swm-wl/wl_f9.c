@@ -103,7 +103,7 @@ f9_give(struct f9_dev *d, int n, int at, const char *who)
 }
 
 /*
- * Network function d's measure (doc/design-nic-measure.md): NET_STATUS
+ * Network function d's measure: NET_STATUS
  * ns's of this card, its step; else none run, h's reason UNMEASURED.
  */
 static void
@@ -865,7 +865,7 @@ f9_dgpu(struct f9_detail *d, const struct helper_gpu *h)
 			f9_dadd(d, gate, "%s", gpu_checks[k].unproven);
 			gate = "";
 		}
-	/* The hand-off's words (doc/design-gpu-handoff.md), a part a line. */
+	/* The hand-off's words, a part a line. */
 	gpu_hand_status_line(h, w, sizeof(w));
 	f9_dsplit(d, "cycle", w);
 }

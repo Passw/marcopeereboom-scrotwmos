@@ -425,7 +425,6 @@ _Static_assert(sizeof(struct vgpu_ctrl_hdr) == 24 &&
  * VERSION_1 high-word bit.  Queue 0 is hiprio (FORGET/INTERRUPT), the
  * rest are request queues; we model exactly one request queue.
  */
-#define VFS_CFG_TAG		0	/* char tag[36], from R_CONFIG */
 #define VFS_CFG_TAG_LEN		36
 #define VFS_CFG_NUM_QUEUES	36	/* u32 num_request_queues */
 

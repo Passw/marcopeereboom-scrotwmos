@@ -616,8 +616,8 @@ wpa_id(const char *re)
  * and network with it, and the card down, so it neither scans nor
  * answers; its end reaped quietly (guest_wifi_reaped).  The router's
  * uplink on the card loses its carrier, and the wired takes over
- * (uplink_pick).  The net VM's word: the dom0 holding the card off
- * itself is the monitor's, not handled here.
+ * (uplink_pick).  This is the net VM's word only.
+ * XXX the monitor does not hold the card off from dom0.
  */
 static void
 radio_off(struct guest_wifi *w)

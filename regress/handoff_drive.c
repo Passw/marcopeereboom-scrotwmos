@@ -16,7 +16,7 @@
 
 /*
  * handoff_drive -- the outer VM's /init for test_handoff_boot.sh (make
- * check-handoff; doc/design-gpu-handoff.md, "Tests", the probe legs).
+ * check-handoff).
  * Never shipped.  As PID 1 it holds the GPUs as the dom0's PID 1 does
  * (device_gpu_hold), runs the gate (device_gpu_gate), then the monitor's
  * hand-off cycle (lib/libsession/mon_scrub.c) on each held GPU the test
@@ -214,7 +214,7 @@ static const struct mon_scrub_ops	hd_ops = {
 };
 
 /*
- * The guest legs (doc/design-gpu-handoff.md, "Tests"): the ready
+ * The guest legs: the ready
  * GPU named for a guest, its gate read again, the tree, the give; a
  * guest VMM launched on its descriptors with the tree's guest-std,
  * here an image whose /init idles (l2_idle.c); killed after HD_GUEST_S;

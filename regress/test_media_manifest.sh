@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The media's manifest and its signature (doc/building.md, "Manifest"),
+# The media's manifest and its signature,
 # the top Makefile's rules made on a scratch directory: an image, a
 # release, the two roots' manifests and a version stand in for the build's
 # (make -o: held, not made); the build host's tools this host's, the

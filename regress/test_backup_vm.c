@@ -16,8 +16,7 @@
 
 /*
  * test_backup_vm -- ttvm for real, and the corners that can
- * lose or corrupt a copy (make check-backup-vm;
- * doc/design-timemachine-place.md, "Tests"): swm-vmm booting the signed
+ * lose or corrupt a copy (make check-backup-vm): swm-vmm booting the signed
  * backup image in its ttvm mode, a place on its disk (an XFS image
  * made here, with a file of the owner's on it), a point on its
  * read-only disk, and dom0's end of the bus driven as the copy child
@@ -54,11 +53,9 @@
 #endif
 
 #include "lib/libsession/backup_vm.h"
-#include "e2e.h"
 #include "lib/libsession/mon_points.h"
 #include "regress/e2e.h"
 #include "regress/tally.h"
-#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>

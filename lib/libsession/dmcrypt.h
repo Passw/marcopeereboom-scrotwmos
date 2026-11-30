@@ -74,7 +74,7 @@ struct dmcrypt {
  *
  * An `ifd` opened O_RDONLY maps read-only: the loop with LO_FLAGS_READ_ONLY,
  * the table loaded with DM_READONLY_FLAG, so no write reaches the file (a
- * home's point, doc/design-timemachine.md).
+ * home's point).
  *
  * `key` is `keylen` raw bytes (64 for aes-256-xts); for a LUKS2 image it is the
  * VOLUME key.  `data_offset` is the device start sector of the plaintext data:
@@ -163,10 +163,9 @@ int	dmcrypt_suspended(const char *name);
 /*
  * The key of name, a crypt mapping whose key is in its table (one
  * dmcrypt_open or cryptsetup --disable-keyring made), len bytes, into
- * key: its live root's, the one place byol keeps it while it runs
- * (doc/design-byol-timetravel.md, decision 6).  The ioctl's buffer
- * wiped, key too on a failure; the caller wipes it at last use.  0, or
- * -1.
+ * key: its live root's, the one place byol keeps it while it runs.
+ * The ioctl's buffer wiped, key too on a failure; the caller wipes it
+ * at last use.  0, or -1.
  */
 int	dmcrypt_key_read(const char *name, uint8_t *key, size_t len);
 

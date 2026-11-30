@@ -16,7 +16,7 @@
 
 /*
  * test_guest_frame -- a VM's scrotwmd sending its frames as dma-bufs
- * (bin/scrotwmd/guest_frame.c, doc/design-vm-frames.md), on fakes of the
+ * (bin/scrotwmd/guest_frame.c), on fakes of the
  * guest's DRM: libdrm's PRIME import, VIRTGPU_RESOURCE_INFO and handle
  * close are played here, and a fence is a pipe, readable once it
  * signals, as a sync file is.  dma-buf mode on rdev 0, on native

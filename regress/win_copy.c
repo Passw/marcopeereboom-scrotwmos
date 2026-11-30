@@ -15,8 +15,8 @@
  */
 
 /*
- * win_copy -- the guest's /init in test_vm_gpu.sh's window leg
- * (doc/design-vfio-copyout.md, "Tests"; Risk 4): a VM with no GPU
+ * win_copy -- the guest's /init in test_vm_gpu.sh's window leg: a VM
+ * with no GPU
  * device copies its frames into the pixel window through /dev/mem, so
  * that copy must cost what a copy into RAM costs.  It maps the window
  * as fb_open does (bin/scrotwmd/guest.c: swm_fb= from the command line,

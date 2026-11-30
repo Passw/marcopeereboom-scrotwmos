@@ -2380,14 +2380,6 @@ out:
 	return (rv);
 }
 
-const char *
-e2e_ntoa(uint32_t a, char *buf, size_t len)
-{
-	(void)snprintf(buf, len, "%u.%u.%u.%u", a >> 24 & 255, a >> 16 & 255,
-	    a >> 8 & 255, a & 255);
-	return (buf);
-}
-
 /* The supervisor's state file; "" outside a supervised run. */
 static char	state_path[1024];
 /* The supervisor's kept copy of what it and the run said; -1 none. */

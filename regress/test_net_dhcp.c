@@ -480,7 +480,7 @@ test_parse(void)
 	OPTS(HEAD, 42, 4, 10, 9, 0, 123, 255);
 	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0 && rp.nntp == 1 &&
 	    rp.ntp[0] == ip4("10.9.0.123"),
-	    "parse: one time server (option 42, 3d) is read");
+	    "parse: one time server (option 42) is read");
 	OPTS(HEAD, 42, 20, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4,
 	    5, 5, 5, 5, 255);
 	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0 &&
@@ -734,10 +734,10 @@ stub_apply(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
 }
 
 /*
- * The router's rules before a lease's address (apply): a
- * refusal refuses the lease, nothing applied; taken, the address is
- * tried after it -- on a NIC that does not exist that fails, which it
- * could not do first; a renewal and a LOST call no rules.
+ * The router's rules before a lease's address (apply): a refusal
+ * refuses the lease, nothing applied; taken, the address is tried
+ * after it -- on a NIC that does not exist that fails, which it could
+ * not do first; a renewal and a LOST call no rules.
  */
 static void
 test_dispatch_apply(void)
@@ -972,10 +972,10 @@ test_holds(void)
 }
 
 /*
- * The up edge: net_dhcp_edge's table; the IFF_UP gate on a
- * reading; and net_dhcp_link against a socketpair end as the engine --
- * one LINK_UP an edge, the state kept with no engine, a full socket and a
- * gone engine each -1 at once, no SIGPIPE.
+ * The up edge: net_dhcp_edge's table; the IFF_UP gate on a reading; and
+ * net_dhcp_link against a socketpair end as the engine -- one LINK_UP an
+ * edge, the state kept with no engine, a full socket and a gone engine
+ * each -1 at once, no SIGPIPE.
  */
 static void
 test_link(void)

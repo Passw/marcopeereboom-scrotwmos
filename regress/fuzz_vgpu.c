@@ -15,8 +15,8 @@
  */
 
 /*
- * fuzz_vgpu -- libFuzzer harness for the GPU device (vmm/virtio_gpu.c,
- * doc/design-vm-gpu.md): the command parser, the 2D copy
+ * fuzz_vgpu -- libFuzzer harness for the GPU device (vmm/virtio_gpu.c):
+ * the command parser, the 2D copy
  * and the 3D front, driven through the device's registers as the guest's
  * kernel drives it.  Guest RAM and the pixel window each sit between
  * PROT_NONE guard pages, so a read or a copy one byte outside either

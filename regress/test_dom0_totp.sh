@@ -66,7 +66,7 @@
 #
 # The stub's halts before the prompt are check-stub's; the codes on the
 # screen need a boot, and the install's offer (totp_offer) a tty install:
-# both by hand (doc/design-dom0-tpm.md, "TOTP codes").
+# both by hand.
 #
 # usage: sh test_dom0_totp.sh <regress builddir> <swmstub.efi>  (root)
 

@@ -18,15 +18,13 @@
 #define _SESSION_MON_PROBE_H_
 
 /*
- * mon_probe -- the hand-off's probe of a held GPU (doc/design-gpu-handoff.md,
- * "The probe: the ROM and the attach"), the work of a child the monitor
- * forks on the take's container and group: the group's members; the
- * attach in an empty container (check 3); each function's device and
- * its reset flag, and the hot-reset probe (check 5); ATS Control, for the
- * log; where the ROM comes from; the ROM read through VFIO in 256-byte
- * reads into its digest, and the kernel's walk of it; the detach.  Its
- * answer is a fixed record.  VFIO's calls go through ops, a test's
- * fakes or the kernel's.
+ * mon_probe -- the hand-off's probe of a held GPU, the work of a child the
+ * monitor forks on the take's container and group: the group's members; the
+ * attach in an empty container (check 3); each function's device and its
+ * reset flag, and the hot-reset probe (check 5); ATS Control, for the log;
+ * where the ROM comes from; the ROM read through VFIO in 256-byte reads into
+ * its digest, and the kernel's walk of it; the detach.  Its answer is a fixed
+ * record.  VFIO's calls go through ops, a test's fakes or the kernel's.
  */
 
 #include <sys/types.h>

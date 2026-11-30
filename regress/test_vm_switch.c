@@ -17,21 +17,20 @@
 /*
  * test_vm_switch -- the switch, live, end to end: real sessions in a real
  * config under the root monitor.  A VM with no NIC first, then two VMs on
- * the switch (the second nat, which takes it when the net VM routes:
- * stage 5); the monitor starts the net VM's trunk -- swm-vmm -T on the netvm
+ * the switch (the second nat, which takes it when the net VM routes);
+ * the monitor starts the net VM's trunk -- swm-vmm -T on the netvm
  * kernel -- once a switch port is live, sends it each port, and hands the
  * compositor the trunk's bus, which relays the port plan: the trunk's
  * agent brings a port's VLAN up on its ADD, with the tag's gateway, and
  * none at boot.  The suite runs in L1 (test_vm_switch_boot.sh), the dom0
  * PID 1 of its own namespaces (e2e_child init), its log the kernel's,
  * after the stub's handoff and the install's NIC records (dom0_lay).
- * The uplink (3a, devroute): the box's NIC, qemu's e1000e, which the dom0
- * holds and gives whole to the trunk through VFIO; on its QEMU hub, the
- * servers' NIC, in a netns of the test's, with a DHCP server and a host
- * past it; the net VM holds a lease.  The router: each client
- * reaches that host through the net VM's NAT, and nothing else -- no
- * gateway, no other client, no LAN -- and a LAN host reaches neither
- * gateway nor client through the lease.  The
+ * The uplink: qemu's e1000e, which the dom0 holds and gives whole to the
+ * trunk through VFIO; on its QEMU hub, the servers' NIC, in a netns of
+ * the test's, with a DHCP server and a host past it; the net VM holds a
+ * lease.  The router: each client reaches that host through the net VM's
+ * NAT, and nothing else -- no gateway, no other client, no LAN -- and a
+ * LAN host reaches neither gateway nor client through the lease.  The
  * resolver: a client's is its gateway, and the net VM sends it on to
  * the config's net_dns, over the lease's dead one.  The time: the net
  * VM's ntpd asks the config's net_ntp, never the lease's server, and dom0
@@ -42,11 +41,11 @@
  * monitor gone, so is the trunk.  The server hands out a bad lease, which
  * PID 1 refuses, then none, then a good one.  Then the dom0 booted again:
  * the NIC whole to its trunk again, and the relay's deadline.  The
- * trunk's alerts.  Last, stage 4's own run: the uplink's carrier,
- * taken down and up by QEMU (set_link), under a flow that spans it, and
- * three flaps inside a minute.  Then stage 5's containers: a nat
- * container on the switch, its tap its port, beside a VM; then a nat
- * container alone, with no net VM, which gets no network.
+ * trunk's alerts.  Last, the uplink's carrier, taken down and up by QEMU
+ * (set_link), under a flow that spans it, and three flaps inside a
+ * minute.  Then the containers: a nat container on the switch, its tap
+ * its port, beside a VM; then a nat container alone, with no net VM,
+ * which gets no network.
  *
  * Read from the processes and the logs, never from counts.  A pid read
  * from a log is only a candidate (a guest writes that log too): it is
@@ -56,63 +55,61 @@
  * through the NAT); T124, a connect timed out (the net VM's rules drop,
  * and send no ICMP).
  *
- * Its rows: the C port of test_vm_switch.sh's, the shell's line beside
- * each it kept, then 4a's, stage 4's and stage 5's containers'.  Row,
- * line, function, what is read:
+ * Its rows: row, function, what is read:
  *
- *   1  :451  run1   the monitor's caps: no CAP_SYS_TIME, the test's init line
- *   2  :616  run1   the tags' lines; none for vmnone
- *   3  :626  run1   one "trunk: started", after the first port's line
- *   4  :646  run1   the trunk's ppid, comm, uids, argv
- *   5  :662  run1   READY, eth0.2 and .3 up, no other tag
- *   6  :678  run1   the first client's -N, its kernel's ipaddr=
- *   7  :687  run1   the second's
- *   8  :696  run1   each port's switch end: monitor and trunk alone
- *   9  :708  run1   the control pair; the trunk's five sockets
- *  10  :730  run1   the trunk's bus: trunk and compositor alone
- *  11  :743  run1   not dumpable, with its control
- *  12  :1730 run1   each VMM in an empty root of its own
- *  13-16 :762 run1  the probe: nat=R, gw/wh T124, x T124, lan T124
- *  17  :797  run1   the MACs
- *  18-19 :811 run1  the second's probe: nat=R, gw and x T124
- *  20  :845  run1   swm_net= on the trunk's cmdline alone
- *  21  :862  run1   the uplink, the box's NIC, given whole: -A, -V
- *  22  :869  run1   the lease
- *  23  :876  run1   the lease present with the link's MAC
- *  24  :882  run1   the trunk stopped, the lease silent
- *  25  :891  run1   8 MiB counted; its host saw the lease
- *  26  :905  run1   net_dns on the cmdline and used; resolv bound
- *  27  :914  run1   a client resolves through its gateway
- *  28  :926  run1   a linked resolv.conf
- *  29  :936  run1   a LAN host through the lease: T124 both
- *  30  :947  run1   the uplink's VFIO group held by none
- *  31  :955  run1   the conntrack table fits
- *  32  :988  run1   net_ntp asked
- *  33  :999  run1   one 181 s STEP taken, none refused
- *  34  :1011 run1   an OFFSET clamped, none taken whole
- *  35  :1029 run1   a bad lease refused
- *  36  :1049 run1   no server, then a lease
- *  37  :1064 run1   swm-ntp on net_ntp again
- *  38  :1074 run1   a released port's end held by none
- *  39  :1089 run1   held, then DROPPED
- *  40  :1104 run1   down, then flushed
- *  41  :1114 run1   the first client still reaches out
- *  42  :1125 run1   a new trunk takes the live port
- *  43  :1146 run1   the NIC whole to the new trunk, a lease again
- *  44  :1157 run1   after the restart: tag 2 alone
- *  45  :1168 run1   the new trunk's sockets
- *  46  :1188 run1   the client through the new trunk
- *  47  :1198 run1   the agent took the plan alone
- *  48  :1208 run1   the trunk stopped: the slot held
- *  49  :1226 run1   a DROPPED read late, before the deadline
- *  50  :1252 run1   the monitor gone, the trunk ended by it
- *  51  :1274 run2   the dom0 again: a trunk, the NIC whole, its port
- *  52  :1379 run2   the trunk stopped: the slot held
- *  53  :1388 run2   no DROPPED by the deadline: killed, said, freed
- *  54  :1402 run2   the lease's time server asked by no one
- *  55-56    rows4a  ALERT_NET_KILLED on run 1's kills; ALERT_NET_KILL on
+ *   1       run1    the monitor's caps: no CAP_SYS_TIME, the test's init line
+ *   2       run1    the tags' lines; none for vmnone
+ *   3       run1    one "trunk: started", after the first port's line
+ *   4       run1    the trunk's ppid, comm, uids, argv
+ *   5       run1    READY, eth0.2 and .3 up, no other tag
+ *   6       run1    the first client's -N, its kernel's ipaddr=
+ *   7       run1    the second's
+ *   8       run1    each port's switch end: monitor and trunk alone
+ *   9       run1    the control pair; the trunk's five sockets
+ *  10       run1    the trunk's bus: trunk and compositor alone
+ *  11       run1    not dumpable, with its control
+ *  12       run1    each VMM in an empty root of its own
+ *  13-16    run1    the probe: nat=R, gw/wh T124, x T124, lan T124
+ *  17       run1    the MACs
+ *  18-19    run1    the second's probe: nat=R, gw and x T124
+ *  20       run1    swm_net= on the trunk's cmdline alone
+ *  21       run1    the uplink, the box's NIC, given whole: -A, -V
+ *  22       run1    the lease
+ *  23       run1    the lease present with the link's MAC
+ *  24       run1    the trunk stopped, the lease silent
+ *  25       run1    8 MiB counted; its host saw the lease
+ *  26       run1    net_dns on the cmdline and used; resolv bound
+ *  27       run1    a client resolves through its gateway
+ *  28       run1    a linked resolv.conf
+ *  29       run1    a LAN host through the lease: T124 both
+ *  30       run1    the uplink's VFIO group held by none
+ *  31       run1    the conntrack table fits
+ *  32       run1    net_ntp asked
+ *  33       run1    one 181 s STEP taken, none refused
+ *  34       run1    an OFFSET clamped, none taken whole
+ *  35       run1    a bad lease refused
+ *  36       run1    no server, then a lease
+ *  37       run1    swm-ntp on net_ntp again
+ *  38       run1    a released port's end held by none
+ *  39       run1    held, then DROPPED
+ *  40       run1    down, then flushed
+ *  41       run1    the first client still reaches out
+ *  42       run1    a new trunk takes the live port
+ *  43       run1    the NIC whole to the new trunk, a lease again
+ *  44       run1    after the restart: tag 2 alone
+ *  45       run1    the new trunk's sockets
+ *  46       run1    the client through the new trunk
+ *  47       run1    the agent took the plan alone
+ *  48       run1    the trunk stopped: the slot held
+ *  49       run1    a DROPPED read late, before the deadline
+ *  50       run1    the monitor gone, the trunk ended by it
+ *  51       run2    the dom0 again: a trunk, the NIC whole, its port
+ *  52       run2    the trunk stopped: the slot held
+ *  53       run2    no DROPPED by the deadline: killed, said, freed
+ *  54       run2    the lease's time server asked by no one
+ *  55-56    alerts  ALERT_NET_KILLED on run 1's kills; ALERT_NET_KILL on
  *                   run 2's deadline
- *  57-63    run3    stage 4c-2: the net VM's carrier edges, INIT-REBOOT,
+ *  57-63    run3    the net VM's carrier edges, INIT-REBOOT,
  *                   a flow across the outage, three flaps
  *  64       run4    a nat container on the switch, as tag 2, said
  *  65       run4    the monitor's tap and the trunk's tun fd: one file
@@ -127,8 +124,8 @@
  *  74       run5    no port, no trunk, no swmc link
  *  75       run5    its probe fails at once
  *
- * A baseline the shell took as a count is here a byte offset taken at the
- * same point; a wait is for a match past it.
+ * A baseline is a byte offset into the log; a wait is for a match past
+ * it.
  *
  * The swm-wl and swm-vmm under test run from a tree staged as the
  * appliance ships it (stage), so the monitor's trunk and the clients run
@@ -188,7 +185,7 @@
 #define PLAN		75
 #define PLAN_RUN1	50		/* rows 1-50 */
 #define PLAN_RUN2	4		/* rows 51-54 */
-#define PLAN_S4		7		/* rows 57-63 */
+#define PLAN_RUN3	7		/* rows 57-63 */
 #define PLAN_RUN4	9		/* rows 64-72 */
 #define PLAN_RUN5	3		/* rows 73-75 */
 #define PLAN_NICS	4		/* run6, NICS=3's run alone */
@@ -223,7 +220,6 @@
 #define NTPC		A4(10, 9, 0, 124)	/* net_ntp's */
 #define CGNAT		A4(100, 64, 0, 0)
 #define CGNAT_MASK	A4(255, 192, 0, 0)
-#define BULK_BYTES	8388608L
 
 static const uint8_t	upl_mac[6] = { 0x52, 0x54, 0x00, 0x3a, 0x00, 0x01 };
 /* The servers' NIC's, test_vm_switch_boot.sh's. */
@@ -256,8 +252,8 @@ static const uint8_t	srv_mac[6] = { 0x52, 0x54, 0x00, 0x3a, 0x00, 0x02 };
 			"awk \"{a[NR]=\\$1;s+=\\$1}END{print \\\"swmrtt\\\"," \
 			"a[1],int(s/NR),a[990],a[NR]}\""
 /*
- * Stage 5's: a container's probe (tag 2: its gateway .9; the VM, tag 1,
- * at .6), what it is, and the VM's probe of the container.
+ * A container's probe (tag 2: its gateway .9; the VM, tag 1, at .6),
+ * what it is, and the VM's probe of the container.
  */
 #define PROBEC_BODY	R_FN ";echo swmprobc nat=$(r 198.51.100.1 9) " \
 			"gw=$(r 100.64.0.9 3) x=$(r 100.64.0.6 3) " \
@@ -288,7 +284,7 @@ struct run {
 	int		 kmsg_end;	/* the relay's pipe, -1 none */
 	unsigned long long mon_start;
 	char		 sock[128];
-	size_t		 mark_kill;	/* before the kill 4a reads */
+	size_t		 mark_kill;	/* before the kill alerts() reads */
 };
 
 static struct {
@@ -932,10 +928,10 @@ upl_link(const char *what, char *out, size_t len)
 }
 
 /*
- * Whether the trunk holds the uplink whole (devroute: the box's NIC the
- * dom0 holds, given through VFIO): -A names the e1000e's address and -V
- * its group; the NIC on vfio-pci; its device descriptor the trunk's
- * alone.  1 or 0, *why the first check that failed.
+ * Whether the trunk holds the uplink whole (the NIC the dom0 holds, given
+ * through VFIO): -A names the e1000e's address and -V its group; the NIC
+ * on vfio-pci; its device descriptor the trunk's alone.  1 or 0, *why
+ * the first check that failed.
  */
 static int
 uplink_given(pid_t trunk, const char **why)
@@ -1892,7 +1888,7 @@ run1(void)
 	}
 
 	/*
-	 * 3d: a test's init is not the box's clock: it says so once,
+	 * A test's init is not the box's clock: it says so once,
 	 * and holds CAP_SYS_TIME (bit 25) in none of its five sets -- the
 	 * control: this process, its parent, holds it, so the monitor
 	 * dropped it.
@@ -2246,10 +2242,10 @@ run1(void)
 		show(RE_CMDLINE, 0, 6);
 
 	/*
-	 * The uplink (3a, 3b): the box's NIC, which the dom0 holds, given
-	 * whole to the trunk; the net VM holds a lease on it; the lease is
-	 * present on the LAN with the link's own MAC, and it is the net VM
-	 * that answers ARP -- stopped, it is silent; ...
+	 * The uplink: the NIC which the dom0 holds, given whole to the
+	 * trunk; the net VM holds a lease on it; the lease is present on
+	 * the LAN with the link's own MAC, and it is the net VM that
+	 * answers ARP -- stopped, it is silent; ...
 	 */
 	row();
 	if (!tally_check(seen(RE_GIVEN, 0) && uplink_given(tpid, &uw),
@@ -2350,11 +2346,11 @@ run1(void)
 		tally_detail("held by %d (-1: not read)", n);
 
 	/*
-	 * The net VM's conntrack table at its full count: 57344
-	 * entries of some 384 bytes, NET_NAT_CAP tuples of 96 in each of 32
-	 * clients' counts, 16384 buckets of 8 -- in half the memory its PID 1
-	 * says it has; and the table PID 1 wrote is that size, TIME_WAIT at
-	 * most 30 s.
+	 * The net VM's conntrack table at its full count: 57344 entries of
+	 * some 384 bytes, NET_NAT_CAP tuples of 96 in each of 32 clients'
+	 * counts, 16384 buckets of 8 -- in half the memory its PID 1 says it
+	 * has; and the table PID 1 wrote is that size, TIME_WAIT at most
+	 * 30 s.
 	 */
 	row();
 	need = (57344LL * 384 + 32LL * 1024 * 96 + 16384LL * 8) / 1024;
@@ -2688,8 +2684,8 @@ run2(void)
 	if (!ok || (f = conf_open("swm-boot2.conf")) == NULL) {
 		uplink_ns_close(uns2);
 		tally_fail("the second boot's uplink or config");
-		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor 4a's "
-		    "second");
+		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor its "
+		    "alert");
 		V.row += PLAN_RUN2;
 		return (0);
 	}
@@ -2703,8 +2699,8 @@ run2(void)
 	if (wm_start(&V.r2, "wm-boot2.log") != 0) {
 		tally_fail("the dom0 did not start again");
 		uplink_ns_close(uns2);
-		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor 4a's "
-		    "second");
+		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor its "
+		    "alert");
 		V.row += PLAN_RUN2;
 		return (0);
 	}
@@ -2783,24 +2779,24 @@ run2(void)
 }
 
 /*
- * 4a, read from the kept logs where their legs marked them: the trunk
- * killed by the test (run 1, twice) raises ALERT_NET_KILLED; the relay's
- * deadline (run 2) ALERT_NET_KILL.
+ * The trunk's alerts, read from the kept logs where their legs marked
+ * them: the trunk killed by the test (run 1, twice) raises
+ * ALERT_NET_KILLED; the relay's deadline (run 2) ALERT_NET_KILL.
  */
 static void
-rows4a(int run2_ran)
+alerts(int run2_ran)
 {
 	V.r = &V.r1;
 	row();
 	if (!tally_check(e2e_log_find(&V.r1.log, RE_A_KILLED, V.r1.mark_kill) !=
-	    -1, "4a: the trunk killed by a signal raises ALERT_NET_KILLED"))
+	    -1, "alert: the trunk killed by a signal raises ALERT_NET_KILLED"))
 		e2e_log_show(&V.r1.log, "alert ", V.r1.mark_kill, 6);
 	if (!run2_ran)
 		return;
 	V.r = &V.r2;
 	row();
 	if (!tally_check(e2e_log_find(&V.r2.log, RE_A_KILL, V.r2.mark_kill) !=
-	    -1, "4a: the relay's deadline raises ALERT_NET_KILL"))
+	    -1, "alert: the relay's deadline raises ALERT_NET_KILL"))
 		e2e_log_show(&V.r2.log, "alert ", V.r2.mark_kill, 6);
 }
 
@@ -2882,7 +2878,7 @@ up_again(const char *line, long *changes, long *cnt)
 }
 
 /*
- * Run 3, stage 4's own: one switch client, a lease, every limiter fresh;
+ * Run 3, the carrier: one switch client, a lease, every limiter fresh;
  * the uplink's carrier, the e1000e's, taken down and up by QEMU's
  * set_link (uplink_link) as a cable pulled and put back: the net VM's
  * edges and INIT-REBOOT: rows 57-63.  Each leg's evidence is read
@@ -2936,10 +2932,10 @@ run3(void)
 	if (!ok) {
 		if (V.r == &V.r3)
 			show("uplink|trunk|launch|dhcp", 0, 8);
-		tally_fail("stage 4's run did not come up: a client, a trunk "
-		    "ready, a lease");
-		tally_skip_note(PLAN_S4 - 1, "no stage 4 run");
-		V.row += PLAN_S4;
+		tally_fail("the carrier run did not come up: a client, a "
+		    "trunk ready, a lease");
+		tally_skip_note(PLAN_RUN3 - 1, "no carrier run");
+		V.row += PLAN_RUN3;
 		goto out;
 	}
 	/*
@@ -2981,7 +2977,7 @@ run3(void)
 		t_h0 = e2e_ms();
 	row();
 	if (tally_check(t_l0 != 0 && t_h0 != 0 && count(RE_STARTED, m) == 0,
-	    "4c-2: the carrier down and up: the net VM says it up again, "
+	    "carrier: the carrier down and up: the net VM says it up again, "
 	    "the lease holds, the trunk not restarted"))
 		timing("the carrier up to the net VM's line", t_l0 - u, 0,
 		    100);
@@ -2990,7 +2986,7 @@ run3(void)
 	row();
 	n = reboot_stamps(msrv, st, 8);
 	if (!tally_check(n == 1 && st[0] >= u && st[0] <= u + 5000,
-	    "4c-2: one INIT-REBOOT REQUEST, after the up edge")) {
+	    "carrier: one INIT-REBOOT REQUEST, after the up edge")) {
 		tally_detail("%d reboot REQUESTs; the up at %lld", n, u);
 		e2e_log_show(&V.srv.log, "seen", msrv, 6);
 	}
@@ -3004,7 +3000,7 @@ run3(void)
 	    acc != -1 && half != -1 && cls != -1 && acc <= half &&
 	    half < d && d < u && u < cls &&
 	    e2e_log_find(&V.bulk.log, RE_BULK_SENT, mbulk) != -1,
-	    "4c-2: a flow across the outage: every byte, on the same "
+	    "carrier: a flow across the outage: every byte, on the same "
 	    "connection")) {
 		tally_detail("%s; accepted %lld half %lld down %lld up %lld "
 		    "closed %lld", line, acc, half, d, u, cls);
@@ -3013,7 +3009,7 @@ run3(void)
 
 	/*
 	 * Three flaps inside a minute, 60 s past the net VM's last line: the
-	 * first up edge said at once, the rest owed to the minute's end in
+	 * first up edge said at once, the rest held to the minute's end in
 	 * one line whose counts are the first's + 2; one INIT-REBOOT each,
 	 * and "the lease holds" once.
 	 */
@@ -3038,7 +3034,7 @@ run3(void)
 	}
 	row();
 	if (!tally_check(t_l1 != 0 && at50 == 1,
-	    "4c-2: three flaps in a minute: the first edge said, the rest "
+	    "carrier: three flaps in a minute: the first edge said, the rest "
 	    "held to the minute"))
 		show("net: uplink", m2, 6);
 	row();
@@ -3050,7 +3046,7 @@ run3(void)
 	    c2 == c1 + 2 && n2 == n1 + 2;
 	if (tally_check(ok && t2 != 0 && t2 - t_l1 >= 58000 &&
 	    t2 - t_l1 <= 64000,
-	    "4c-2: the minute's end says the two edges it held"))
+	    "carrier: the minute's end says the two edges it held"))
 		timing("the net VM's first flap line to its next", t2 - t_l1,
 		    64000, 100);
 	else
@@ -3059,7 +3055,7 @@ run3(void)
 	e2e_sleep(3000);
 	row();
 	if (!tally_check(count(RE_HOLDS, m2) == 1,
-	    "4c-2: the lease holds, said once for the flaps"))
+	    "carrier: the lease holds, said once for the flaps"))
 		show("net: dhcp", m2, 6);
 	row();
 	n = reboot_stamps(msrv2, st, 8);
@@ -3068,7 +3064,7 @@ run3(void)
 		if (st[i] < up_ms[i] || st[i] > up_ms[i] + 5000)
 			ok = 0;
 	if (!tally_check(ok,
-	    "4c-2: one INIT-REBOOT REQUEST for each up edge")) {
+	    "carrier: one INIT-REBOOT REQUEST for each up edge")) {
 		tally_detail("%d reboot REQUESTs; the ups at %lld %lld %lld",
 		    n, up_ms[0], up_ms[1], up_ms[2]);
 		e2e_log_show(&V.srv.log, "seen", msrv2, 8);
@@ -3369,8 +3365,8 @@ ns_ino(const char *path)
 
 /*
  * The container's home, CT_UID's, beside the runtime dir and not under
- * it: the launcher opens it as CT_UID, every directory on the way judged
- * (64b5556), and the runtime dir stays 0700.  dirs() makes it.
+ * it: the launcher opens it as CT_UID, every directory on the way judged,
+ * and the runtime dir stays 0700.  dirs() makes it.
  */
 static int
 ct_home(char *home, size_t len)
@@ -3445,10 +3441,10 @@ port_tag(const char *name)
 }
 
 /*
- * Run 4, stage 5's container on the switch: one switch VM, the control,
- * and a nat container, its tap its port -- the monitor's fd, the trunk's
- * the same open file; out through the NAT and nothing else; what it is;
- * a trunk restart; its end; the lease's time server: rows 78-86.
+ * Run 4, a container on the switch: one switch VM, the control, and a
+ * nat container, its tap its port -- the monitor's fd, the trunk's the
+ * same open file; out through the NAT and nothing else; what it is; a
+ * trunk restart; its end; the lease's time server: rows 64-72.
  */
 static void
 run4(void)
@@ -3506,7 +3502,7 @@ run4(void)
 	if (!ok) {
 		if (V.r == &V.r4)
 			show("session|trunk|launch|dhcp", 0, 8);
-		tally_fail("stage 5's container run did not come up: a VM, "
+		tally_fail("the container run did not come up: a VM, "
 		    "the container, a trunk ready, a lease");
 		tally_skip_note(PLAN_RUN4 - 1, "no container run");
 		V.row += PLAN_RUN4;
@@ -3922,23 +3918,23 @@ runs(void)
 		tally_fail("the first run left processes or cgroups: the "
 		    "second boot cannot be read");
 		(void)left_now(1);
-		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor 4a's "
-		    "second");
+		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor its "
+		    "alert");
 		V.row += PLAN_RUN2;
-		rows4a(0);
-		V.row++;		/* 4a's second, skipped */
+		alerts(0);
+		V.row++;		/* run 2's alert, skipped */
 	} else
-		rows4a(run2());
+		alerts(run2());
 	if (gate() != 0) {
-		tally_fail("a run left processes or cgroups: stage 4's run "
+		tally_fail("a run left processes or cgroups: the carrier run "
 		    "cannot be read");
 		(void)left_now(1);
-		tally_skip_note(PLAN_S4 - 1, "no stage 4 run");
-		V.row += PLAN_S4;
+		tally_skip_note(PLAN_RUN3 - 1, "no carrier run");
+		V.row += PLAN_RUN3;
 	} else
 		run3();
 	if (gate() != 0) {
-		tally_fail("a run left processes or cgroups: stage 5's "
+		tally_fail("a run left processes or cgroups: the "
 		    "container runs cannot be read");
 		(void)left_now(1);
 		tally_skip_note(PLAN_RUN4 + PLAN_RUN5 - 1, "no container run");

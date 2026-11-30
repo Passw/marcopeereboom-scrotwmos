@@ -3,29 +3,27 @@ kbuild: NVIDIA's drivers in the kernel's tree
 The driver's kbuild files make out-of-tree modules.  In the kernel's
 tree (the tree's Makefile puts kernel-open at drivers/gpu/nvidia-open)
 each of the three is obj-$(CONFIG_DRM_NVIDIA_OPEN): built into a kernel
-with no modules (the gfx VM's, =y) or as that kernel's own modules (a
-session VM's, =m, doc/design-gpu-compute.md decision 2).  -DMODULE
-goes: kbuild adds it to a module's objects itself.  The paths and the
-module list kernel-open/Makefile would pass are set here from kbuild's
-own, absolute; conftest.sh's generated headers, in obj, are on the
-include path, as an O= build keeps obj apart from the source conftest.sh
-runs in.  nvidia-uvm (CUDA's unified memory) is built as a module
-alone, for the kernel that inserts it on the session's word
-(doc/design-gpu-compute.md, decision 1); nvidia-peermem is not built.
-nvidia-drm's
-nv-kthread-q.c and nv-pci-table.c and nvidia-modeset's nv-kthread-q.c
-are copies of nvidia's, byte for byte: a module carries its own; built
-into the kernel they would define each symbol twice, and nvidia's stay.
-Built in, conftest.sh reads the graft's list of the source's exported
-symbols, as there is no Module.symvers before the kernel is linked: a
-symbol it names that this kernel does not build fails at the link,
-never quietly.  As modules the kernel is linked first and conftest.sh
-reads its vmlinux.symvers, what it exports: the list would name
-migrate_vma_setup and memory_block_size_bytes, which this config does
-not build, and modpost refuses a module that needs them.  For that
-order the interface objects NVIDIA's packaging makes (nv-interface.o,
-nv-modeset-interface.o) are not "always" targets here: they compiled
-every object of the driver in the kernel's own pass.
+with no modules (the gfx VM's, =y) or as that kernel's own modules
+(a session VM's, =m).  -DMODULE goes: kbuild adds it to a module's
+objects itself.  The paths and the module list kernel-open/Makefile
+would pass are set here from kbuild's own, absolute; conftest.sh's
+generated headers, in obj, are on the include path, as an O= build
+keeps obj apart from the source conftest.sh runs in.  nvidia-uvm
+(CUDA's unified memory) is built as a module alone, for the kernel
+that inserts it on the session's word; nvidia-peermem is not built.
+nvidia-drm's nv-kthread-q.c and nv-pci-table.c and nvidia-modeset's
+nv-kthread-q.c are copies of nvidia's, byte for byte: a module carries
+its own; built into the kernel they would define each symbol twice,
+and nvidia's stay.  Built in, conftest.sh reads the graft's list of the
+source's exported symbols, as there is no Module.symvers before the
+kernel is linked: a symbol it names that this kernel does not build
+fails at the link, never quietly.  As modules the kernel is linked
+first and conftest.sh reads its vmlinux.symvers, what it exports: the
+list would name migrate_vma_setup and memory_block_size_bytes, which
+this config does not build, and modpost refuses a module that needs
+them.  For that order the interface objects NVIDIA's packaging makes
+(nv-interface.o, nv-modeset-interface.o) are not "always" targets here:
+they compiled every object of the driver in the kernel's own pass.
 
 Check: kernel-open/Kbuild NV_KERNEL_MODULES := nvidia nvidia-modeset nvidia-drm
 
@@ -36,7 +34,7 @@ Check: kernel-open/Kbuild NV_KERNEL_MODULES := nvidia nvidia-modeset nvidia-drm
 +# modules as CONFIG_DRM_NVIDIA_OPEN says: kbuild passes no make variables
 +# here, so the paths are its own, absolute.  Four of the five modules:
 +# nvidia-uvm (CUDA's unified memory) as a module alone, for a kernel that
-+# inserts it on the session's word (doc/design-gpu-compute.md);
++# inserts it on the session's word;
 +# nvidia-peermem (InfiniBand) never.  Module.symvers: see conftest.sh.
 +NV_KERNEL_SOURCES := $(abspath $(srctree))
 +NV_KERNEL_OUTPUT := $(abspath $(objtree))

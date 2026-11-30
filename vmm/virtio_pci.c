@@ -15,8 +15,7 @@
  */
 
 /*
- * virtio_pci — virtio on a PCI function (doc/design-vm-pci.md); see
- * virtio_pci.h.
+ * virtio_pci — virtio on a PCI function; see virtio_pci.h.
  *
  * The function is a modern virtio device, vendor 0x1af4, device 0x1040
  * plus the virtio id, and Linux's modern driver binds it by three vendor

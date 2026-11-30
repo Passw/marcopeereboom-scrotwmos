@@ -14,83 +14,77 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# test_vm_gfxvm.sh -- the gfx VM's image under KVM (doc/design-gfx-vm.md):
-# the signed gfxvm blob, its own initramfs, the agent as /init,
-# booted under swm-vmm -W by regress/trunk_bench, its monitor.
+# test_vm_gfxvm.sh -- the gfx VM's image under KVM: the signed gfxvm
+# blob, its own initramfs, the agent as /init, booted under swm-vmm -W
+# by regress/trunk_bench, its monitor.
 #
 #   1. swm-vmm tells it its role, swm_gfx=trunk, on its command line.
 #   2. Its kernel zeroes memory at allocation and at free, as its boot
-#      line says (kernel/gfxvm.fragment, decision 24).
+#      line says (kernel/gfxvm.fragment).
 #   3. The agent takes the trunk, and ends a client's first record with
 #      its END: with no slot devices (no -Y) the image's vmm-gfx finds
 #      no render node and ends, and the client's port closes.
 #   4. A second slot, and a deleted slot's next tag, the same.
-#   5. Boot to ready, the VMM's start to that END, under decision 8's 5 s
-#      at p99 over 20 starts; each VMM ends clean.
+#   5. Boot to ready, the VMM's start to that END, under 5 s at p99
+#      over 20 starts; each VMM ends clean.
 #   6. With a test initramfs appended that holds regress/vgfx_fake,
-#      static, as /vmm-gfx (decision 29): two client swm-vmm, -G
-#      venus, -R on slots 1 and 2, booting vgpu_client.  The agent asks
-#      PID 1 for each tag's vmm-gfx, jailed; HELLO and CAPSET cross the
-#      trunk both ways, so each guest gets the Venus capset and makes
-#      its context, within the client's 5 s setup.  The gfx VM has its
-#      four slots' devices on fake dom0 vmm-gfx (-y): the fake /vmm-gfx
-#      answers a MAP with MAP_GEM, G the client's own id, which no slot
-#      device holds; the gfx VM's VMM counts a strike and closes that
-#      port (decision 43; decision 30's answer is gone), and the
+#      static, as /vmm-gfx: two client swm-vmm, -G venus, -R on slots 1
+#      and 2, booting vgpu_client.  The agent asks PID 1 for each tag's
+#      vmm-gfx, jailed; HELLO and CAPSET cross the trunk both ways, so
+#      each guest gets the Venus capset and makes its context, within
+#      the client's 5 s setup.  The gfx VM has its four slots' devices
+#      on fake dom0 vmm-gfx (-y): the fake /vmm-gfx answers a MAP with
+#      MAP_GEM, G the client's own id, which no slot device holds; the
+#      gfx VM's VMM counts a strike and closes that port, and the
 #      client's VMM sees its vmm-gfx hang up, nothing else broken.  A
-#      slot's next client gets its
-#      vmm-gfx, ADD to CAPSET, within 5 s; a client's hang-up and a
-#      client's bad message each close that port alone.
-#   7. With -Y (decisions 33 to 36), each slot's dom0 vmm-gfx a
-#      vgfx_fake -G nctx: the guest's virtio_gpu driver binds all four
-#      devices, VR06 to VR09, each with its own 8 GiB region, from
-#      0x800000000 on, and the native context capset, id 6, from the
-#      cache; each fake takes its HELLO and ends clean with its VMM; boot
-#      to ready stays under 5 s at p99 over 20 starts, the four setups
-#      made together.  A fake slot serves no native context, so the
-#      image's vmm-gfx is replaced there by regress/jail_probe, static,
-#      which says a line no vmm-gfx says and so ends its tag at once,
-#      and one on its stderr, which PID 1 relays on the slot's console
-#      under "[vmm-gfx 1] ".
-#   8. The real stack on this box's Intel GPU (decisions 46 to
-#      52), with vmm-gfx, dom0's static one, given: each slot's dom0
-#      vmm-gfx -G nctx -S in a root of the render node alone, the gfx
-#      VM's own vmm-gfx (the image's) in its jail with its slot's node,
-#      Venus on anv over the slot device.  The four devices get i915's
-#      native context capset; two client swm-vmm, -G venus, get Venus's
-#      through the trunk, make their contexts, their ring blobs and
-#      their fenced commands.  Each maps its ring (decision 52): the
-#      gfx VM's vmm-gfx names G, the gfx VM's VMM holds it to
-#      the slot's device and asks the slot's dom0 vmm-gfx for its
-#      dma-buf, and the client's VMM maps that.  Each then drives a ring
-#      through its map, its reply stream a second map: the commands it
-#      writes are read by vkr in the gfx VM, vkr's reply is in its
-#      stream at the place it sought, and the ring's round trip is
-#      timed.  Venus's fence and
-#      ring round trips said; dom0's vmm-gfx on -G venus does not start
-#      (Venus runs in the gfx VM alone); no vmm-gfx in the gfx VM killed
-#      by its filter, no strike; each slot's vmm-gfx ends clean.  A given
-#      vmm-gfx and no Intel render node fails.
-#   9. A hostile image: the same, with an initramfs appended
-#      that holds the swap agent (make agent-swap, GFXVM_SWAP) as /init,
-#      which names client a's G for client b's MAP.  dom0 refuses it:
-#      a strike, b's port closed and its device ended; client a's maps,
-#      ring and measure go on untouched.  It rests on virtio-gpu's ids being
-#      one count for every device (virglhack 1, which the gfx VM's PID 1
-#      reads back): a's G is then no blob of b's slot.
-#  10. As the monitor starts it, as root: regress/trunk_bench -M
-#      runs the monitor's own book and configs (lib/libsession/
-#      mon_gfxvm.c) through the launcher.  Before the start a client
-#      gets no GPU, said; then the role's parent cgroup, each
-#      slot's vmm-gfx (-G nctx -S, its uid, its jail with the render
-#      node) and the VMM (-W, the four -Y, the signed gfxvm image), each
-#      in the role's cgroup; two clients' ports by mon_gfxvm_port and
-#      their ADDs; Venus, contexts, rings and maps as in 8; trunk_bench
-#      as the compositor on client 1's frame channel: its
-#      SHAREABLE frame blob EXPORTed through the gfx VM, one dma-buf of
-#      i915 a reply, the relay's p99 under a tenth of BUS_EXPORT_MS;
-#      each DEL taken, each slot's vmm-gfx ended clean, the cgroups
-#      removed.
+#      slot's next client gets its vmm-gfx, ADD to CAPSET, within 5 s;
+#      a client's hang-up and a client's bad message each close that
+#      port alone.
+#   7. With -Y, each slot's dom0 vmm-gfx a vgfx_fake -G nctx: the guest's
+#      virtio_gpu driver binds all four devices, VR06 to VR09, each with its
+#      own 8 GiB region, from 0x800000000 on, and the native context capset,
+#      id 6, from the cache; each fake takes its HELLO and ends clean with
+#      its VMM; boot to ready stays under 5 s at p99 over 20 starts, the
+#      four setups made together.  A fake slot serves no native context, so
+#      the image's vmm-gfx is replaced there by regress/jail_probe, static,
+#      which says a line no vmm-gfx says and so ends its tag at once, and
+#      one on its stderr, which PID 1 relays on the slot's console under
+#      "[vmm-gfx 1] ".
+#   8. The real stack on an Intel GPU, with vmm-gfx, dom0's static one,
+#      given: each slot's dom0 vmm-gfx -G nctx -S in a root of the render
+#      node alone, the gfx VM's own vmm-gfx (the image's) in its jail with
+#      its slot's node, Venus on anv over the slot device.  The four devices
+#      get i915's native context capset; two client swm-vmm, -G venus, get
+#      Venus's through the trunk, make their contexts, their ring blobs and
+#      their fenced commands.  Each maps its ring: the gfx VM's vmm-gfx names
+#      G, the gfx VM's VMM holds it to the slot's device and asks the slot's
+#      dom0 vmm-gfx for its dma-buf, and the client's VMM maps that.  Each
+#      then drives a ring through its map, its reply stream a second map: the
+#      commands it writes are read by vkr in the gfx VM, vkr's reply is in
+#      its stream at the place it sought, and the ring's round trip is timed.
+#      Venus's fence and ring round trips said; dom0's vmm-gfx on -G venus
+#      does not start (Venus runs in the gfx VM alone); no vmm-gfx in the gfx
+#      VM killed by its filter, no strike; each slot's vmm-gfx ends clean.  A
+#      given vmm-gfx and no Intel render node fails.
+#   9. A hostile image: the same, with an initramfs appended that holds the
+#      swap agent (make agent-swap, GFXVM_SWAP) as /init, which names client
+#      a's G for client b's MAP.  dom0 refuses it: a strike, b's port closed
+#      and its device ended; client a's maps, ring and measure go on
+#      untouched.  It rests on virtio-gpu's ids being one count for every
+#      device (virglhack 1, which the gfx VM's PID 1 reads back): a's G is
+#      then no blob of b's slot.
+#  10. As the monitor starts it, as root: regress/trunk_bench -M runs
+#      the monitor's own book and configs (lib/libsession/mon_gfxvm.c)
+#      through the launcher.  Before the start a client gets no GPU,
+#      said; then the role's parent cgroup, each slot's vmm-gfx (-G nctx
+#      -S, its uid, its jail with the render node) and the VMM (-W, the
+#      four -Y, the signed gfxvm image), each in the role's cgroup; two
+#      clients' ports by mon_gfxvm_port and their ADDs; Venus, contexts,
+#      rings and maps as in 8; trunk_bench as the compositor on client
+#      1's frame channel: its SHAREABLE frame blob EXPORTed through the
+#      gfx VM, one dma-buf of i915 a reply, the relay's p99 under a
+#      tenth of BUS_EXPORT_MS; each DEL taken, each slot's vmm-gfx ended
+#      clean, the cgroups removed.
 #  11. The agent's own guest as a client on Venus, through the gfx VM: its
 #      compositor says its path, GLES2 on the device, zink's GL_RENDERER and
 #      the host's GPU in the Venus driver's name; a client spawned in the

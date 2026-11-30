@@ -14,20 +14,20 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# test_vm_trunk.sh -- the gfx VM's trunk under KVM (doc/design-gfx-vm.md,
-# decisions 19 and 21): swm-vmm -W booting the guest-std blob
-# with regress/trunk_echo as /init, alone in its initramfs, a fake
-# vmm-gfx on every tag; regress/trunk_bench its monitor and its clients.
+# test_vm_trunk.sh -- the gfx VM's trunk under KVM: swm-vmm -W booting
+# the guest-std blob with regress/trunk_echo as /init, alone in its
+# initramfs, a fake vmm-gfx on every tag; regress/trunk_bench its
+# monitor and its clients.
 #
-#   1. The microbench, the PR's gate: one FENCE round trip adds at most
-#      250 us at p99 idle, at most 500 us while the other three ports
-#      flood 32 KiB SUBMIT pieces, and at most 500 us while they flood
-#      the smallest message; one port carries at least 1 GB/s up and
-#      100000 records a second; four ports flooding each get an equal
-#      share within 10%.  Five runs of 10000 round trips each, against
-#      the same answer code on a socket pair.  The gfx VM says each
-#      ADD, and each DEL with what that tag sent, and its VMM ends when
-#      its monitor leaves.
+#   1. The microbench: one FENCE round trip adds at most 250 us at p99
+#      idle, at most 500 us while the other three ports flood 32 KiB
+#      SUBMIT pieces, and at most 500 us while they flood the smallest
+#      message; one port carries at least 1 GB/s up and 100000 records
+#      a second; four ports flooding each get an equal share within
+#      10%.  Five runs of 10000 round trips each, against the same
+#      answer code on a socket pair.  The gfx VM says each ADD, and
+#      each DEL with what that tag sent, and its VMM ends when its
+#      monitor leaves.
 #   2. Two client swm-vmm, -G nctx and -G venus, -R on slots 1 and 2,
 #      booting vgpu_client: each gets its own capset through the trunk
 #      (6 and 4), its guest makes its context, and neither VMM sees its

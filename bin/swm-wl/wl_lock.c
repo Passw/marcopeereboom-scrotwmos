@@ -67,7 +67,7 @@ static bool				 locked;
  */
 static bool				 cover;
 
-/* --- Compositor-native locker (M7 Design A screensaver) state ------------ */
+/* --- Compositor-native locker state -------------------------------------- */
 
 /*
  * The native locker shares the ext-session-lock machinery -- the `locked`
@@ -916,13 +916,13 @@ lock_new_output(struct wlr_output *output)
 
 /*
  * Start locked: byol's boot the TPM opened (SWM_LOCKED, its runit run
- * script, from swm.tpm=1; doc/design-byol-tpm.md), where no one typed a
- * password.  Before the backend starts, so before any output: each one
- * is covered black as it comes (lock_new_output) and the desktop is
- * never drawn.  The seat is taken: nothing typed reaches a window.  The
- * state is the one a lock client that died leaves: a lock client, the
- * swaylock the config's autorun starts, takes the lock (new_lock_handler
- * takes one when none holds it), and its unlock ends it.
+ * script, from swm.tpm=1), where no one typed a password.  Before the
+ * backend starts, so before any output: each one is covered black as it
+ * comes (lock_new_output) and the desktop is never drawn.  The seat is
+ * taken: nothing typed reaches a window.  The state is the one a lock
+ * client that died leaves: a lock client, the swaylock the config's
+ * autorun starts, takes the lock (new_lock_handler takes one when none
+ * holds it), and its unlock ends it.
  */
 void
 lock_at_start(void)
@@ -934,7 +934,7 @@ lock_at_start(void)
 	warnx("lock: locked from the start, the cover until a lock client");
 }
 
-/* --- Compositor-native locker (M7 Design A screensaver) ------------------ */
+/* --- Compositor-native locker -------------------------------------------- */
 
 /*
  * The host name, shown on the prompt; cached on first use, not a secret.
@@ -1206,7 +1206,6 @@ dom0_lock_render_line(struct lock_output *lo, int idx)
 	wlr_buffer_drop(buf);
 }
 
-/* Render every prompt line on one output. */
 static void
 dom0_lock_render_output(struct lock_output *lo)
 {
@@ -1216,7 +1215,6 @@ dom0_lock_render_output(struct lock_output *lo)
 		dom0_lock_render_line(lo, i);
 }
 
-/* Re-render every prompt line on every covered output. */
 static void
 dom0_lock_update(void)
 {
@@ -1415,7 +1413,7 @@ dom0_lock_activate(void)
 
 /*
  * The world's mark, from the monitor: drawn on the lock from now, in dom0's
- * frame alone (doc/design-gfx-all-vm.md, "The trusted path").
+ * frame alone, the trusted path.
  */
 void
 dom0_lock_mark(const struct world_mark *m)

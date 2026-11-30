@@ -251,9 +251,8 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 	if (vm->pid == 0) {
 		/*
 		 * The child holds only stdio, the disks and the bus before it
-		 * runs swm-vmm: a monitor's GPU files and every other, swept
-		 * (doc/design-dom0-priority.md, Rule 3).  Its stdin /dev/null:
-		 * never rescue's terminal.
+		 * runs swm-vmm: a monitor's GPU files and every other, swept.
+		 * Its stdin /dev/null: never rescue's terminal.
 		 */
 		if ((nul = open("/dev/null", O_RDONLY)) < 0 ||
 		    dup2(nul, 0) < 0 || (pf >= 0 && dup2(pf, 5) < 0) ||

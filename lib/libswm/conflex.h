@@ -47,13 +47,12 @@ enum conf_asop {
 
 /*
  * Called with the option name as soon as it is read, before the selector
- * and operator are parsed -- the point at which the old single-function
- * parser looked the name up.  Return 0 if the name is one the schema
+ * and operator are parsed.  Return 0 if the name is one the schema
  * knows (parsing continues), non-zero to stop the parse there; on a
  * non-zero return set *emsg to the reason (the lexer prints and frees
  * it).  Keeping this check here, ahead of the grammar checks, is what
  * makes an unknown name report "unknown option" rather than a downstream
- * syntax error -- byte-for-byte as before the lexer was split out.
+ * syntax error.
  */
 typedef int (*conf_lex_known)(const char *name, void *arg, char **emsg);
 

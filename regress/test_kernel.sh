@@ -184,8 +184,8 @@ if [ -n "$QEMU" ]; then
 	# kernel page tables at boot and prints the verdict; assert it is
 	# clean, so a config change that maps a page writable and executable
 	# in the static kernel -- dropping the STRICT_KERNEL_RWX enforcer
-	# included -- is caught here.  It passes today; it is a standing guard
-	# on the requirement, not proof of any one option.
+	# included -- is caught here.  It guards the requirement, not any
+	# one option.
 	if grep -q 'Checked W+X mappings: passed' "$WORK/serial.log"; then
 		pass "guest kernel is W^X clean at boot (DEBUG_WX verdict)"
 	else
@@ -274,7 +274,7 @@ fi
 #
 # The guest agent (in the initramfs) serves the bus on /dev/hvc0;
 # the host end is libbus verbatim against qemu's chardev socket.
-# The wire asserts live in the swm-vmm section; this is
+# Where swm-vmm runs, the wire asserts live in its section; this is
 # the oracle where swm-vmm cannot run.
 
 if [ "$VMM_OK" -eq 1 ]; then
@@ -388,7 +388,7 @@ else
 	else
 		pass "swm-vmm boot: the guest kernel reports no firmware bug"
 	fi
-	# The PCI bus (doc/design-vm-pci.md): the guest finds the root
+	# The PCI bus: the guest finds the root
 	# bridge and bus 0's ECAM from the ACPI tables alone, the PNP0C02
 	# resource reserves that ECAM, no PCI error is said, and with no
 	# function registered the bus is empty: Linux names each function
@@ -443,11 +443,11 @@ else
 	# ── a VM is a session ──────────────────────────────────────────
 	#
 	# Same agent, same libbus bytes; the transport is our virtio-mmio
-	# device, and the VMM is launched the way every
-	# session daemon is: vm_wire_test -s runs the none driver —
-	# socketpair, fork, exec swm-vmm -f <fd> — then speaks the bus,
-	# sends SHUTDOWN, destroys, and expects EOF.  The VMM's serial
-	# console lands in the same log.
+	# device, and the VMM is launched the way every session daemon
+	# is: vm_wire_test -s runs the none driver — socketpair, fork,
+	# exec swm-vmm -f <fd> — then speaks the bus, sends SHUTDOWN,
+	# destroys, and expects EOF.  The VMM's serial console lands in
+	# the same log.
 
 	# Negative: the bus must be a socket; a stray fd number is refused
 	# before the guest runs.
@@ -463,9 +463,9 @@ else
 	fi
 
 	# -T, the trunk: it is the net device (no -n, -N), has no share
-	# (-s) and no bus until 5d (-f), and its stdio is no socket, as its
-	# filter lets sendmsg through.  Each refusal comes before any
-	# descriptor option is looked at.
+	# (-s), takes no descriptor on its bus, and its stdio is no
+	# socket, as its filter lets sendmsg through.  Each refusal comes
+	# before any descriptor option is looked at.
 	for _x in "-n 9" "-N 10.0.0.2" "-s 9 -g 100"; do
 		# shellcheck disable=SC2086
 		if timeout 30 "$VMM" -T 8 $_x -d "$OUT" -t 1 < /dev/null \
@@ -494,7 +494,7 @@ else
 			fail "swm-vmm refused -N $_a for the wrong reason"
 		fi
 	done
-	# The clients' resolver (-D, 3c): one address, and only beside -T.
+	# The clients' resolver (-D): one address, and only beside -T.
 	for _d in "9.9.9:not an address" "0.0.0.0:not an address" \
 	    "9.9.9.9:-D needs -T"; do
 		if timeout 30 "$VMM" -D "${_d%%:*}" -d "$OUT" -t 1 \
@@ -507,7 +507,7 @@ else
 			fail "swm-vmm refused -D ${_d%%:*} for the wrong reason"
 		fi
 	done
-	# The net VM's time servers (-P, 3d-3): a list, and only beside -T.
+	# The net VM's time servers (-P): a list, and only beside -T.
 	for _d in "9.9.9:not 1 to 4" "1.1.1.1,,2.2.2.2:not 1 to 4" \
 	    "1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5:not 1 to 4" \
 	    "9.9.9.9:-P needs -T"; do
@@ -1249,21 +1249,19 @@ else
 			fi
 		done
 
-		# The GSP firmware (doc/design-vfio-copyout.md): the
-		# signed blob with the indexed gpu-fw archive as -i, on a
-		# root of Void's layout, /lib a link to usr/lib with a
-		# usr/lib/firmware of its own.  The archive is the whole
-		# GPU's sign: PID 1 inserts NVIDIA's modules on it
-		# (doc/design-gpu-compute.md, decision 2), and with no
-		# NVIDIA GPU the driver says so and is gone, its two
-		# modules after it with it, while every other module of the
-		# list is in: the DRM helpers and nouveau, its last (a
+		# The GSP firmware: the signed blob with the indexed gpu-fw
+		# archive as -i, on a root of Void's layout, /lib a link to
+		# usr/lib with a usr/lib/firmware of its own.  The archive is
+		# the whole GPU's sign: PID 1 inserts NVIDIA's modules on it,
+		# and with no NVIDIA GPU the driver says so and is gone, its
+		# two modules after it with it, while every other module of
+		# the list is in: the DRM helpers and nouveau, its last (a
 		# module, never built in: it probed the GPU at boot, and no
-		# nouveau line is here), so no driver
-		# version is found, the root's own firmware stays (the bind
-		# over /lib/firmware is glass's proof, its line in the boot
-		# log), PID 1 keeps the agent in place of the archive's glibc
-		# compositor, shuts the loader, and the guest powers off.
+		# nouveau line is here), so no driver version is found, the
+		# root's own firmware stays (the bind over /lib/firmware is
+		# proven on real hardware), PID 1 keeps the agent in place of
+		# the archive's glibc compositor, shuts the loader, and the
+		# guest powers off.
 		_fwl=$(grep '^gpu-fw-ga10x ' "$OUT/index" | head -1 || true)
 		set -- $_fwl
 		if [ $# -ne 4 ] || [ ! -f "$OUT/$4" ]; then

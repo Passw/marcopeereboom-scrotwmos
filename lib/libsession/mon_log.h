@@ -18,14 +18,13 @@
 #define _MON_LOG_H_
 
 /*
- * mon_log -- a session's output through the monitor
- * (doc/design-gpu-blame.md, "Session output through the monitor").  A
- * launch's standard error is a pipe the monitor reads; this cuts what it
- * reads into lines, holds each session to its budget and every pass to
- * its cap, and hands each whole line to the caller's writer, which puts
- * it on the monitor's own standard error: the kernel's log on dom0.  No
- * session then writes the kernel's ring itself.  Pure code on a pipe and
- * a clock the caller passes.
+ * mon_log -- a session's output through the monitor.  A launch's standard
+ * error is a pipe the monitor reads; this cuts what it reads into lines,
+ * holds each session to its budget and every pass to its cap, and hands
+ * each whole line to the caller's writer, which puts it on the monitor's
+ * own standard error: the kernel's log on dom0.  No session then writes
+ * the kernel's ring itself.  Pure code on a pipe and a clock the caller
+ * passes.
  */
 
 #include <limits.h>

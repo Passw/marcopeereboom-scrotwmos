@@ -61,7 +61,7 @@ PROG_FILE = $(BUILDDIR)/installer/swmtool
 PROGDIR = $(patsubst %/,%,$(dir $(PROG_FILE)))
 
 # swmtool stays standalone: survey plus the install engine and the shared
-# config lexer, no libswm archive, no compositor.  provision.c (the M7
+# config lexer, no libswm archive, no compositor.  provision.c (the
 # provisioner: keys.wrap, the ESP blobs, the encrypted images) links
 # libkeys for the key hierarchy; upgrade.c (the boot update) finds the ESP
 # by its label as the dom0 finds its disks (dom0_fstab.c), and drops

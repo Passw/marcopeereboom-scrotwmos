@@ -283,9 +283,9 @@ test_worlds(void)
 	    "backup_disk: the install disk, a byol, no A/B home refused");
 #undef BK
 	/*
-	 * The devices approved at install (doc/design-nic-measure.md, "At
-	 * install"): nic_allow[<addr>] = its ids, rom_approve[<addr>] = its
-	 * ROM's sha256, each a dom0's, one an address.
+	 * The devices approved at install: nic_allow[<addr>] = its ids,
+	 * rom_approve[<addr>] = its ROM's sha256, each a dom0's, one an
+	 * address.
 	 */
 #define NA	"nic_allow[0000:59:00.0] = 8086:15f3:8086:0000\n"
 #define RA	"rom_approve[0000:59:00.0] = " \
@@ -344,8 +344,8 @@ test_worlds(void)
 #undef RA
 #define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
 	/*
-	 * Each world's own share, each session in it
-	 * only as asked: none by default.
+	 * Each world's own share; a session is in it only when its config
+	 * says so: none by default.
 	 */
 	tally_check(parse(D W5, &ans) == 0 && streq(ans.world[0].share, "no") &&
 	    streq(ans.world[1].share, "no") &&
@@ -933,7 +933,7 @@ test_network(void)
 }
 
 
-/* The cases the first review's mutants lived through. */
+/* Edge cases: input that once got past the parser. */
 static void
 test_edges(void)
 {

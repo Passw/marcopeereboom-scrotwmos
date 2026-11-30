@@ -55,10 +55,8 @@ int	kernel_blob_open(const char *root, const char *dir, const char *iname,
 	    size_t errlen);
 
 /*
- * The most the native-context overlay may be (doc/design-vm-guest-gpu.md,
- * "What the archive may hold"), and the GSP firmware archive
- * (doc/design-vfio-copyout.md, "The guest image for a VM with a whole
- * GPU"): 102935408 bytes of NVIDIA's two GSP files at 595.112.07, and a
+ * The most the native-context overlay may be, and the GSP firmware
+ * archive: 102935408 bytes of NVIDIA's two GSP files at 595.112.07, and a
  * tenth more.  Each the file's size and what it unpacks to.  The monitor
  * refuses a larger file before it hashes it, and the launcher before it
  * passes -i: the guest's kernel unpacks the archive into its RAM before

@@ -491,7 +491,7 @@ TEST(conf_absent_file_is_not_a_broken_file)
 	swm_shutdown(c);
 }
 
-/* --- The keys the root monitor reads before the fork ----------------------- */
+/* --- The keys the root monitor reads before the fork ------------------ */
 
 TEST(conf_dom0_net_values)
 {

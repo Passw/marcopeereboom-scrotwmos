@@ -15,25 +15,24 @@
  */
 
 /*
- * test_gfxvm_map -- the GEM leg of the gfx VM's trunk (vmm/vgfx_trunk.c;
- * doc/design-gfx-vm.md, decisions 37 to 45), on fakes: the slots'
- * devices a table of blobs behind vgt_ops, each slot's vmm-gfx in dom0
- * the other end of its frame channel, answered here.  A client's MAP,
- * the gfx VM's GEM record for it, the MAPX on that slot's channel alone,
- * and the client's MAP_REPLY with the dma-buf (a udmabuf, where
- * /dev/udmabuf opens) and the cache type; every G refused -- not held,
- * made before the ADD, smaller, not MAPPABLE, of a MAP never made,
- * with no -Y -- and the dead slot's port closed with no strike; every
- * reply refused -- another size, a memfd, no descriptor, two, one that
- * answers no MAPX -- and UNKNOWN, an honest race, and a cache type not
- * the gfx VM's own map's (decision 52), each a MAP_REPLY not OK;
- * the deadline and the late reply dropped; the tag's records held behind
- * its MAPX, in order, others not; the queue's bounds.  The EXPORT
- * relay: the compositor's EXPORT up, G held and EXPORTX on the slot's
- * channel alone, the dma-buf back in its EXPORT_REPLY; a code not OK
- * passed on; a new one replacing one out; the deadline; behind a MAPX; every G
- * and reply refused; a DEL taking back its EXPORT.  Then the good path
- * under the gfx VM's filter, and its latency through the fake, said.
+ * test_gfxvm_map -- the GEM leg of the gfx VM's trunk (vmm/vgfx_trunk.c),
+ * on fakes: the slots' devices a table of blobs behind vgt_ops, each
+ * slot's vmm-gfx in dom0 the other end of its frame channel, answered
+ * here.  A client's MAP, the gfx VM's GEM record for it, the MAPX on that
+ * slot's channel alone, and the client's MAP_REPLY with the dma-buf (a
+ * udmabuf, where /dev/udmabuf opens) and the cache type; every G refused
+ * -- not held, made before the ADD, smaller, not MAPPABLE, of a MAP never
+ * made, with no -Y -- and the dead slot's port closed with no strike;
+ * every reply refused -- another size, a memfd, no descriptor, two, one
+ * that answers no MAPX -- and UNKNOWN, an honest race, and a cache type
+ * not the gfx VM's own map's, each a MAP_REPLY not OK; the deadline and
+ * the late reply dropped; the tag's records held behind its MAPX, in
+ * order, others not; the queue's bounds.  The EXPORT relay: the
+ * compositor's EXPORT up, G held and EXPORTX on the slot's channel alone,
+ * the dma-buf back in its EXPORT_REPLY; a code not OK passed on; a new
+ * one replacing one out; the deadline; behind a MAPX; every G and reply
+ * refused; a DEL taking back its EXPORT.  Then the good path under the
+ * gfx VM's filter, and its latency through the fake, said.
  */
 
 #define _GNU_SOURCE
@@ -694,8 +693,8 @@ test_replies(void)
 	(void)close(c);
 
 	/*
-	 * Decision 52: the reply's cache type the one of the gfx VM's own
-	 * map of G, when it has one: another a MAP_REPLY not OK; the same,
+	 * The reply's cache type the one of the gfx VM's own map of G,
+	 * when it has one: another a MAP_REPLY not OK; the same,
 	 * write-combined as anv maps what it exports, the client's map.
 	 */
 	if (!have_udmabuf)
@@ -989,11 +988,11 @@ test_filter_latency(void)
 }
 
 /*
- * The EXPORT relay (decisions 54 and 55): a client with its
- * compositor's frame channel; that compositor's EXPORT up as a record of
- * the frame channel; the gfx VM's EXPORT_REPLY of kind GEM, G held to
- * the slot's device and asked for with EXPORTX on that slot's channel
- * alone; the dma-buf to the compositor in its EXPORT_REPLY.
+ * The EXPORT relay: a client with its compositor's frame channel; that
+ * compositor's EXPORT up as a record of the frame channel; the gfx VM's
+ * EXPORT_REPLY of kind GEM, G held to the slot's device and asked for
+ * with EXPORTX on that slot's channel alone; the dma-buf to the
+ * compositor in its EXPORT_REPLY.
  */
 static int
 client_fr(uint32_t slot, int *comp)

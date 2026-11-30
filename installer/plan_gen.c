@@ -1853,11 +1853,10 @@ cmd_plan(int argc, char **argv)
 	/*
 	 * The keyboard, a dom0's as a byol's, here: one the boot reads its
 	 * passwords in (answer_console), and a dom0's one the release
-	 * compiled (its keymaps/), which the stub serves
-	 * (doc/design-settings.md, decision 3).  A release with none, not
-	 * even US's, lays no appliance down.  The stick asks it first and
-	 * gives it (-K), its console in it from then on: one not valid is
-	 * refused, not asked again.
+	 * compiled (its keymaps/), which the stub serves.  A release with
+	 * none, not even US's, lays no appliance down.  The stick asks it
+	 * first and gives it (-K), its console in it from then on: one not
+	 * valid is refused, not asked again.
 	 */
 	if (dom0 && (rel == NULL || (kp = appliance_keymap_path(rel,
 	    "us")) == NULL))

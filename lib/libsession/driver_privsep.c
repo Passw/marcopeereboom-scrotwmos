@@ -86,11 +86,10 @@ alloc_entry(void)
 
 /*
  * Receive a helper_resp, optionally with SCM_RIGHTS fds: the bus's
- * into *bus_fd, and a second, a VM's frame channel
- * (doc/design-vm-frames.md, decision 3), into *frame_fd, or closed when
- * frame_fd is NULL; -1 for each that did not come.  The buffer holds
- * two; an answer with more comes with MSG_CTRUNC, and is refused.
- * Returns 0 on success, -1 on error, with nothing open.
+ * into *bus_fd, and a second, a VM's frame channel, into *frame_fd, or
+ * closed when frame_fd is NULL; -1 for each that did not come.  The
+ * buffer holds two; an answer with more comes with MSG_CTRUNC, and is
+ * refused.  Returns 0 on success, -1 on error, with nothing open.
  */
 static int
 recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd, int *frame_fd)
@@ -581,10 +580,10 @@ privsep_driver_init(void)
 /*
  * CREATE's answer, read whole (a privsep_check_fn as a reader): its
  * status, its words, and with 0 the session's pid and its descriptors --
- * the bus's, and a VM's frame channel (doc/design-vm-frames.md, decision
- * 3), kept only for a VM (kind), and only when it is a connected
- * SOCK_SEQPACKET end that takes descriptors.  The session recorded by
- * c->name.  0, -1 refused (why in err, nothing open), or PRIVSEP_LOST.
+ * the bus's, and a VM's frame channel, kept only for a VM (kind), and
+ * only when it is a connected SOCK_SEQPACKET end that takes descriptors.
+ * The session recorded by c->name.  0, -1 refused (why in err, nothing
+ * open), or PRIVSEP_LOST.
  */
 static int
 create_reader(void *out, uint32_t kind, char *err, size_t errlen)
@@ -858,8 +857,6 @@ privsep_screen_verify(const char *pass)
 	}
 
 	if (!privsep_sync_ok(HELPER_OP_SCREEN_VERIFY, why, sizeof(why)))
-		return (-1);
-	if (privsep_dead)
 		return (-1);
 	privsep_async_drain();	/* their replies come first */
 	memset(&cmd, 0, sizeof(cmd));

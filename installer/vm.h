@@ -121,21 +121,20 @@
 #define VM_STOP_WAIT_S	60
 
 /*
- * byol's bridges for its guests (doc/design-byol-vms.md, "Network";
- * swmtool vmnat lays them at each boot), vm_brs (vm_nic.c), each a
- * reach of session_net's (scrotwmos.conf.5): vmfull0 the internet and
- * the LAN, vmguest0 the internet alone, vmisolated0 the host and its
- * own guests alone.  Each a /VM_BR_BITS of the block VM_BR_BLOCK, the
- * host its .1 (net_nat_br's gw) and the bridge's MAC 02:00 and that
- * address, a local one no NIC has.  No DHCP: create picks each guest's
- * address on each, VM_BR_FIRST to VM_BR_LAST (vm_br_pick), and seeds
- * it; .192 to .254 are left to podman's containers (--ip-range
- * x.x.x.192/26).  10.83.84.0/22 is none of the session NAT's
+ * byol's bridges for its guests (swmtool vmnat lays them at each boot),
+ * vm_brs (vm_nic.c), each a reach of session_net's (scrotwmos.conf.5):
+ * vmfull0 the internet and the LAN, vmguest0 the internet alone,
+ * vmisolated0 the host and its own guests alone.  Each a /VM_BR_BITS of
+ * the block VM_BR_BLOCK, the host its .1 (net_nat_br's gw) and the
+ * bridge's MAC 02:00 and that address, a local one no NIC has.  No DHCP:
+ * create picks each guest's address on each, VM_BR_FIRST to VM_BR_LAST
+ * (vm_br_pick), and seeds it; .192 to .254 are left to podman's containers
+ * (--ip-range x.x.x.192/26).  10.83.84.0/22 is none of the session NAT's
  * 100.64.0.0/10 (net_tap.h), podman's 10.88.0.0/16 and 10.89.0.0/16,
  * Docker's 172.17.0.0/16 to 172.31.0.0/16, or a home router's
  * 192.168.x.0/24 and 10.0.x.0/24.  A VM's address on a bridge is its NIC's
- * addr= there (VM_NIC_KEY), a container's its YAML's key of the
- * bridge's name.
+ * addr= there (VM_NIC_KEY), a container's its YAML's key of the bridge's
+ * name.
  */
 #define VM_BRS		3
 #define VM_BR_FULL	"vmfull0"

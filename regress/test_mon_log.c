@@ -16,7 +16,7 @@
 
 /*
  * test_mon_log -- a session's output through the monitor
- * (lib/libsession/mon_log.c; doc/design-gpu-blame.md): a line cut
+ * (lib/libsession/mon_log.c): a line cut
  * at PIPE_BUF; the budget, 64 KiB then dropped, one line for the spell,
  * refilled at 4 KiB a second on a fake clock; 32 sessions at once, at
  * most 32 KiB a pass; a pipe that hangs up, its held part out.

@@ -16,7 +16,7 @@
 
 /*
  * test_guest_gpu -- a VM's GPU device as its compositor and its PID 1
- * see it (bin/scrotwmd/guest_gpu.c, doc/design-vm-guest-gpu.md), on
+ * see it (bin/scrotwmd/guest_gpu.c), on
  * fakes of the guest's DRM: libdrm's drmGetVersion and drmIoctl are
  * played here.  The driver's name first: on i915 no capset is asked;
  * on virtio_gpu the one capset says the path, native context or Venus,

@@ -16,7 +16,7 @@
 
 /*
  * test_vrng — the entropy device on virtio-pci, on the PCI bus, without
- * KVM (doc/design-vm-pci.md).  The test plays Linux's virtio-pci
+ * KVM.  The test plays Linux's virtio-pci
  * driver, as test_vblk plays the virtio-mmio one: its accesses go through
  * pci_mmio, as an MMIO exit's would, to the function's config space, to
  * BAR 0's registers and to BAR 2's MSI-X table; the split ring lies in

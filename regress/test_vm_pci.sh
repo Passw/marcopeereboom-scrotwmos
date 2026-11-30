@@ -16,8 +16,8 @@
 #
 
 #
-# test_vm_pci.sh -- the VM's PCI bus under a real guest kernel and KVM
-# (doc/design-vm-pci.md).  The guest-std blob boots with an
+# test_vm_pci.sh -- the VM's PCI bus under a real guest kernel and KVM.
+# The guest-std blob boots with an
 # initramfs of one program, regress/pci_client.c as /init, two vcpus and
 # a disk; the client says what the guest's kernel made of the bus.
 #

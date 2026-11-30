@@ -14,7 +14,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# ttd -- byol's time travel, libtt's second host (doc/design-byol-timetravel.md)
+# ttd -- byol's time travel, libtt's second host
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE -pthread

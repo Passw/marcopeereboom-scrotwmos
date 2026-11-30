@@ -16,10 +16,9 @@
 
 /*
  * test_mon_points -- a home's local points, the pure rules
- * (lib/libsession/mon_points.c; doc/design-timemachine.md, build order
- * 2): the hour's text and its strict parse; the store's room at 5% and
- * 1%; the thinning's keep set over hours, days and weeks, and a clock
- * set back; the ranges a copy writes (doc/design-timemachine-place.md):
+ * (lib/libsession/mon_points.c): the hour's text and its strict parse;
+ * the store's room at 5% and 1%; the thinning's keep set over hours,
+ * days and weeks, and a clock set back; the ranges a copy writes:
  * a whole copy's data, a clone unchanged, one block written, a hole
  * punched, a grown size, a file not a clone.  The clones need reflink
  * where this binary is; without it they say SKIP.
@@ -116,7 +115,7 @@ test_keep_weeks(void)
 	    POINTS_WEEKS);
 	/*
 	 * The newest never goes: a root unchanged since its one point, three
-	 * years ago (doc/design-points-later.md, D), keeps it.
+	 * years ago, keeps it.
 	 */
 	t[0] = NOW - 3 * 365 * DAY;
 	tally_check(points_keep(t, 1, NOW, keep) == 1 && keep[0] == 1,
@@ -690,9 +689,9 @@ out:
 }
 
 /*
- * A last point at power-down (doc/design-points-later.md, E): an image,
- * closed, cloned into its hour's point; again unchanged, nothing; written,
- * the hour's point replaced by it.
+ * A last point at power-down: an image, closed, cloned into its hour's
+ * point; again unchanged, nothing; written, the hour's point replaced by
+ * it.
  */
 static void
 test_last(const char *self)

@@ -654,10 +654,10 @@ main(void)
 		    "PCI: every device, the bus and 64 vcpus fit the 4K block");
 
 		/*
-		 * The gfx VM's slots' devices (-Y; doc/design-gfx-vm.md,
-		 * decision 36): VR06 to VR09, each its window and its line,
-		 * byte for byte, beside every other device, the bus and the
-		 * most vcpus, in the 4K; a client's GPU, VR06 alone.
+		 * The gfx VM's slots' devices (-Y): VR06 to VR09, each its
+		 * window and its line, byte for byte, beside every other
+		 * device, the bus and the most vcpus, in the 4K; a client's
+		 * GPU, VR06 alone.
 		 */
 		{
 			uint8_t		d[sizeof(console_dev)];

@@ -16,9 +16,8 @@
 
 /*
  * fuzz_vgfx_import -- libFuzzer harness for the screen's vmm-gfx's
- * import channel (bin/vmm-gfx/gfx.c, vmm/vgpu_frame.h;
- * doc/design-gfx-all-vm.md, decision 5): swm-wl's IMPORT and
- * DROP, and raw bytes with descriptors beside them, between the guest's
+ * import channel (bin/vmm-gfx/gfx.c, vmm/vgpu_frame.h): swm-wl's IMPORT
+ * and DROP, and raw bytes with descriptors beside them, between the guest's
  * blobs of the import half, their unrefs and the compositor's EXPORT of
  * them, on the fake virglrenderer of regress/vgfx_virgl.c, which takes an
  * import as virglrenderer.patch's get_blob does.  No seccomp list goes in

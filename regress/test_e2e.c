@@ -102,8 +102,8 @@ static struct bus_conn	 bus;
 static void		*shm_base = MAP_FAILED;
 /*
  * Where the last FRAME_DAMAGE put its frame in the region: a session in
- * copy mode alternates two frames there (doc/design-vfio-copyout.md,
- * decision 16), so a frame is read where it was named, as dom0 reads it.
+ * copy mode alternates two frames there, so a frame is read where it was
+ * named, as dom0 reads it.
  */
 static uint64_t		 frame_off;
 static size_t		 shm_size;
@@ -3903,17 +3903,16 @@ win_px(uint32_t w, uint32_t x, uint32_t y)
 }
 
 /*
- * The copy-out leg (doc/design-vfio-copyout.md, "Tests") on the
- * box's render node, a session in copy mode (dom0 offers no modifier),
- * by bin, scrotwmd or its GL sync test build: a client placed over the
- * whole output, its fill in the window; then only its first and last
- * rows changed, red and blue, and the window's first and last rows
- * those, the rest the fill;
- * grim's screencopy of the output the same (a pack buffer left bound
- * would write the read into a PBO, and grim's image would be wrong); the
- * log names the fence (want) and has no "with a wait" line; and from
- * the first frame read to the last, no GL context released (NVIDIA's
- * release waits for the context's work; egl_release.c counts them).
+ * The copy-out leg on the box's render node, a session in copy mode
+ * (dom0 offers no modifier), by bin, scrotwmd or its GL sync test build:
+ * a client placed over the whole output, its fill in the window; then
+ * only its first and last rows changed, red and blue, and the window's
+ * first and last rows those, the rest the fill; grim's screencopy of the
+ * output the same (a pack buffer left bound would write the read into a
+ * PBO, and grim's image would be wrong); the log names the fence (want)
+ * and has no "with a wait" line; and from the first frame read to the
+ * last, no GL context released (NVIDIA's release waits for the context's
+ * work; egl_release.c counts them).
  */
 
 /* The releases egl_release.so counted in this scrotwmd, or -1. */
@@ -4410,13 +4409,13 @@ test_dmabuf_frames(void)
 }
 
 /*
- * A capture in a session reads no pixel the screen wrote (doc/design-gfx-
- * all-vm.md, decision 18): the test plays dom0 in dma-buf mode and a
- * hostile screen, which fills every buffer framed to it with magenta
- * before it releases it.  In the world, grim captures the output 200
- * times and its region 20 times; the window is 0x003366 on black, so a
- * byte of a capture that is none of 00, 33 and 66 is the screen's.  None
- * is, and dom0's frames go on while the captures run.
+ * A capture in a session reads no pixel the screen wrote: the test plays
+ * dom0 in dma-buf mode and a hostile screen, which fills every buffer
+ * framed to it with magenta before it releases it.  In the world, grim
+ * captures the output 200 times and its region 20 times; the window is
+ * 0x003366 on black, so a byte of a capture that is none of 00, 33 and
+ * 66 is the screen's.  None is, and dom0's frames go on while the
+ * captures run.
  */
 static void
 test_dmabuf_capture(void)
@@ -4698,14 +4697,14 @@ watch_given(int ms, struct seen *s, int release)
 }
 
 /*
- * The buffers dom0 gives (minor 7, doc/design-dom0-buffers.md): the test
- * plays dom0 and makes them with GBM.  Each BUF_FORMATS is answered with
- * one BUF_PICK, LINEAR here; no frame before a give, and none copied;
- * then each frame names a serial dom0 gave, the window's pixels in its
- * buffer, and the session sends no BUF_ADD and no fd.  Held, four
- * frames, then a release lets one out.  A new epoch: a pick again, no
- * BUF_REMOVE; a give of the old epoch is dropped, the new ones framed.
- * n 0: a pick of none, and frames copied.
+ * The buffers dom0 gives (minor 7): the test plays dom0 and makes them
+ * with GBM.  Each BUF_FORMATS is answered with one BUF_PICK, LINEAR
+ * here; no frame before a give, and none copied; then each frame names a
+ * serial dom0 gave, the window's pixels in its buffer, and the session
+ * sends no BUF_ADD and no fd.  Held, four frames, then a release lets
+ * one out.  A new epoch: a pick again, no BUF_REMOVE; a give of the old
+ * epoch is dropped, the new ones framed.  n 0: a pick of none, and
+ * frames copied.
  */
 static void
 test_dmabuf_given(void)
@@ -4879,12 +4878,11 @@ count_dmabuf_msgs(int ms, int *frames)
 }
 
 /*
- * A hidden workspace in dma-buf mode (doc/design-vm-frames.md, "Hidden
- * workspaces"): the test plays dom0 and offers LINEAR, and a client
- * animates at every frame callback.  A configure with HIDDEN on its one
- * window: no frame is built and nothing is sent, as the client gets no
- * frame callback; shown again, it animates again.  The same frame loop
- * runs in a VM's scrotwmd.
+ * A hidden workspace in dma-buf mode: the test plays dom0 and offers
+ * LINEAR, and a client animates at every frame callback.  A configure
+ * with HIDDEN on its one window: no frame is built and nothing is sent,
+ * as the client gets no frame callback; shown again, it animates again.
+ * The same frame loop runs in a VM's scrotwmd.
  */
 static void
 test_dmabuf_hidden(void)

@@ -18,10 +18,10 @@
 #define _GUEST_GPU_H_
 
 /*
- * A VM's GPU device as its compositor and its PID 1 see it
- * (doc/design-vm-guest-gpu.md): the path the device offers, told by its
- * one capset, and the render node given to the session's user.  No
- * wlroots and no EGL here, so a test can play the guest's DRM.
+ * A VM's GPU device as its compositor and its PID 1 see it: the path the
+ * device offers, told by its one capset, and the render node given to
+ * the session's user.  No wlroots and no EGL here, so a test can play
+ * the guest's DRM.
  */
 
 #include <stddef.h>
@@ -85,12 +85,11 @@ int	ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid);
 int	ggpu_cards(int dri, int sys, uint32_t uid, uint32_t gid);
 
 /*
- * Whether card0, open as card, takes PID 1's frames (fb_open;
- * doc/design-vfio-copyout.md, rule 5): only a virtio_gpu card with a
- * scanout (gkms_probe).  A real GPU's card, a VM's with a whole GPU, is
- * never a frame device, connector or not: its frames would go to its
- * own dumb buffers and not to dom0.  1 keep it; 0 close it and map the
- * window, the line why in line (at most GGPU_LINE).
+ * Whether card0, open as card, takes PID 1's frames (fb_open): only
+ * a virtio_gpu card with a scanout (gkms_probe).  A real GPU's card,
+ * a VM's with a whole GPU, is never a frame device, connector or not:
+ * its frames would go to its own dumb buffers and not to dom0.  1 keep it;
+ * 0 close it and map the window, the line why in line (at most GGPU_LINE).
  */
 int	ggpu_fb_card(int card, char *line, size_t len);
 

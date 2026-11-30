@@ -16,16 +16,16 @@
 
 /*
  * test_frame_copy -- copy mode's read that never waits
- * (bin/scrotwmd/frame_copy.c; doc/design-vfio-copyout.md, "Tests")
- * with no GL and no wlroots: the GL glue is a fake that keeps a PBO per
- * slot in memory, writes each band's rows there with the frame's own
- * mark, and says when a fence signals.  The damage as bands; the whole
- * frame when owed; the damage kept across frames not read and cleared by
- * a read; the ring of two in issue order; a sync file and a GL sync
- * object, flushed after it is made; a fence that ends in error, a reset
- * and a map that fails drop every slot and send nothing; the window and
- * the frame held in 64 bits; the bytes counted copied; the copy line at
- * 600; a fence that never signals, said at 1 s and never waited on.
+ * (bin/scrotwmd/frame_copy.c) with no GL and no wlroots: the GL glue is
+ * a fake that keeps a PBO per slot in memory, writes each band's rows
+ * there with the frame's own mark, and says when a fence signals.  The
+ * damage as bands; the whole frame when owed; the damage kept across
+ * frames not read and cleared by a read; the ring of two in issue order;
+ * a sync file and a GL sync object, flushed after it is made; a fence
+ * that ends in error, a reset and a map that fails drop every slot and
+ * send nothing; the window and the frame held in 64 bits; the bytes
+ * counted copied; the copy line at 600; a fence that never signals, said
+ * at 1 s and never waited on.
  */
 
 #include "bin/scrotwmd/frame_copy.h"
@@ -422,9 +422,9 @@ shown(uint8_t m, int32_t y0, int32_t y1)
 }
 
 /*
- * Room for two frames (doc/design-vfio-copyout.md, decision 16): they
- * alternate, so the frame last sent is never written; each copy brings
- * first the rows the other half changed since, then its own.
+ * Room for two frames: they alternate, so the frame last sent is never
+ * written; each copy brings first the rows the other half changed since,
+ * then its own.
  */
 static void
 test_halves(void)

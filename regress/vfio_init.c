@@ -16,7 +16,7 @@
 
 /*
  * vfio_init -- the outer VM's /init for test_vfio_boot.sh (make
- * check-vfio; doc/design-vm-vfio.md).  It is the root test
+ * check-vfio).  It is the root test
  * harness the design names, never shipped: as root it binds a device, or
  * a slot's functions, to vfio-pci by driver_override, writes their
  * reset_method, says a device's MSI capability as lspci would, sets

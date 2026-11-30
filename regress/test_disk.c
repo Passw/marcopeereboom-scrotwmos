@@ -709,7 +709,7 @@ main(void)
 	tally_check(resolves_to("largest", 1, "/dev/vdb"),
 	    "--force takes the disk with partitions anyway");
 
-	/* --- blank check: mounted, and the explicit-path guard (HIGH-3) --- */
+	/* --- blank check: mounted, and the explicit-path guard --- */
 	{
 		(void)snprintf(mpath, sizeof(mpath), "%s/mounts", sysroot);
 		put(mpath, "/dev/nvme0n1p1 / xfs rw 0 0\n");

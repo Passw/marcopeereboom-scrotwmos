@@ -15,11 +15,10 @@
  */
 
 /*
- * Rootless containers, root's side (doc/design-byol-containers.md,
- * "Rootless"): a user's record and place (ct allow, ct deny), their
- * runsvdir's boot (ct userboot), and the place helper (ct placed), the
- * one root service that copies and shifts a user's root; the helpers'
- * socket, its and vmnat's; and the user's side of their wires
+ * Rootless containers, root's side: a user's record and place (ct allow,
+ * ct deny), their runsvdir's boot (ct userboot), and the place helper (ct
+ * placed), the one root service that copies and shifts a user's root; the
+ * helpers' socket, its and vmnat's; and the user's side of their wires
  * (ct_place_ask, ct_nat_ask).
  */
 
@@ -291,10 +290,10 @@ dir_lay(const char *dir, uid_t uid, gid_t gid, mode_t mode)
 }
 
 /*
- * The place base's disk (doc/design-byol-containers.md, "A user's
- * disk"): uid's place id on it and its ct/ tree with PROJINHERIT, on
- * roots/ without (a root's wrapper, its own id, renames into it); its
- * limit CT_PLACE_DISK.  At allow, and again at each boot.  0, or -1 said.
+ * The place base's disk: uid's place id on it and its ct/ tree with
+ * PROJINHERIT, on roots/ without (a root's wrapper, its own id, renames
+ * into it); its limit CT_PLACE_DISK.  At allow, and again at each boot.
+ * 0, or -1 said.
  */
 static int
 place_disk(const char *base, uid_t uid)

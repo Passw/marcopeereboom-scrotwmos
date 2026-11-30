@@ -1125,7 +1125,7 @@ test_recv_fd_no_fd(void)
 	(void)close(sv[1]);
 }
 
-/* --- every descriptor accounted for ----------------------------------------- */
+/* --- every descriptor accounted for ------------------------------------ */
 
 /*
  * Whether no copy of pipe p's write end is left open anywhere but in
@@ -2114,9 +2114,9 @@ test_buf_queue(void)
 }
 
 /*
- * SRC_ADD through the queue, dom0 to the screen: an import's
- * names its source by id and queues with no descriptor, and refuses
- * one; a dma-buf's still needs its own.
+ * SRC_ADD through the queue, dom0 to the screen: an import's names
+ * its source by id and queues with no descriptor, and refuses one; a
+ * dma-buf's still needs its own.
  */
 static void
 test_src_add_queue(void)

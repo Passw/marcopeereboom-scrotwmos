@@ -16,7 +16,7 @@
 
 /*
  * test_guest_mesa -- PID 1's overlay of the guest's native-context Mesa
- * (bin/scrotwmd/guest_mesa.c, doc/design-vm-guest-gpu.md), on a fake
+ * (bin/scrotwmd/guest_mesa.c), on a fake
  * initramfs and fake roots in a temporary directory, each a tmpfs of a
  * user and mount namespace of the test's own, so the binds PID 1 makes
  * are real and go with the namespace.  The device's capset is played

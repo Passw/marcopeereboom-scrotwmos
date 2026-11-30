@@ -15,8 +15,7 @@
  */
 
 /*
- * swmtool preboot tpm: byol's TPM boot, the running box's half
- * (doc/design-byol-tpm.md).
+ * swmtool preboot tpm: byol's TPM boot, the running box's half.
  *
  *	swmtool preboot tpm on [--esp <dir>]	the password once
  *	swmtool preboot tpm off [--esp <dir>]

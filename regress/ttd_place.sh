@@ -16,7 +16,7 @@
 #
 #
 # ttd_place.sh -- test_ttd.sh's place legs, sourced by it, its helpers and
-# its ttd up: the place a directory the user mounted (decision 9), $PL.
+# its ttd up: the place a directory the user mounted, $PL.
 # Its mount by place_mount: an XFS of this test's own on a brd RAM disk,
 # a btrfs there (btrfs), or (nfs) the network place's NFS export
 # (netplace_run), each in this test's own mount namespace.  The place
@@ -235,7 +235,7 @@ printf 'LUKS\272\276' > "$W/magic"
 # --- restore: a restore killed mid-copy (-9): its store, mapped and
 # mounted in this namespace (swmtool store restore unshares none), closed
 # by the install's teardown (store close): no map, mount or loop left.
-# Then the restore whole (decision 10): the copy in a new store ---
+# Then the restore whole: the copy in a new store ---
 truncate -s 3G "$D/disk4.img"
 L4=$(losetup --show -f "$D/disk4.img")
 pw | "$SW" store restore "$L4" swmrest "$W/rest.store" "$PL" "$_c" \

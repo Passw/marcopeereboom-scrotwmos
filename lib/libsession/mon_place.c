@@ -1237,7 +1237,7 @@ place_hdr_put(struct backup_vm *vm, const uint8_t hdr[KEYS_PLACE_HDR_LEN])
  * READ, O_DIRECT: the medium, not a cache), each held to the record's,
  * the place's current header (keys.h): the copies on the place restore
  * only through one.  Each not the record's (gone, rotted, another's) is
- * written again from it, h1 before h0 (D19), and read back, both too; a
+ * written again from it, h1 before h0, and read back, both too; a
  * password change pending puts its new header so, and is done.  A record
  * made before it kept the header holds them to nothing: the next
  * unlock's re-wrap gives it one.
@@ -1263,14 +1263,14 @@ pins_get(struct work *w, const uint8_t key[KEYS_PLACE_KEY_LEN],
 }
 
 /*
- * A password change that rotated the manifest and names keys (D19
- * overturned), pending: old the era before it, the record's (the job has
- * no master: it opens no header).  Every copy there pinned under the new
- * key: its name and its sealed manifest's hash, to the era of the key
- * that opens it (old, or one the old pins held), into "pins", put and
- * read back, before the new headers.  A crash at any step is redone
- * whole until the record says the change is done: the pins made again
- * are the same copies' (a copy of the new era is not the old key's).
+ * A password change that rotated the manifest and names keys, pending:
+ * old the era before it, the record's (the job has no master: it opens
+ * no header).  Every copy there pinned under the new key: its name and
+ * its sealed manifest's hash, to the era of the key that opens it
+ * (old, or one the old pins held), into "pins", put and read back,
+ * before the new headers.  A crash at any step is redone whole until
+ * the record says the change is done: the pins made again are the same
+ * copies' (a copy of the new era is not the old key's).
  */
 static int
 pins_make(struct work *w, const struct keys_pins_era *old)
@@ -1424,7 +1424,7 @@ hdr_check(struct work *w)
 	 * headers whole and another's.  Written over, those copies would
 	 * open for no one: refused, until place restore --share takes them
 	 * or a person moves them.  A home's record is the place's own and
-	 * writes them again (decision 33).
+	 * writes them again.
 	 */
 	if (w->j->share && other[0] && other[1] &&
 	    (w->j->rec.flags & KEYS_PLACE_PENDING) == 0)
@@ -1443,10 +1443,10 @@ hdr_check(struct work *w)
 }
 
 /*
- * The world's file (doc/design-points-later.md, F), sealed in the
- * monitor, beside the headers: a new one each copy, w1 then w0, once the
- * copy is said to be written (a pull before that finds the place as it
- * was), and each scrub.  None given (no magic), none put.
+ * The world's file, sealed in the monitor, beside the headers: a new one
+ * each copy, w1 then w0, once the copy is said to be written (a pull
+ * before that finds the place as it was), and each scrub.  None given (no
+ * magic), none put.
  */
 static int
 world_put(struct work *w)
@@ -1809,11 +1809,11 @@ copy(struct work *w)
 	if ((rc = list_copies(w)) != PLACE_COPIED)
 		return (rc);
 	/*
-	 * Behind is the base's alone: another copy at an hour
-	 * past this one blocks nothing, and its sequence is passed
-	 * (seq_max + 1).  Nor does the base, once the clock is confirmed
-	 * (thin_wait 0) and the base more than a day ahead of it: a clock
-	 * that ran ahead named it, and real time is now.
+	 * Behind is the base's alone: another copy at an hour past this
+	 * one blocks nothing, and its sequence is passed (seq_max + 1).
+	 * Nor does the base, once the clock is confirmed (thin_wait 0)
+	 * and the base more than a day ahead of it: a clock that ran
+	 * ahead named it, and real time is now.
 	 */
 	for (i = 0; i < w->nc; i++) {
 		if (strcmp(w->c[i].name, name) == 0)
@@ -1838,10 +1838,10 @@ copy(struct work *w)
 	if (ahead && why == NULL)
 		why = "the last copy is ahead of the clock";
 	/*
-	 * Room first: what the keep set lets go, the new copy
-	 * counted, before COPY's fit, so a place full of copies the keep
-	 * set no longer holds is a mode with an exit; never the base nor
-	 * the newest.  Then, still not fitting, FULL as ever.
+	 * Room first: what the keep set lets go, the new copy counted,
+	 * before COPY's fit, so a place full of copies the keep set no
+	 * longer holds is a mode with an exit; never the base nor the
+	 * newest.  Then, still not fitting, FULL as ever.
 	 */
 	thin(w, name, pt_t);
 	if (data_runs(w) != 0)
@@ -1981,8 +1981,8 @@ shared_say(struct work *w, uint64_t c)
 }
 
 /*
- * The record's newest copy, the anchor's, every chunk off the place
- * (D18): the copy a delta builds on next, never one the place picks.
+ * The record's newest copy, the anchor's, every chunk off the place:
+ * the copy a delta builds on next, never one the place picks.
  * Gone, a manifest not the record's, or a chunk not its hash: damaged,
  * so the monitor drops the anchor and the next copy is whole.  No anchor
  * yet: nothing a delta builds on, "no copy to scrub".  The world's file

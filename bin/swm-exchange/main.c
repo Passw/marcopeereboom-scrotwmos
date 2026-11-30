@@ -15,14 +15,13 @@
  */
 
 /*
- * swm-exchange -- byol's rollback at boot (doc/design-byol-timetravel.md,
- * decision 8), in the initramfs before the root is mapped: a staged
- * point (SESSION_STORE_ROOT_NEXT, marked) swapped with the root by one
- * renameat2(RENAME_EXCHANGE), the old root then named
- * SESSION_STORE_ROOT_PREV, the root's mark cleared.  A stage is marked
- * before its rename, so that rename is its one commit.  Each step is one
- * the next boot does again or skips, so a power cut anywhere boots the
- * old root or the new one:
+ * swm-exchange -- byol's rollback at boot, in the initramfs before the
+ * root is mapped: a staged point (SESSION_STORE_ROOT_NEXT, marked)
+ * swapped with the root by one renameat2(RENAME_EXCHANGE), the old root
+ * then named SESSION_STORE_ROOT_PREV, the root's mark cleared.  A stage
+ * is marked before its rename, so that rename is its one commit.  Each
+ * step is one the next boot does again or skips, so a power cut
+ * anywhere boots the old root or the new one:
  *   a stage a cut stopped   its .part: removed
  *   the next one marked     the swap not done: swapped
  *   the next one unmarked   the old root: named the previous one

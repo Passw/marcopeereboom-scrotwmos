@@ -395,7 +395,7 @@ test_null_strings(void)
 /*
  * The image path still crosses the wire (in the string table); the per-image
  * KEY does not -- the monitor derives it from its own held master, so there is
- * no data_key field to round-trip here (M7 Design A).
+ * no data_key field to round-trip here.
  */
 static void
 test_image_path(void)
@@ -2826,7 +2826,7 @@ fake_sys_rm(const char *path, const struct stat *sb, int flag,
  * The boot's SHUT that fails (usbcore's default a directory, so even root's
  * write fails): ALERT_USB_SHUT once, on the monitor's async end; tried again
  * each pass, the root hub's default written again, a device plugged since
- * not stamped; once it holds, owed no more and nothing raised.
+ * not stamped; once it holds, no retry and nothing raised.
  */
 static void
 shut_retry_cases(const char *r)
@@ -3061,7 +3061,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(96);
+	tally_plan(95);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -4147,13 +4147,6 @@ async_fake(int fd, int n, int ms)
 	}
 }
 
-/*
- * The panels' calls each second, F2's, F3's, F5's, F6's and F8's, as the
- * compositor's loop sends them (privsep_sync_refused set), against a
- * monitor 1 s slow: each returns at once; a sync call in the loop is
- * refused at once, nothing waited on, nothing taken out of turn; the
- * replies come in order once the monitor answers, each done called.
- */
 static int	async_deferred, async_dead;
 
 static void
@@ -5762,7 +5755,7 @@ display_cases(void)
 	mem_box(&b, fn, 1, 0);
 	r = row_of(&b, 0, GPU_NCTX);
 	ASSERT(r != NULL && r->state == GPU_ALLOWED,
-	    "Meteor Lake: native context allowed (P0)");
+	    "Meteor Lake: native context allowed");
 	pk = pick_of(&b, NULL, 1, NULL);
 	ASSERT(pk.path == GPU_NCTX && pk.fell == 0,
 	    "Meteor Lake on i915, a guest with native context: native "
@@ -6021,106 +6014,6 @@ code_cases(void)
 	}
 	PASS("gpu: the fell codes and the box codes are distinct; "
 	    "read and shared share");
-}
-
-/* The doc's driver column for row r: "held", or the list joined. */
-static void
-row_drvs(const struct gpu_row *r, char *buf, size_t len)
-{
-	size_t	i;
-
-	buf[0] = '\0';
-	if (r->drv == GPU_DRV_HELD) {
-		(void)strlcpy(buf, "held", len);
-		return;
-	}
-	for (i = 0; r->drv != NULL && r->drv[i] != NULL; i++) {
-		if (i > 0)
-			(void)strlcat(buf, ", ", len);
-		(void)strlcat(buf, r->drv[i], len);
-	}
-}
-
-/* The doc's path column for a path set. */
-static const char *
-row_paths(uint8_t paths)
-{
-	switch (paths) {
-	case GPU_NCTX | GPU_VENUS:
-		return ("any shared");
-	case GPU_NCTX | GPU_VENUS | GPU_VFIO:
-		return ("any");
-	case GPU_NCTX:
-	case GPU_VENUS:
-	case GPU_VFIO:
-	case GPU_SRIOV:
-	case GPU_GFXVM:
-		return (gpu_path_words((size_t)gpu_path_slot(paths)));
-	}
-	return ("?");
-}
-
-/* One "| a | b |" cell from *p, trimmed; NULL past the last. */
-static char *
-md_cell(char **p)
-{
-	char	*s = *p, *e;
-
-	if ((e = strstr(s, " |")) == NULL)
-		return (NULL);
-	*e = '\0';
-	*p = e + 2;
-	while (*s == ' ')
-		s++;
-	return (s);
-}
-
-/* doc/gpu.md's table is gpu_rows, row for row. */
-static void
-table_doc_cases(const char *path)
-{
-	const struct gpu_row	*r;
-	FILE			*f;
-	char			 line[1024], drvs[64], *p, *c[5];
-	size_t			 i = 0, k;
-	int			 in = 0, same = 1;
-
-	ASSERT((f = fopen(path, "r")) != NULL, "doc/gpu.md opens");
-	while (fgets(line, sizeof(line), f) != NULL) {
-		line[strcspn(line, "\n")] = '\0';
-		if (strcmp(line, "## The GPU table") == 0)
-			in = 1;
-		else if (in && strncmp(line, "## ", 3) == 0)
-			break;
-		if (!in || strncmp(line, "| ", 2) != 0 ||
-		    strncmp(line, "| GPU |", 7) == 0)
-			continue;
-		p = line + 1;
-		for (k = 0; k < 5 && (c[k] = md_cell(&p)) != NULL; k++)
-			;
-		if (k < 5 || i >= gpu_nrows) {
-			fprintf(stderr, "    doc row %zu: %s\n", i,
-			    k < 5 ? "malformed" : "extra");
-			same = 0;
-			break;
-		}
-		r = &gpu_rows[i++];
-		row_drvs(r, drvs, sizeof(drvs));
-		if (strcmp(c[0], r->gpu) != 0 || strcmp(c[1], drvs) != 0 ||
-		    strcmp(c[2], row_paths(r->paths)) != 0 ||
-		    strcmp(c[3], gpu_state_words(r->state)) != 0 ||
-		    strcmp(c[4], r->why) != 0) {
-			fprintf(stderr, "    row %zu: the doc has \"%s | %s | "
-			    "%s | %s | %s\", the C table \"%s | %s | %s | %s | "
-			    "%s\"\n", i - 1, c[0], c[1], c[2], c[3], c[4],
-			    r->gpu, drvs, row_paths(r->paths),
-			    gpu_state_words(r->state), r->why);
-			same = 0;
-		}
-	}
-	(void)fclose(f);
-	ASSERT(same && i == gpu_nrows, "doc/gpu.md's table is gpu_rows");
-	PASS("gpu: doc/gpu.md's table is the C table, row for row");
 }
 
 /*
@@ -6478,7 +6371,6 @@ first_bit(unsigned int v)
 		    b.g[g].topo[0] != '\0' &&				\
 		    strcmp(gpu_check_words(7, b.g[g].why7),		\
 		    "topology changed since boot") == 0, "7: " what);	\
-		fprintf(stderr, "    7: %s: %s\n", what, b.g[g].topo);	\
 		dev_box_free(&b);					\
 	} while (0)
 
@@ -6619,8 +6511,6 @@ nuc_wifi_gate_cases(void)
 		gpu_gate(r, &b, (size_t)g, GPU_EXPECT_STUB);
 		mon_nicm_init(&m, &nuc_nicm_ops);
 		if (pass == 0) {
-			fprintf(stderr, "    Wi-Fi gate: fails %#x first %u\n",
-			    b.g[g].fails, b.g[g].first);
 			ASSERT(b.g[g].fails == 0 && b.g[g].first == 0,
 			    "Wi-Fi beside a fenced xHCI: the gate passes");
 			ASSERT(mon_nicm_start_gate(dev_net_state(&b, NULL, 0, -1,
@@ -7388,7 +7278,7 @@ swmtool_cases(void)
 	ASSERT(survey_of(r, "", out, sizeof(out)) == 0, "survey");
 	ASSERT(strstr(out, "SR-IOV vGPU") == NULL && strstr(out, "mdev/vGPU") ==
 	    NULL && strstr(out, " clean") == NULL &&
-	    strstr(out, "sr-iov:7 (SR-IOV impossible: doc/gpu.md)") != NULL &&
+	    strstr(out, "sr-iov:7 (SR-IOV impossible)") != NULL &&
 	    strstr(out, "Thunderbolt and gate: on dom0's F9") != NULL,
 	    "text: no offer, no clean; sr-iov a fact with its row's reason");
 
@@ -8109,7 +7999,6 @@ test_gpu_hold(void)
 	display_cases();
 	held_cases();
 	code_cases();
-	table_doc_cases("../doc/gpu.md");
 	gate_cases();
 	unit_cases();
 	nuc_cases();

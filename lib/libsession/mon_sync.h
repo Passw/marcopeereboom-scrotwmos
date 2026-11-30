@@ -26,15 +26,15 @@
  * (MON_SYNC_DEADEND), the first of a boot; the net VM's port plan: the
  * monitor plans the ports, the compositor relays the plan on the trunk's bus
  * (net_relay.h) and what the agent answers back; the net VM's time,
- * compositor to monitor (MON_SYNC_TIME, net_time.h, 3d); and whether its
- * uplink holds a lease (MON_SYNC_UPLINK).  A dead end goes once, into a pair
- * still empty, before the monitor's loop (monitor_disk_alert), and the band
- * takes it as it is read.  Nothing is lost unseen: the monitor holds an ADD
- * or a DEL until there is room, and a TRUNK it cannot send restarts the
- * trunk; the compositor does not hold its answers: a READY or a DROPPED it
- * cannot send is lost, which the monitor's deadline (net_trunk_overdue) turns
- * into a restart, and a lost LOST, the trunk's halt on its bus's hang-up.
- * Fixed records, one release, no version, over the switch's record transport
+ * compositor to monitor (MON_SYNC_TIME, net_time.h); and whether its uplink
+ * holds a lease (MON_SYNC_UPLINK).  A dead end goes once, into a pair still
+ * empty, before the monitor's loop (monitor_disk_alert), and the band takes
+ * it as it is read.  Nothing is lost unseen: the monitor holds an ADD or a
+ * DEL until there is room, and a TRUNK it cannot send restarts the trunk;
+ * the compositor does not hold its answers: a READY or a DROPPED it cannot
+ * send is lost, which the monitor's deadline (net_trunk_overdue) turns into
+ * a restart, and a lost LOST, the trunk's halt on its bus's hang-up.  Fixed
+ * records, one release, no version, over the switch's record transport
  * (net_rec_send, net_rec_recv in net_switch.h: never blocking; errno EAGAIN,
  * the peer gone, EPROTO).  Each of the net's records names the trunk's
  * generation, bumped at each start, each kill and each reap (net_trunk.h), so
@@ -64,10 +64,10 @@
 #define MON_SYNC_UPLINK_LEASE	2
 
 /*
- * The screen VM's three ends for the compositor (doc/design-gfx-all-vm.md,
- * "The screen VM"), a SCREEN record each, in this order, its gen the
- * screen's start (mon_screen.h): its bus; its vmm-gfx's frame channel;
- * its import channel, whose end takes no descriptor.
+ * The screen VM's three ends for the compositor, a SCREEN record
+ * each, in this order, its gen the screen's start (mon_screen.h): its
+ * bus; its vmm-gfx's frame channel; its import channel, whose end takes
+ * no descriptor.
  */
 #define MON_SYNC_SCREEN_BUS	1
 #define MON_SYNC_SCREEN_FRAME	2

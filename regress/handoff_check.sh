@@ -109,7 +109,7 @@ home $_home"
 # decoy_ram_why <scan tool> <dump> <espdir> <user>: a decoy's RAM, scanned
 # with another world's credential (SWM_WPASS, <user>'s): none of that
 # world's secrets -- not its master, its screen hash or its home key --
-# and the one disk key dm-crypt holds for swmdata (D1: the same in every
+# and the one disk key dm-crypt holds for swmdata (the same in every
 # world).  Why not, or nothing.  The dump is deleted.
 decoy_ram_why() {
 	_tool=$1; _dump=$2; _esp=$3; _user=$4

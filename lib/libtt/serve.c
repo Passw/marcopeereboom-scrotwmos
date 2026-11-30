@@ -48,12 +48,12 @@ static char	*known;
 static size_t	 nknown, known_max;
 
 /*
- * The beat: while a command runs, a thread of its own sends a
- * PROGRESS each BACKUP_PROGRESS_S, inside a long system call too (a
- * mount's log replay, the base's clone, a punch, the last fsync, the
- * rename), so dom0's limit times the silence of this agent, not of the
- * place's disk.  Only the thread writes the bus while it beats; reply
- * stops it first.  dom0's own end for the job caps the whole.
+ * The beat: while a command runs, a thread of its own sends a PROGRESS
+ * each BACKUP_PROGRESS_S, inside a long system call too (a mount's log
+ * replay, the base's clone, a punch, the last fsync, the rename), so
+ * dom0's limit times the silence of this agent, not of the place's
+ * disk.  Only the thread writes the bus while it beats; reply stops it
+ * first.  dom0's own end for the job caps the whole.
  */
 static atomic_int	beat_on;
 static pthread_t	beat_thr;

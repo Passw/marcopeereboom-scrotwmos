@@ -781,12 +781,11 @@ test_gpufw_open(void)
 }
 
 /*
- * ttvm's config (doc/design-timemachine-place.md, D20): fixed
- * in code, valid as it is; its argv the blob, -p, the place's disk on
- * -b and the point on -r, its RAM and one vCPU, no -u; the idle I/O
- * class; and the refusals: on another kind, with a NIC, a share, a
- * kernel, a disk path or a GPU, under another name or uid; its name, uid
- * or disks without it.
+ * ttvm's config: fixed in code, valid as it is; its argv the blob, -p, the
+ * place's disk on -b and the point on -r, its RAM and one vCPU, no -u; the
+ * idle I/O class; and the refusals: on another kind, with a NIC, a share, a
+ * kernel, a disk path or a GPU, under another name or uid; its name, uid or
+ * disks without it.
  */
 static void
 test_backup_config(void)
@@ -3228,10 +3227,9 @@ test_bus_argv(void)
 	/*
 	 * A whole GPU's container, group and functions in place of the GPU
 	 * device's -G, -R and -E: a VM with a whole GPU has no virtio-gpu
-	 * device (doc/design-vfio-copyout.md, decision 4), its VMM refuses
-	 * every -G beside -V, so none is given whatever the path.  Every
-	 * argument such a VM can have stays within SESSION_ARGV_MAX, and
-	 * every descriptor within SESSION_KEEP_MAX.
+	 * device, its VMM refuses every -G beside -V, so none is given
+	 * whatever the path.  Every argument such a VM can have stays within
+	 * SESSION_ARGV_MAX, and every descriptor within SESSION_KEEP_MAX.
 	 */
 	cfg.vfio_container = 16;
 	cfg.vfio_group[0] = 17;
@@ -3413,10 +3411,9 @@ gate_put(const char *root, const char *file, const char *v)
 }
 
 /*
- * Hang blame's run-time gate (gpu_hang_gate; doc/design-gpu-blame.md,
- * "Turning the shared paths on") on a fake sysfs and proc, and the rule
- * that gives a VM a shared path: gate && !tripped, for each of the four
- * cases, and the trip's alert in place of
+ * Hang blame's run-time gate (gpu_hang_gate) on a fake sysfs and proc,
+ * and the rule that gives a VM a shared path: gate && !tripped, for each
+ * of the four cases, and the trip's alert in place of
  * ALERT_GPU_SHARED_OFF.
  */
 static void
@@ -6117,7 +6114,6 @@ st_launch_run(void *arg)
 	    0755) != 0 || mount(ST_T "/fakebus", ST_T "/usr/bin/dbus-daemon",
 	    NULL, MS_BIND, NULL) != 0))
 		return (203);
-	(void)snprintf(script, sizeof(script), "%s/s.sh", l->dir);
 	(void)session_cleanup("stl");
 	if (l->swap || l->late) {
 		if ((mkdir(SESSION_CGROUP_ROOT, 0755) != 0 && errno != EEXIST) ||
@@ -7999,11 +7995,10 @@ test_gfx_subset(void)
 }
 
 /*
- * The subset of a platform device's node, the gfx VM's slot device
- * (doc/design-gfx-vm.md, decision 48): virtio_gpu's DRM device under the
- * virtio-mmio platform device itself.  Its uevent and subsystem link,
- * the node's uevent and device link, the dev/char link; none of a PCI
- * device's attributes, though the fake has one.
+ * The subset of a platform device's node, the gfx VM's slot device:
+ * virtio_gpu's DRM device under the virtio-mmio platform device itself.  Its
+ * uevent and subsystem link, the node's uevent and device link, the dev/char
+ * link; none of a PCI device's attributes, though the fake has one.
  */
 static void
 test_gfx_subset_platform(void)
@@ -8244,14 +8239,13 @@ vfio_refused(const struct session_config *b)
 }
 
 /*
- * A whole GPU's fields (doc/design-vm-vfio.md): a plain VM takes
- * the container, the group and the functions, all three, each
- * descriptor above stdio and no two one; one alone, or any on a
- * container, a vmm-gfx, a daemon or on a 3D path, or two groups but the
- * trunk's, is refused, by this rule and not another.  The trunk takes
- * its NICs' groups, each a -V.  Without them a VM's argv has no -C, -V
- * or -A and keeps neither; the monitor's copies are closed with the
- * VM's files.
+ * A whole GPU's fields: a plain VM takes the container, the group and the
+ * functions, all three, each descriptor above stdio and no two one; one
+ * alone, or any on a container, a vmm-gfx, a daemon or on a 3D path, or
+ * two groups but the trunk's, is refused, by this rule and not another.
+ * The trunk takes its NICs' groups, each a -V.  Without them a VM's argv
+ * has no -C, -V or -A and keeps neither; the monitor's copies are closed
+ * with the VM's files.
  */
 static void
 test_vfio_config(void)
@@ -8744,10 +8738,10 @@ out:
 }
 
 /*
- * The screen's vmm-gfx (doc/design-gfx-all-vm.md, decision 11), the probe
- * in its place: its uid, its import channel's end kept, and CAP_SYS_NICE
- * alone in each of its five sets through the identity change and the
- * exec, the ambient one too; nothing else open.
+ * The screen's vmm-gfx, the probe in its place: its uid, its import
+ * channel's end kept, and CAP_SYS_NICE alone in each of its five sets
+ * through the identity change and the exec, the ambient one too; nothing
+ * else open.
  */
 static void
 test_gfx_jail_screen(void)
@@ -8955,13 +8949,12 @@ gfx_memory_current(const char *name)
 }
 
 /*
- * A dead vmm-gfx's cgroup while its VMM still maps a blob of it
- * (doc/design-vmm-gfx.md, "When vmm-gfx ends"): the monitor's book
- * launches gfxjail_probe in vmm-gfx's place, in its cgroup, then a fake
- * VMM that maps a blob of it.  vmm-gfx killed and reaped while its VMM
- * runs: its cgroup stays, and its memory.current still counts the blob.
- * The VMM killed: its exit drops the mapping, the pages are freed, and at
- * its reap the cgroup goes.
+ * A dead vmm-gfx's cgroup while its VMM still maps a blob of it: the
+ * monitor's book launches gfxjail_probe in vmm-gfx's place, in its cgroup,
+ * then a fake VMM that maps a blob of it.  vmm-gfx killed and reaped while
+ * its VMM runs: its cgroup stays, and its memory.current still counts the
+ * blob.  The VMM killed: its exit drops the mapping, the pages are freed,
+ * and at its reap the cgroup goes.
  */
 static void
 test_gfx_cgroup_kept(void)
@@ -9237,11 +9230,11 @@ test_vm_jail(void)
 		why = "no card: memory.swap.max the kernel's default";
 
 	/*
-	 * A whole GPU (doc/design-vm-vfio.md): RLIMIT_MEMLOCK its RAM, soft
-	 * and hard, set while root, before the identity change -- the
-	 * probe's uid could not raise its hard limit -- and the container
-	 * and group kept, nothing else.  Stand-ins for both: the probe
-	 * asks nothing of them.
+	 * A whole GPU: RLIMIT_MEMLOCK its RAM, soft and hard, set while
+	 * root, before the identity change -- the probe's uid could not
+	 * raise its hard limit -- and the container and group kept,
+	 * nothing else.  Stand-ins for both: the probe asks nothing of
+	 * them.
 	 */
 	if (why == NULL) {
 		(void)close(bus);
@@ -9502,7 +9495,7 @@ test_vm_pdeathsig(void)
 }
 
 
-/* --- a container on the switch (stage 5) ------------------------------ */
+/* --- a container on the switch ---------------------------------------- */
 
 /*
  * A container's nat, or switch, is valid, its uid no index; a mount of the

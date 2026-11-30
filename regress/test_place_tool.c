@@ -16,12 +16,11 @@
 
 /*
  * test_place_tool -- swmtool place list and place open, for real (make
- * check-backup-vm; doc/design-timemachine-place.md, "Reading back"): a
- * place on an XFS image, its header and one copy of a real home image
- * (the LUKS magic, then XFS under the home key at the LUKS data offset,
- * a file in it) written as the copy child will write one, through the
- * ttvm; then swmtool, with the place and the password alone, in a
- * mount namespace of its own with /mnt its own:
+ * check-backup-vm): a place on an XFS image, its header and one copy of a
+ * real home image (the LUKS magic, then XFS under the home key at the
+ * LUKS data offset, a file in it) written as the copy child will write
+ * one, through the ttvm; then swmtool, with the place and the password
+ * alone, in a mount namespace of its own with /mnt its own:
  *
  *   list     the copy's hour listed
  *   open     the copy restored into the store, checked chunk by chunk,
@@ -64,7 +63,6 @@
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/mon_points.h"
-#include "tally.h"
 #include "lib/libsession/mon_tm.h"	/* TM_PLACE_BASE_MS */
 #include "lib/libsession/session.h"	/* SESSION_TREE_ROOT */
 #include "lib/libsession/session_uid.h"	/* TTVM_UID */
@@ -250,9 +248,9 @@ make_home(const char *text)
 	    NULL) == 0 && (mkdir(hm, 0700) == 0 || errno == EEXIST) &&
 	    mount(node, hm, "xfs", 0, NULL) == 0) {
 		/*
-		 * Shut down hard, its log forced, not replayed:
-		 * the file is in the log alone, as after a crash; restore
-		 * must replay it, never read the copy norecovery.
+		 * Shut down hard, its log forced, not replayed: the file
+		 * is in the log alone, as after a crash; restore must
+		 * replay it, never read the copy norecovery.
 		 */
 		int	hf;
 

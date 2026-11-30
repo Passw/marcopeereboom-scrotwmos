@@ -16,11 +16,10 @@
 
 /*
  * test_vdrm -- libvdrm, the native-context backend's link to the host,
- * given no device file in the static Mesa build
- * (doc/design-vm-guest-gpu.md): it makes no device and touches no
- * vtest socket.  Static in the musl root beside the agent
- * (bin/scrotwmd/Makefile), linked with the Mesa archive the agent and
- * swm-wl take libvdrm from.
+ * given no device file in the static Mesa build: it makes no device and
+ * touches no vtest socket.  Static in the musl root beside the agent
+ * (bin/scrotwmd/Makefile), linked with the Mesa archive the agent and swm-wl
+ * take libvdrm from.
  *
  *	test_vdrm
  *

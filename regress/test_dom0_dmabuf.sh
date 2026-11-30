@@ -15,18 +15,17 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 #
-# test_dom0_dmabuf.sh -- a container session with no screen VM, end to end
-# (doc/design-gfx-all-vm.md, decisions 12 and 19): dom0 draws with pixman
-# alone and imports no GPU buffer, so while no screen VM draws the
-# desktop it offers a session no modifier, even with a GPU at hand.  The
-# dev swm-wl, headless, its own renderer GLES2 on the first render node,
-# an i915, for its native clients alone; a scrotwmd session (no
-# isolation) that draws with GLES2 on the same node.  dom0 offers no
-# modifier and says why, scrotwmd copies, and a window's pixels reach
-# dom0's output from its copies: no buffer refused.  The window covers
-# the output with no border.  Then dom0 on pixman: the same.  Then two
-# outputs: the window full screen on the second, and never on the plane,
-# as no buffer of dom0's is given (doc/design-dom0-scanout.md).  The
+# test_dom0_dmabuf.sh -- a container session with no screen VM, end to
+# end: dom0 draws with pixman alone and imports no GPU buffer, so while
+# no screen VM draws the desktop it offers a session no modifier, even
+# with a GPU at hand.  The dev swm-wl, headless, its own renderer GLES2
+# on the first render node, an i915, for its native clients alone; a
+# scrotwmd session (no isolation) that draws with GLES2 on the same
+# node.  dom0 offers no modifier and says why, scrotwmd copies, and a
+# window's pixels reach dom0's output from its copies: no buffer
+# refused.  The window covers the output with no border.  Then dom0 on
+# pixman: the same.  Then two outputs: the window full screen on the
+# second, and never on the plane, as no buffer of dom0's is given.  The
 # screen VM's own legs, its frames shown and the sessions' modifiers
 # from its first frame, are test_wl_screen's and the booted box's.
 #

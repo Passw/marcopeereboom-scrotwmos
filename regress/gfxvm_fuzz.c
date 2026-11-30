@@ -16,7 +16,7 @@
 
 /*
  * gfxvm_fuzz -- the gfx VM's /init for check-gfx-fuzz's gfx VM leg
- * (regress/test_gfxvm_fuzz.sh; doc/design-gfx-vm.md), static, in
+ * (regress/test_gfxvm_fuzz.sh), static, in
  * an initramfs appended to the gfxvm blob in place of the agent: no
  * trunk, no client.  It mounts what the kernel and the fuzzer need,
  * waits for a slot's virtio-gpu render node, whose native context dom0's

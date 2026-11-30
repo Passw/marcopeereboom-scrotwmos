@@ -16,8 +16,7 @@
 
 /*
  * swmtool vm image build openbsd-8.0 -- an OpenBSD 8.0 base image by its
- * autoinstall, under UEFI (doc/design-byol-vms.md, "Build:
- * openbsd-8.0").
+ * autoinstall, under UEFI.
  *
  *   swmtool vm image build openbsd-8.0 [--dir DIR]
  *	SHA256.sig fetched and checked by OpenBSD 8.0's signify key, baked

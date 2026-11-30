@@ -1108,8 +1108,8 @@ static const char	byol_run[] =
     "export SEATD_SOCK=/run/scrotwmos/seat.sock\n"
     "export LIBSEAT_BACKEND=seatd\n"
     "\n"
-    "# The GPU's shared paths want each engine's preempt timeout at 100 ms\n"
-    "# (doc/design-gpu-blame.md); Void's kernel ships 640.\n"
+    "# The GPU's shared paths want each engine's preempt timeout at 100 ms,\n"
+    "# so a hung client's context is reset soon; Void's kernel ships 640.\n"
     "for f in /sys/class/drm/card*/engine/*/preempt_timeout_ms; do\n"
     "\t[ -w \"$f\" ] && echo 100 2>/dev/null > \"$f\" || true\n"
     "done\n"
@@ -1133,7 +1133,7 @@ static const char	byol_run[] =
     "export CHROME_FLAGS\n"
     "\n"
     "# A boot the TPM opened: no one typed the password, so the screen\n"
-    "# is locked before the first frame (doc/design-byol-tpm.md).\n"
+    "# is locked before the first frame.\n"
     "grep -qw " KEYS_BYOL_TPM_ARG " /proc/cmdline && export SWM_LOCKED=1\n"
     "\n"
     "# VT 2, shown; the compositor's words to its log, line-buffered, a\n"
@@ -1260,14 +1260,14 @@ byol_lock(int rootfd)
 }
 
 /*
- * byol's TPM seal at each boot (doc/design-byol-tpm.md): a boot the
- * password opened, with the TPM on, seals each kernel again to what
- * this boot measured, so the next boots by the TPM after a stub, a
- * firmware or a TPM that changed.  A boot the TPM opened needs none,
- * alone (B) or with the password (D); D's still finishes a pending D
- * (preboot tpm pending): a seal that held, left by a recover that
- * stopped, opened it, and its password slots go.  Once a boot, beside
- * the desktop's start, not before it; then down.
+ * byol's TPM seal at each boot: a boot the password opened, with the TPM
+ * on, seals each kernel again to what this boot measured, so the next
+ * boots by the TPM after a stub, a firmware or a TPM that changed.  A
+ * boot the TPM opened needs none, alone (B) or with the password (D);
+ * D's still finishes a pending D (preboot tpm pending): a seal that
+ * held, left by a recover that stopped, opened it, and its password
+ * slots go.  Once a boot, beside the desktop's start, not before it;
+ * then down.
  */
 static const char	byol_tpm_seal[] = "#!/bin/sh\n"
     "exec 2>&1\n"
@@ -1297,9 +1297,9 @@ byol_tpm(int rootfd)
 }
 
 /*
- * byol's time travel (doc/design-byol-timetravel.md): ttd, libtt's host,
- * on a root that is a store's image; on a byol from before the store it
- * goes down, not restarted each second.  Off until swmtool tt on.
+ * byol's time travel: ttd, libtt's host, on a root that is a store's
+ * image; on a byol from before the store it goes down, not restarted
+ * each second.  Off until swmtool tt on.
  */
 static const char	byol_ttd_run[] = "#!/bin/sh\n"
     "exec 2>&1\n"
@@ -2399,10 +2399,9 @@ cmdline_quota(const char *old, char **out)
 
 /*
  * The root's /etc/kernel/cmdline with its project quota on
- * (cmdline_quota; doc/design-byol-containers.md, "Disk"), written whole
- * when it changes, said: the kernel hook copies it to the ESP after,
- * and the update's seal takes it.  None (a root not byol's): nothing.
- * 0, or -1 said.
+ * (cmdline_quota), written whole when it changes, said: the kernel hook
+ * copies it to the ESP after, and the update's seal takes it.  None (a
+ * root not byol's): nothing.  0, or -1 said.
  */
 static int
 byol_cmdline(int rootfd)

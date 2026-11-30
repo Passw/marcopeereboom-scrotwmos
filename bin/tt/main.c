@@ -15,16 +15,15 @@
  */
 
 /*
- * tt -- byol's time travel, bare (doc/design-byol-timetravel.md, "The
- * tools"): libtt's byol host (lib/libtt/byol.c) in this process, no
- * daemon, no VM.  A run does its command and what that starts, to its
- * end: a point only when asked (tt take), and tt copy is ttd's hourly
- * pass (the hour's point, then a copy to the place), cron's to run.  tt
- * place's run is one too: the place made, its first copy.  A place's
- * job runs in a place child (lib/libtt/child.c), forked before the key
- * is read: the kernel that holds the key parses the place.  One writer:
- * tt refuses while ttd runs (swmtool tt is its way in) or another tt
- * does.
+ * tt -- byol's time travel, bare: libtt's byol host (lib/libtt/byol.c) in
+ * this process, no daemon, no VM.  A run does its command and what that
+ * starts, to its end: a point only when asked (tt take), and tt copy is
+ * ttd's hourly pass (the hour's point, then a copy to the place), cron's
+ * to run.  tt place's run is one too: the place made, its first copy.
+ * A place's job runs in a place child (lib/libtt/child.c), forked before
+ * the key is read: the kernel that holds the key parses the place.
+ * One writer: tt refuses while ttd runs (swmtool tt is its way in)
+ * or another tt does.
  *
  * Exit: 0 done, 1 refused or failed (a point not made, a place's job
  * that failed), 2 usage, 3 ttd or another tt runs.

@@ -94,8 +94,8 @@ int	 nl_genl_family(int fd, const char *name);
 
 /*
  * A link as rtnetlink says it (RTM_GETLINK): the net VM has no sysfs,
- * and one message gives one link's name, index and MACs at once.
- * A MAC is 0 unless the kernel gave exactly NL_LINK_MAC bytes; the
+ * and one message gives one link's name, index and MACs at once.  A
+ * MAC is 0 unless the kernel gave exactly NL_LINK_MAC bytes; the
  * permanent one is 0 when the link has none.  Its counters, IFLA_STATS64,
  * counted 1 when the kernel gave them: F5's network top reads them here,
  * as sysfs is not mounted.

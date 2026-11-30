@@ -466,12 +466,11 @@ user_become(const struct guest_user *u)
 }
 
 /*
- * The compute proof (doc/design-gpu-compute.md, decision 4): the
- * archive's gpu-probe, run once as the session's user, never as PID 1
- * (NVIDIA's closed library runs as the user or not at all), its lines
- * said as PID 1's, its exit when it is not 0.  Takes probe.  About two
- * seconds, CUDA's start the most of it, in the serve loop after the
- * compositor is long up.
+ * The compute proof: the archive's gpu-probe, run once as the session's
+ * user, never as PID 1 (NVIDIA's closed library runs as the user or
+ * not at all), its lines said as PID 1's, its exit when it is not 0.
+ * Takes probe.  About two seconds, CUDA's start the most of it, in the
+ * serve loop after the compositor is long up.
  */
 static void
 probe_run(int probe, const struct guest_user *u)
@@ -1263,19 +1262,6 @@ init_report(void)
 }
 
 /*
- * The child's identity, from the kernel: /proc/<pid>/status, not the
- * child's own word — which is the point, so it reads everything the
- * drop was supposed to do, not only the uid.  The groups it says it
- * cleared and the capabilities setuid was supposed to take are read
- * back here; a compositor holding either is not the unprivileged
- * thing this guest promised, whatever its uid says.
- *
- * Returns 1 once the whole drop is seen — the line is said — or once
- * the child turned out to be someone else, which ends it; 0 while the
- * drop is not yet whole: still root, caught mid-drop, or no status to
- * read.
- */
-/*
  * The one thing about the compositor's descriptors that is worth
  * saying, from the kernel's record and not the compositor's word:
  * whether it still holds /dev/mem.  It opens that as root to map the
@@ -1319,6 +1305,19 @@ holdings_report(pid_t child)
 	guest_say(out);
 }
 
+/*
+ * The child's identity, from the kernel: /proc/<pid>/status, not the
+ * child's own word — which is the point, so it reads everything the
+ * drop was supposed to do, not only the uid.  The groups it says it
+ * cleared and the capabilities setuid was supposed to take are read
+ * back here; a compositor holding either is not the unprivileged
+ * thing this guest promised, whatever its uid says.
+ *
+ * Returns 1 once the whole drop is seen — the line is said — or once
+ * the child turned out to be someone else, which ends it; 0 while the
+ * drop is not yet whole: still root, caught mid-drop, or no status to
+ * read.
+ */
 static int
 identity_report(pid_t child, const struct guest_user *u)
 {
@@ -1469,18 +1468,6 @@ relay_lines(char *buf, size_t *have, unsigned long *budget)
 }
 
 /*
- * Root PID 1, after the fork: the console is its alone.  It relays the
- * compositor's lines under the prefix, says the child's identity once
- * the kernel shows the drop — or ends a child that has not dropped in
- * time, or dropped to someone else — waits for the pipe to close and
- * the child to be gone, sweeps what it left (a program still writing
- * would refuse the read-only remount), and ends the guest.  Exit 0 is
- * the guest's power-off, the way SHUTDOWN always ended it; anything
- * else is a reboot, exit 4 at the VMM: a userland that died is not a
- * guest that chose to end, and the serial carries the status.
- */
-
-/*
  * The root disk's kernel counters for the session's first two minutes,
  * every DISK_SAY_MS: a cold start's reads, for the log.  Sectors read
  * are the third field, its ms the fourth.
@@ -1554,6 +1541,17 @@ guest_end(int status)
 	guest_halt(RB_AUTOBOOT);
 }
 
+/*
+ * Root PID 1, after the fork: the console is its alone.  It relays the
+ * compositor's lines under the prefix, says the child's identity once
+ * the kernel shows the drop — or ends a child that has not dropped in
+ * time, or dropped to someone else — waits for the pipe to close and
+ * the child to be gone, sweeps what it left (a program still writing
+ * would refuse the read-only remount), and ends the guest.  Exit 0 is
+ * the guest's power-off, the way SHUTDOWN always ended it; anything
+ * else is a reboot, exit 4 at the VMM: a userland that died is not a
+ * guest that chose to end, and the serial carries the status.
+ */
 static void __attribute__((__noreturn__))
 guest_serve(pid_t child, int logfd, const struct guest_user *u, int probe)
 {
@@ -2058,12 +2056,12 @@ dns_tick(const struct dns_rules *rules, uint32_t conf,
 }
 
 /*
- * The net VM's time: swm-ntp -- OpenBSD's ntpd, bin/swm-ntp -- on
- * the operator's servers (net_ntp, swm_ntp=, 3d-3), else the lease's
- * (net_ntp_want), started again
- * GUEST_NTP_RETRY_MS after it ends, and stopped when the list changes.
- * Its records go to the agent on the time socket, whose other end is
- * PID 1's, tfd, for the net VM's life.
+ * The net VM's time: swm-ntp -- OpenBSD's ntpd, bin/swm-ntp -- on the
+ * operator's servers (net_ntp, swm_ntp=), else the lease's
+ * (net_ntp_want), started again GUEST_NTP_RETRY_MS after it ends, and
+ * stopped when the list changes.  Its records go to the agent on the
+ * time socket, whose other end is PID 1's, tfd, for the net VM's
+ * life.
  */
 _Static_assert(NET_NTP_MAX == NET_DHCP_NTP_MAX,
     "swm_ntp= carries as many servers as a lease");
@@ -2348,14 +2346,14 @@ ntp_reaped(struct ntp_run *r, int st)
 }
 
 /*
- * The uplink's carrier, from net_watch each GUEST_UPLINK_TICK_MS:
- * its carrier_up_count through net_dhcp_link -- an up edge tells the
- * engine, which asks for its address again.  With no engine, net_watch's
- * carrier gate starts one once the cable is back.  An edge says a line,
- * at most one a minute (lim), with the kernel's count, which counts the
- * flaps a read misses; when that line is this tick's edge, sent, dispatch
- * says next whether the lease holds.  The baseline says none; a LINK_UP
- * the engine could not take is said.
+ * The uplink's carrier, from net_watch each GUEST_UPLINK_TICK_MS: its
+ * carrier_up_count through net_dhcp_link -- an up edge tells the engine,
+ * which asks for its address again.  With no engine, net_watch's carrier
+ * gate starts one once the cable is back.  An edge says a line, at most
+ * one a minute (lim), with the kernel's count, which counts the flaps a
+ * read misses; when that line is this tick's edge, sent, dispatch says
+ * next whether the lease holds.  The baseline says none; a LINK_UP the
+ * engine could not take is said.
  */
 static void
 uplink_tick(struct net_dhcp *nd, const char *uplink,
@@ -2695,11 +2693,11 @@ both(const struct guest_wifi *wf, const char *wired, const char *radio)
  * the net VM's time, each pass (ntp_tick): swm-ntp on the lease's
  * servers, its log relayed (ntp_log).  On a 1 s deadline, the wired
  * link of nl's wired NICs (wired_pick), the uplink picked between wired
- * and radio (uplink_pick) and its carrier (4c-2, uplink_tick); its
- * lease said to the agent (uplink_lease_say); and the counters, uplink
- * or none, each second (stats_say).  The agent's status when it ends,
- * or -1 when it cannot be reaped, a port or its flush fails, or the
- * resolver's or the time servers' rules do not commit.
+ * and radio (uplink_pick) and its carrier (uplink_tick); its lease said
+ * to the agent (uplink_lease_say); and the counters, uplink or none,
+ * each second (stats_say).  The agent's status when it ends, or -1 when
+ * it cannot be reaped, a port or its flush fails, or the resolver's or
+ * the time servers' rules do not commit.
  */
 static int
 net_watch(pid_t agent, int s, const char *trunk, char *uplink,
@@ -2854,9 +2852,8 @@ file_num(const char *path, const char *key)
 /*
  * The net VM's free memory and its conntrack table's size, said once:
  * "net: memory available <kB> kB; conntrack max <n>, buckets <n>,
- * time_wait <s>".  The
- * table at its full count must fit in half the memory (NET_NAT_CAP);
- * the e2e reads the line.
+ * time_wait <s>".  The table at its full count must fit in half the
+ * memory (NET_NAT_CAP); the e2e reads the line.
  */
 static void
 mem_say(void)
@@ -2922,12 +2919,12 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
  * here, never by the agent.  The clients' resolver: the operator's
  * net_dns, swm_dns= on the command line, checked again here -- a bad one
  * is a config error, not served on -- else the lease's.  The net VM's
- * time: swm-ntp on the operator's servers (net_ntp, swm_ntp=,
- * checked again here the same way), else the lease's (ntp_tick), its
- * records to the agent on the time socket, relayed as NET_TIME, read on
- * the KVM clock (ptp_link).  No user, no share, no compositor.  PID 1
- * powers off when the agent ends, or when anything before it fails: a
- * trunk half set up is not served on.
+ * time: swm-ntp on the operator's servers (net_ntp, swm_ntp=, checked
+ * again here the same way), else the lease's (ntp_tick), its records to
+ * the agent on the time socket, relayed as NET_TIME, read on the KVM
+ * clock (ptp_link).  No user, no share, no compositor.  PID 1 powers off
+ * when the agent ends, or when anything before it fails: a trunk half
+ * set up is not served on.
  */
 static void __attribute__((__noreturn__))
 guest_net_trunk(const char *cmdline)
@@ -3078,16 +3075,16 @@ guest_net_trunk(const char *cmdline)
  * The agent's send buffer to a vmm-gfx: what a client may send ahead of
  * its vmm-gfx's reads, 256 of SUBMIT's longest pieces.  A vmm-gfx that
  * falls further behind is ended, as one that will not read; the agent
- * never waits on one slot (doc/design-gfx-vm.md, "Inside the gfx VM").
+ * never waits on one slot.
  */
 #define GFX_AGENT_SNDBUF	(256 * \
 				    (int)(sizeof(struct vgw_submit) + VGW_PIECE_MAX))
 
 /*
- * The agent's cage (doc/design-gfx-vm.md, decision 31): no capability,
- * and a filter of what it reads and writes with -- the trunk, its
- * vmm-gfx sockets with their descriptors, PID 1's socket -- its poll,
- * its closes and its exit.  send(2) is sendto with no address.
+ * The agent's cage: no capability, and a filter of what it reads and
+ * writes with -- the trunk, its vmm-gfx sockets with their descriptors,
+ * PID 1's socket -- its poll, its closes and its exit.  send(2) is
+ * sendto with no address.
  */
 static int
 gfx_agent_cage(void)
@@ -3159,8 +3156,7 @@ gfx_kill(void *ctx, uint32_t slot)
 	q.slot = slot;
 	/*
 	 * A kill PID 1 could not send is said; the slot's next spawn waits
-	 * for it to empty, and is refused, its ADD ended, past the bound
-	 * (decision 27).
+	 * for it to empty, and is refused, its ADD ended, past the bound.
 	 */
 	if (gfx_ask(*(int *)ctx, &q, &fd) != 0)
 		guest_say("gfx: a vmm-gfx's jail would not take its kill\n");
@@ -3289,13 +3285,13 @@ guest_gfx_agent(int fd, int pid1)
 static int	gfx_killed[GFXVM_SLOTS];
 
 /*
- * Each slot's console (doc/design-gfx-vm.md): its vmm-gfx's stderr
- * a pipe PID 1 reads, each line relayed as the compositor's are, under
- * "[vmm-gfx N] ", within GFX_LOG_BUDGET bytes a slot for the gfx VM's
- * life.  Four slots' budgets and PID 1's own lines stay well inside the
- * VMM's SERIAL_BUDGET (vmm/vmm.h), past which every byte is dropped, PID
- * 1's verdicts with them; and a client that makes its vmm-gfx talk
- * spends only its own slot's.
+ * Each slot's console: its vmm-gfx's stderr a pipe PID 1 reads, each
+ * line relayed as the compositor's are, under "[vmm-gfx N] ", within
+ * GFX_LOG_BUDGET bytes a slot for the gfx VM's life.  Four slots'
+ * budgets and PID 1's own lines stay well inside the VMM's SERIAL_BUDGET
+ * (vmm/vmm.h), past which every byte is dropped, PID 1's verdicts
+ * with them; and a client that makes its vmm-gfx talk spends only its
+ * own slot's.
  */
 #define GFX_LOG_BUDGET		(128UL * 1024)
 #define GFX_LOG_PREFIX		"[vmm-gfx %u] "
@@ -3347,12 +3343,12 @@ gfx_log_end(uint32_t slot)
 }
 
 /*
- * Slot's render node (doc/design-gfx-vm.md, decision 48): the virtio-gpu
- * device whose ACPI _UID is the slot's (decision 36, VR06 to VR09), read
- * through sysfs, never by the order the kernel found them in.  virtio_gpu
- * makes its DRM device a child of the virtio-mmio platform device, so
- * the node's device is that one, with the firmware node beside it.  Its
- * minor, or -1 when the gfx VM has none for the slot (no -Y).
+ * Slot's render node: the virtio-gpu device whose ACPI _UID is the
+ * slot's, read through sysfs, never by the order the kernel found them
+ * in.  virtio_gpu makes its DRM device a child of the virtio-mmio
+ * platform device, so the node's device is that one, with the firmware
+ * node beside it.  Its minor, or -1 when the gfx VM has none for the slot
+ * (no -Y).
  */
 static int
 gfx_slot_node(uint32_t slot)
@@ -3381,9 +3377,9 @@ gfx_slot_node(uint32_t slot)
 
 /*
  * The slot's node given to its uid, 0600, while its vmm-gfx lives, and
- * back to root at its end (decision 48).  Back to root is no revoke: a
- * killed vmm-gfx still alive keeps its open node, but every holder of a
- * slot's node is that slot's one uid.  0, or -1 said.
+ * back to root at its end.  Back to root is no revoke: a killed vmm-gfx
+ * still alive keeps its open node, but every holder of a slot's node is
+ * that slot's one uid.  0, or -1 said.
  */
 static int
 gfx_node_own(int minor, uid_t uid)
@@ -3485,20 +3481,19 @@ gfx_serve(int s, int exe)
 }
 
 /*
- * The gfx VM's role (swm_gfx=trunk, which only -W writes;
- * doc/design-gfx-vm.md, decisions 24 to 31): its kernel held to what
- * the gfx VM is given -- no modules, and virtio-gpu's virglhack read
- * back from sysfs as 1, its counter that never reuses a resource id --
- * then the cgroup of the jails, /vmm-gfx when the image has one, its
- * trunk, console port 2, which must come, then the agent, forked and
- * caged, which holds the trunk and asks PID 1 for each vmm-gfx.  PID 1
- * makes and ends their jails, relays each one's stderr on its slot's
- * console (gfx_log_read), and reaps.  No user, no share, no
- * compositor, no bus of its own.  PID 1 powers off when the agent ends,
- * or when anything before it fails.
+ * The gfx VM's role (swm_gfx=trunk, which only -W writes): its kernel
+ * held to what the gfx VM is given -- no modules, and virtio-gpu's
+ * virglhack read back from sysfs as 1, its counter that never reuses
+ * a resource id -- then the cgroup of the jails, /vmm-gfx when the
+ * image has one, its trunk, console port 2, which must come, then the
+ * agent, forked and caged, which holds the trunk and asks PID 1 for
+ * each vmm-gfx.  PID 1 makes and ends their jails, relays each one's
+ * stderr on its slot's console (gfx_log_read), and reaps.  No user,
+ * no share, no compositor, no bus of its own.  PID 1 powers off when
+ * the agent ends, or when anything before it fails.
  */
 static void __attribute__((__noreturn__))
-guest_gfx_trunk(const char *cmdline)
+guest_gfx_trunk(void)
 {
 	struct timespec	ts = { 0, 10 * 1000 * 1000 };
 	struct pollfd	p[1 + GFXVM_SLOTS];
@@ -3507,7 +3502,6 @@ guest_gfx_trunk(const char *cmdline)
 	uint32_t	s;
 	int		fd = -1, i, st, exe, ag[2];
 
-	(void)cmdline;
 	if (access("/proc/modules", F_OK) == 0) {
 		guest_say("gfx: a kernel with modules\n");
 		guest_halt(RB_POWER_OFF);
@@ -3724,7 +3718,7 @@ guest_init(void)
 	case GFX_ROLE_NONE:
 		break;
 	case GFX_ROLE_TRUNK:
-		guest_gfx_trunk(cmdline);
+		guest_gfx_trunk();
 		/* NOTREACHED */
 	default:
 		guest_say("gfx: a bad swm_gfx, or beside another's word\n");

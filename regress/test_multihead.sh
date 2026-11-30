@@ -18,16 +18,12 @@
 # Two monitors.
 #
 # A second screen is a second region, with its own workspace shown on
-# it.  swm-wl has carried the code for that since it grew
-# new_output_handler — a region is allocated per output — and until
-# this suite nothing had ever started it with more than one output.
-# The first thing that did found a crash: on the way out, main()
-# destroys the scene graph and then the backend, and destroying the
-# backend hands every output a destroy event.  That handler restacks
-# what is left, which asks the scene what is under the pointer.  With
-# one monitor there was no region left and the restack was skipped by
-# accident; with two, the survivor kept it going and the restack
-# walked freed memory.
+# it: new_output_handler allocates a region per output.
+# On the way out, main() destroys the scene graph and then the backend,
+# and destroying the backend hands every output a destroy event.  That
+# handler restacks what is left, which asks the scene what is under the
+# pointer.  With two outputs the survivor must not restack over the
+# freed scene.
 #
 # The headless backend makes a second output on request, so none of
 # this needs hardware.
@@ -93,8 +89,8 @@ modkey			= Mod4
 border_width		= 1
 wayland_output_width	= $OUT_W
 wayland_output_height	= $OUT_H
-# No sessions here: a host-only test.  The default must still be said
-# -- an unnamed workspace with none spawns nothing.
+# No sessions here: a host-only test.  The default must still be said:
+# an unnamed workspace with none spawns nothing.
 session_default		= host
 program[a]		= $TESTAPP -t mh-a -c $A_COLOR -p solid -d 120000
 program[b]		= $TESTAPP -t mh-b -c $B_COLOR -p solid -d 120000

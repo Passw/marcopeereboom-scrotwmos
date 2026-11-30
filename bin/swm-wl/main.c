@@ -5239,12 +5239,12 @@ passwords_own(void)
 }
 
 /*
- * A password's character, as the boot reads it (doc/design-settings.md,
- * decision 3): in the keyboard's own layout (passwords_own), else as US,
- * the stub of a wrap from before reading the firmware's keys as US: the
- * lock and F11 read it so too.  US: the image's US keymap
- * (keymap-us.xkb), loaded once, under the keyboard's real modifiers
- * (Shift, Lock, Mod1..Mod5: the eight every keymap numbers alike), group
+ * A password's character, as the boot reads it: in the keyboard's own
+ * layout (passwords_own), else as US, the stub of a wrap from before
+ * reading the firmware's keys as US: the lock and F11 read it so too.
+ * US: the image's US keymap (keymap-us.xkb), loaded once, under the
+ * keyboard's real modifiers (Shift, Lock, Mod1..Mod5: the eight every
+ * keymap numbers alike), group
  * 0.  With no such file (a host build), the keyboard's own keymap.
  */
 static int
@@ -5411,7 +5411,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			    (uint32_t)sym);
 		if (bp != NULL && bp->action == FN_POWEROFF) {
 			key_set_pressed(wlkb, event->keycode, true);
-			/* The press that woke it ("Ignore it 5 s after"). */
+			/* The press that woke it, or one soon after. */
 			if (dom0_sleep_quiet()) {
 				warnx("power: the key, ignored: a sleep is near");
 				return;
@@ -5435,10 +5435,10 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			return;
 		}
 		/*
-		 * The lock key always reaches dom0 (doc/design-gfx-all-vm.md,
-		 * "The trusted path"): ahead of the lock's field and of a
-		 * shortcut inhibitor, so a session never has it.  An open
-		 * panel or a band has the keys first, as for any binding.
+		 * The lock key always reaches dom0, the trusted path: ahead
+		 * of the lock's field and of a shortcut inhibitor, so a
+		 * session never has it.  An open panel or a band has the
+		 * keys first, as for any binding.
 		 */
 		if (bp != NULL && bp->action == FN_SPAWN_CUSTOM &&
 		    bp->spawn_name != NULL &&
@@ -6688,10 +6688,10 @@ input_rec_add(struct wlr_input_device *device, const char *sys, bool refused)
 }
 
 /*
- * F12's settings (doc/design-settings.md): the world's, read from the
- * monitor once before the cursor and the devices come (settings_load),
- * then F12's (settings_set).  A field 0 is not set: the dom0's default,
- * and a pointer's switch libinput's own.
+ * F12's settings: the world's, read from the monitor once before the
+ * cursor and the devices come (settings_load), then F12's
+ * (settings_set).  A field 0 is not set: the dom0's default, and a
+ * pointer's switch libinput's own.
  */
 static struct keys_settings	settings;
 
@@ -6957,7 +6957,6 @@ new_input_wire(struct wlr_input_device *device, bool kept, bool refused)
 		break;
 	}
 
-	/* Always advertise pointer + keyboard capabilities. */
 	wlr_seat_set_capabilities(seat,
 	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
 }
@@ -7182,9 +7181,8 @@ static bool		 output_modeset(struct wl_output *,
 static struct wl_output	*output_of(struct wlr_output *);
 
 /*
- * A configuration held while an output in it shows the screen's frame
- * (doc/design-gfx-all-vm.md, decision 7): applied once dom0's frame has
- * flipped on each of them.
+ * A configuration held while an output in it shows the screen's frame:
+ * applied once dom0's frame has flipped on each of them.
  */
 static struct {
 	struct wlr_output_configuration_v1	*config;
@@ -7363,15 +7361,15 @@ output_scanout_buffer(struct wlr_scene_buffer *sb, int sx, int sy,
 }
 
 /*
- * Direct scanout's gate (doc/design-dom0-scanout.md), before the frame
- * is built: open only while every buffer on the output, one covered by
- * another too (a disabled one, a workspace not shown, is not walked),
- * is one dom0 gave a session (an allow list: anything else is
- * drawn), never on a second GPU's output (wlroots copies to it and
- * lets the buffer go at the commit, not the flip), never after a
- * failed commit on the plane.  Closed by wlroots' public lock that
- * forces a draw; the lock is a counter screen capture shares, so dom0
- * moves its own only when its flag changes.
+ * Direct scanout's gate, before the frame is built: open only while
+ * every buffer on the output, one covered by another too (a disabled
+ * one, a workspace not shown, is not walked), is one dom0 gave a
+ * session (an allow list: anything else is drawn), never on a second
+ * GPU's output (wlroots copies to it and lets the buffer go at the
+ * commit, not the flip), never after a failed commit on the plane.
+ * Closed by wlroots' public lock that forces a draw; the lock is a
+ * counter screen capture shares, so dom0 moves its own only when its
+ * flag changes.
  */
 static void
 output_scanout_gate(struct wl_output *wlo, struct wlr_scene_output *so)
@@ -7405,8 +7403,8 @@ output_scanout_failed(struct wl_output *wlo)
  * What each commit put on the screen: a session's given buffer, on the
  * plane, or dom0's own, drawn, and the modifier of dom0's own (wlroots
  * makes them with the plane's modifiers, or with none after a failed
- * test: doc/design-dom0-scanout.md, 3).  Said when it changes: dom0
- * logs wlroots at error level, where its own lines are not.
+ * test).  Said when it changes: dom0 logs wlroots at error level, where
+ * its own lines are not.
  */
 static void
 output_commit_handler(struct wl_listener *listener, void *data)
@@ -7453,10 +7451,10 @@ output_scene_back(struct wl_output *wlo, struct wlr_scene_output *so)
 }
 
 /*
- * A modeset of wlo (doc/design-gfx-all-vm.md, decision 7): at once, or,
- * while the screen's frame is on it, held till the scene's frame has
- * flipped there, as i915 waits for the old buffer's write fences on a
- * modeset.  The newest held wins.  false: it failed at once.
+ * A modeset of wlo: at once, or, while the screen's frame is on it,
+ * held till the scene's frame has flipped there, as i915 waits for the
+ * old buffer's write fences on a modeset.  The newest held wins.
+ * false: it failed at once.
  */
 static bool
 output_modeset(struct wl_output *wlo, const struct wlr_output_state *st)
@@ -7535,8 +7533,8 @@ output_frame_handler(struct wl_listener *listener, void *data)
 	screen_frame(wlo->wlr_output);
 	/*
 	 * Its composited frame shown: dom0 commits it, and the scene draws
-	 * nothing here (doc/design-gfx-all-vm.md, decision 7).  The frame
-	 * event follows the flip, so the sessions' frames are done at it.
+	 * nothing here.  The frame event follows the flip, so the sessions'
+	 * frames are done at it.
 	 */
 	if (screen_shows(wlo->wlr_output)) {
 		screen_flip(wlo->wlr_output, !wlo->composited);
@@ -7614,9 +7612,8 @@ output_frame_handler(struct wl_listener *listener, void *data)
 }
 
 /*
- * dom0's frame is up on o (doc/design-gfx-all-vm.md, decision 7): the
- * lock, a band, or a panel there.  The scene draws o then, never the
- * screen.
+ * dom0's frame is up on o: the lock, a band, or a panel there.  The
+ * scene draws o then, never the screen.
  */
 bool
 dom0_frame_up(struct wlr_output *o)
@@ -7625,12 +7622,11 @@ dom0_frame_up(struct wlr_output *o)
 }
 
 /*
- * dom0's frame on every output in one commit (doc/design-gfx-all-vm.md,
- * decision 7), so the lock comes up on every screen at one flip.  Only
- * when no output has a flip pending, which the DRM backend refuses;
- * else, or when the commit fails, each output takes the frame at its
- * own, as the scene's damage already asks.  Returns 1 when committed
- * in one call.
+ * dom0's frame on every output in one commit, so the lock comes up on
+ * every screen at one flip.  Only when no output has a flip pending,
+ * which the DRM backend refuses; else, or when the commit fails, each
+ * output takes the frame at its own, as the scene's damage already
+ * asks.  Returns 1 when committed in one call.
  */
 int
 output_commit_all(const char *why)
@@ -9624,10 +9620,9 @@ load_config(FILE *primary)
 	 * font adjustments, etc.) without affecting X11.
 	 *
 	 * Only when the config was found on the default path.  -f names
-	 * exactly one file to use, and an overlay pulled in behind it is
-	 * a surprise: it is what put the operator's 2560x1600 onto every
-	 * test's headless output, and loaded the same file twice when -f
-	 * happened to name the overlay itself.
+	 * exactly one file to use: an overlay behind it would change a
+	 * test's headless output, and load the same file twice when -f
+	 * names the overlay itself.
 	 */
 	{
 		struct stat	 sb;
@@ -9659,8 +9654,7 @@ load_config(FILE *primary)
  * manager that refused this login -- and none of them is something
  * the compositor may fix for you: it sets no environment and joins no
  * groups.  What it can do is look at the same facts libseat looked
- * at and say which one it was, and what you type next.  Every one of
- * these has cost someone a day when all they had was the assertion.
+ * at and say which one it was, and what you type next.
  */
 static void
 explain_backend_failure(void)
@@ -10135,15 +10129,15 @@ dom0_pid1_bringup(void)
 		err(1, "dom0 init: clearenv");
 
 	/* Pseudo-filesystems.  The kernel mounts no devtmpfs before an
-	 * initramfs /init (CONFIG_DEVTMPFS_MOUNT is for a root disk), so /dev
-	 * is ours to mount.  What the compositor can write is noexec
-	 * (doc/appliance-os.md, "Three programs, and nothing else"). */
+	 * initramfs /init (CONFIG_DEVTMPFS_MOUNT is for a root disk),
+	 * so /dev is ours to mount.  What the compositor can write is
+	 * noexec: dom0 runs no program of its own. */
 	if (mount("proc", "/proc", "proc", 0, NULL) != 0)
 		warn("dom0 init: mount /proc");
 	if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0)
 		warn("dom0 init: mount /sys");
 	/*
-	 * No efivarfs: the M7 boot handoff is not an EFI variable.  The kernel
+	 * No efivarfs: the boot handoff is not an EFI variable.  The kernel
 	 * unpacked it from the stub's appended initrd to KEYS_HANDOFF_PATH in
 	 * this rootfs, 0400 root, and the root monitor reads and destroys it
 	 * after the fork (monitor_keys.c).  It sits in the rootfs root, which
@@ -10208,8 +10202,7 @@ dom0_pid1_bringup(void)
 	 * every session under SESSION_CGROUP_V2_ROOT.  Without this mount that
 	 * mkdir lands on read-only sysfs and every session dies
 	 * SESSION_EXIT_CGROUP -- the appliance boots to a live desktop where
-	 * nothing can launch.  The demo shell-init mounts it, so only this
-	 * PID-1 path (the real appliance) was missing it.  EBUSY is success. */
+	 * nothing can launch.  EBUSY is success. */
 	(void)mkdir("/sys/fs/cgroup", 0755);
 	if (mount("cgroup2", "/sys/fs/cgroup", "cgroup2", 0, NULL) != 0 &&
 	    errno != EBUSY)
@@ -10275,12 +10268,12 @@ dom0_pid1_bringup(void)
 }
 
 /*
- * dom0 draws with the CPU alone (doc/design-gfx-all-vm.md, Rule 1 and
- * decision 19): pixman, into the display card's dumb buffers, for dom0's
- * own frame (the lock, the panels, the bands), the cursor, and the
- * desktop while no screen VM draws it, every session then in copy mode
- * (decision 12).  No GPU context and no Mesa: the screen VM composites
- * the desktop on the GPU, and dom0 shows its frame (wl_screen.c).
+ * dom0 draws with the CPU alone: pixman, into the display card's dumb
+ * buffers, for dom0's own frame (the lock, the panels, the bands), the
+ * cursor, and the desktop while no screen VM draws it, every session
+ * then in copy mode.  No GPU context and no Mesa: the screen VM
+ * composites the desktop on the GPU, and dom0 shows its frame
+ * (wl_screen.c).
  */
 static void
 dom0_renderer(void)
@@ -10464,8 +10457,8 @@ main(int argc, char **argv)
 		break;
 	}
 	/*
-	 * The net VM's clients' resolver (net_dns, 3c) and its time servers
-	 * (net_ntp, 3d-3): anything but what each takes the monitor refuses
+	 * The net VM's clients' resolver (net_dns) and its time servers
+	 * (net_ntp): anything but what each takes the monitor refuses
 	 * (privsep.h).
 	 */
 	net_dns_early();
@@ -10636,9 +10629,8 @@ main(int argc, char **argv)
 	/*
 	 * wl_shm with a fixed format list.  linux-dmabuf is refused: the
 	 * dom0 runs no native clients.  The sessions' buffers come through
-	 * the bus and never from a client, each checked at BUF_ADD
-	 * (doc/design-containers-gpu.md, dom0's checks), and the screen VM
-	 * draws them (doc/design-gfx-all-vm.md, decision 5).
+	 * the bus and never from a client, each checked at BUF_ADD, and
+	 * the screen VM draws them.
 	 */
 	{
 		static const uint32_t	shm_formats[] = {
@@ -10706,13 +10698,12 @@ main(int argc, char **argv)
 #endif
 
 	/*
-	 * Scene graph: two sibling trees (doc/design-gfx-all-vm.md,
-	 * decision 7).  The desktop tree, bottom to top: background ->
-	 * bottom -> tile_tree -> bar -> top -> fullscreen -> or_tree ->
-	 * overlay.  LAYER_BOTTOM must be below tiled windows per the
-	 * zwlr-layer-shell-v1 protocol specification.  dom0's tree above
-	 * it: the band, the lock, the panels.  Only dom0 draws in dom0's
-	 * tree.
+	 * Scene graph: two sibling trees.  The desktop tree, bottom to
+	 * top: background -> bottom -> tile_tree -> bar -> top ->
+	 * fullscreen -> or_tree -> overlay.  LAYER_BOTTOM must be below
+	 * tiled windows per the zwlr-layer-shell-v1 protocol
+	 * specification.  dom0's tree above it: the band, the lock, the
+	 * panels.  Only dom0 draws in dom0's tree.
 	 */
 	scene = wlr_scene_create();
 	if (scene == NULL)

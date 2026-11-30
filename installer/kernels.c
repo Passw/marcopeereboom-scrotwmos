@@ -151,9 +151,8 @@ index_parse(struct kernels_lay *l)
 		    sizeof(l->ent[l->nent].flavor));
 		/*
 		 * NVIDIA's GSP archives, one a chip family (gpu-fw-<fw>): the
-		 * box's card's alone is laid, none without such a card
-		 * (doc/design-gpu-compute.md, decision 7); the index, signed
-		 * whole, still names the rest.
+		 * box's card's alone is laid, none without such a card; the
+		 * index, signed whole, still names the rest.
 		 */
 		l->ent[l->nent].skip = strncmp(f, KERNELS_GPUFW,
 		    sizeof(KERNELS_GPUFW) - 1) == 0 && (l->fw == NULL ||
@@ -657,7 +656,7 @@ kernels_fw_family(const char *sys)
 
 /*
  * url/name fetched by curl (argv, no shell) to dir/name, at most max;
- * a redirect followed (a GitHub release download is one): what comes is
+ * a redirect followed (a release download is often one): what comes is
  * checked against the signed index all the same.
  */
 static int

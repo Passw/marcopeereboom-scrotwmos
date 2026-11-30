@@ -18,14 +18,13 @@
 #define _GUEST_FRAME_H_
 
 /*
- * A VM's frames as dma-bufs on a 3D path
- * (doc/design-vm-frames.md): the guest's compositor names each buffer to
- * dom0 by its virtio-gpu resource id, with no descriptor (a VM's bus
- * carries none), and names a frame only once the frame's own fence has
- * signaled; the first frame of a buffer is the fence past its create.  No
- * wlroots and no EGL here: the caller makes the fences, watches the
- * descriptor gfr_head gives and sends what gfr_ready hands back, so a
- * test can play the guest's DRM.
+ * A VM's frames as dma-bufs on a 3D path: the guest's compositor names
+ * each buffer to dom0 by its virtio-gpu resource id, with no descriptor
+ * (a VM's bus carries none), and names a frame only once the frame's
+ * own fence has signaled; the first frame of a buffer is the fence past
+ * its create.  No wlroots and no EGL here: the caller makes the fences,
+ * watches the descriptor gfr_head gives and sends what gfr_ready hands
+ * back, so a test can play the guest's DRM.
  */
 
 #include <stddef.h>

@@ -18,8 +18,8 @@
  * egl_release.so -- test_e2e's copy leg preloads it into scrotwmd: each
  * eglMakeCurrent that makes no context current, a release, adds a line
  * to the file SWM_EGL_RELEASES names.  NVIDIA's release waits for the
- * context's work, so the copy-out keeps the renderer's context current
- * (doc/design-vfio-copyout.md, "The measure"); the leg counts the lines.
+ * context's work, so the copy-out keeps the renderer's context current;
+ * the leg counts the lines.
  */
 
 #define _GNU_SOURCE

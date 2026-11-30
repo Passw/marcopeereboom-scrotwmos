@@ -121,20 +121,20 @@ struct install_session {
 };
 
 /*
- * byol's sessions (doc/design-byol-sessions.md): each workspaces of its
- * own, the host keeping one.  A container's root is SESSION_ROOTS_ROOT/<s>
- * and its home INSTALL_BYOL_DATA/home/<s>, bound at /home/<s>; a VM's disk
- * is INSTALL_BYOL_DATA/vm/<s>.img, INSTALL_BYOL_DISK thin; the share is
+ * byol's sessions: each workspaces of its own, the host keeping one.  A
+ * container's root is SESSION_ROOTS_ROOT/<s> and its home
+ * INSTALL_BYOL_DATA/home/<s>, bound at /home/<s>; a VM's disk is
+ * INSTALL_BYOL_DATA/vm/<s>.img, INSTALL_BYOL_DISK thin; the share is
  * SESSION_SHARE_ROOT, as a dom0's.  byol's scrotwmos tree is
  * INSTALL_BYOL_TREE, under its root.
  */
 #define INSTALL_BYOL_SESSIONS_MAX	(INSTALL_WS_MAX - 1)
 
 /*
- * A device approved at install (doc/design-nic-measure.md, "At install"):
- * nic_allow[<addr>] = <vvvv:dddd:ssss:ssss>, a network card the release
- * has not measured, allowed for the net VM; rom_approve[<addr>] =
- * <sha256>, an option ROM approved as F9 approves one.  A dom0's.
+ * A device approved at install: nic_allow[<addr>] =
+ * <vvvv:dddd:ssss:ssss>, a network card the release has not measured,
+ * allowed for the net VM; rom_approve[<addr>] = <sha256>, an option ROM
+ * approved as F9 approves one.  A dom0's.
  */
 #define INSTALL_DEVS_MAX	16
 struct install_dev {
@@ -160,9 +160,8 @@ struct install_dev {
 #define INSTALL_BYOL_PIN	"ignorepkg=linux\nignorepkg=linux6.18\n"
 /*
  * The root's mount option for swmtool ct's disk limits, on byol's kernel
- * command line (doc/design-byol-containers.md, "Disk"): XFS turns no
- * quota on at a remount.  Install writes it; an update adds it
- * (installer/fill.c).
+ * command line: XFS turns no quota on at a remount.  Install writes it;
+ * an update adds it (installer/fill.c).
  */
 #define INSTALL_ROOT_QUOTA	"prjquota"
 /*
@@ -249,11 +248,10 @@ struct install_answer {
 				   fallback; "password" the TPM and the
 				   password, the recovery phrase the
 				   fallback; "no" (default) the password
-				   (doc/design-byol-tpm.md)		*/
+				   alone				*/
 	char	*restore;	/* byol: the place a restore pulls the root
 				   from: /dev/... a disk, nfs:... or smb://...;
-				   NULL an install (doc/design-byol-
-				   timetravel.md, decision 10)	*/
+				   NULL an install			*/
 	char	*restore_hour;	/* its copy's hour, YYYYMMDDTHHZ */
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
@@ -363,7 +361,7 @@ int	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
 /*
  * The box's second GPU under sysfs root sys: a display-class function
  * past the display GPU, NVIDIA's first.  An accelerator (class 0x12, an
- * NPU) is held too, but no VM is given one (doc/gpu.md): never named.
+ * NPU) is held too, but no VM is given one: never named.
  */
 void	plan_gpu(const char *sys, struct plan_held *h);
 /*
@@ -517,8 +515,8 @@ struct plan {
 /* The appliance's data partition's GPT name; provision labels its LUKS2. */
 #define INSTALL_LABEL_SWMDATA	"swmdata"
 /*
- * The ESP's twin (doc/design-points-later.md, F): the appliance's last
- * partition's GPT name and its vfat label, never the ESP's.
+ * The ESP's twin: the appliance's last partition's GPT name and its vfat
+ * label, never the ESP's.
  */
 #define INSTALL_PART_TWIN	"ESP twin"
 /* The ESP's GPT name: esp restore finds a dead ESP beside its twin. */
@@ -626,26 +624,25 @@ void	plan_byol_kernels(const char *esp, const char *target,
  */
 int	byol_back_kernels(void);
 /*
- * byol's restore's store (doc/design-byol-timetravel.md, decision 10):
- * made on mapping and mounted at mnt (provision_store_fs), its root's
- * image the copy of hour on the place where, a directory the user
- * mounted, read by a place child, and mapped as name's by the place
- * header's key.  The place's password stdin's line.  0, or -1 said.
- * swmtool store restore's.
+ * byol's restore's store: made on mapping and mounted at mnt
+ * (provision_store_fs), its root's image the copy of hour on the place
+ * where, a directory the user mounted, read by a place child, and
+ * mapped as name's by the place header's key.  The place's password
+ * stdin's line.  0, or -1 said.  swmtool store restore's.
  */
 int	byol_store_restore(const char *mapping, const char *name,
 	    const char *mnt, const char *where, const char *hour);
 /*
- * byol's store (doc/design-byol-timetravel.md): the LUKS2 mapping is an
- * XFS store as a dom0's swmdata, its images in SESSION_IMAGE_STORE, the
- * root one of them.  The running byol's store at SESSION_SWMDATA_ROOT, its root
- * mapped by the initramfs as SESSION_STORE_ROOTDEV (SESSION_STORE_NAME's).
+ * byol's store: the LUKS2 mapping is an XFS store as a dom0's swmdata,
+ * its images in SESSION_IMAGE_STORE, the root one of them.  The running
+ * byol's store at SESSION_SWMDATA_ROOT, its root mapped by the initramfs
+ * as SESSION_STORE_ROOTDEV (SESSION_STORE_NAME's).
  * The store is made by provision_store_make (swmtool store make).
  * plan_store_script's verbs, as sh -c's arguments after $0:
  *   open <mapping> <name> <mnt> <key>   a store mounted at mnt and its
  *       root mapped by key, a file of the disk key (its LUKS2 volume
- *       key: decision 6); a mapping that is no store left as it is (a
- *       byol from before the store)
+ *       key); a mapping that is no store left as it is (a byol
+ *       from before the store)
  *   attach <mapping> <name> <mnt> <key>   open's, the store known
  *       (provision_store_make)
  *   boot <mapping> <name> <mnt> <key>   attach's, the initramfs's:
@@ -1064,10 +1061,10 @@ int	preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k);
  */
 int	preboot_byol_dir(const char *esp, int mk);
 /*
- * byol's root key, the disk key (doc/design-byol-timetravel.md, decision
- * 6), into k by secret, the password (keys.wrap's rescue slot) or the
- * recovery phrase (its recovery slot): the stick's way to the root.
- * The master wiped.  0, or -1 said.
+ * byol's root key, the disk key, into k by secret, the password
+ * (keys.wrap's rescue slot) or the recovery phrase (its recovery
+ * slot): the stick's way to the root.  The master wiped.  0, or -1
+ * said.
  */
 int	preboot_root_key(int dirfd, const char *secret, struct secret *k);
 /* preboot_root_key on esp's keys.wrap, by stdin's first line.  0, or -1. */
@@ -1085,7 +1082,7 @@ int	preboot_tpm(const char *what, const char *esp, const char *root,
 /*
  * byol's boot by keys.wrap in dirfd (KEYS_BYOL_DIR): the password alone,
  * the TPM alone with the password the fallback, or the TPM and the
- * password (doc/design-byol-tpm.md's modes); -1 said.
+ * password; -1 said.
  */
 #define PREBOOT_TPM_A	0
 #define PREBOOT_TPM_B	1

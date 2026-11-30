@@ -15,15 +15,14 @@
  */
 
 /*
- * wl_f9.h -- F9's device table (doc/design-panels.md, "The order", 4):
- * one row a PCI function, bridges last, from gpu_scan, GPU_STATUS and
- * NET_STATUS's measurement; the records' table (GPU_ROMS); the scrolled
- * lines they share with the IOMMU's units and the ME's note above them,
- * the table straight under them, its selection and its lines; a row's
- * detail, Enter's (5): all F9 says of that device, its GPU lines too,
- * and its approvals (6, 7): a ROM, a NIC's measure, a NIC's approval;
- * with no compositor in them (regress/test_f9_table.c).  wl_panel.c
- * reads the box and draws.
+ * wl_f9.h -- F9's device table: one row a PCI function, bridges last,
+ * from gpu_scan, GPU_STATUS and NET_STATUS's measurement; the records'
+ * table (GPU_ROMS); the scrolled lines they share with the IOMMU's units
+ * and the ME's note above them, the table straight under them, its
+ * selection and its lines; a row's detail, Enter's: all F9 says of that
+ * device, its GPU lines too, and its approvals: a ROM, a NIC's measure,
+ * a NIC's approval; with no compositor in them (regress/test_f9_table.c).
+ * wl_panel.c reads the box and draws.
  */
 
 #ifndef SWM_WL_F9_H
@@ -41,7 +40,7 @@
 #define F9_DEVS		192	/* rows, bridges among them */
 #define F9_GIVEN	12	/* given to's column, as F2's session */
 
-/* A network function's measure (doc/design-nic-measure.md). */
+/* A network function's measure. */
 #define F9_MEAS_NONE	0
 #define F9_MEAS_CAN	1	/* waits for its measure: m starts it */
 #define F9_MEAS_RUN	2	/* measuring */

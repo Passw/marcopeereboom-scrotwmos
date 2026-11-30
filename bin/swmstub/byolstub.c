@@ -281,7 +281,7 @@ phrase_show(EFI_SYSTEM_TABLE *st, const uint8_t master[KEYS_MASTER_LEN])
 		putc16(st, i >= 10 ? (CHAR16)(u'0' + i / 10) : u' ');
 		putc16(st, (CHAR16)(u'0' + i % 10));
 		putc16(st, u' ');
-		/* Each word in a column of the longest's width, 8. */
+		/* A column of 10: the longest word, 8, and two spaces. */
 		for (n = 0; *p != '\0' && *p != ' '; p++, n++)
 			putc16(st, (CHAR16)*p);
 		if (*p == ' ')

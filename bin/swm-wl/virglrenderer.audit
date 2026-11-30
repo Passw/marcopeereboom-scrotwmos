@@ -1,19 +1,19 @@
-# The audit's mechanical pass (doc/design-vmm-gfx.md, "The audit"): each
-# line of virglrenderer, patched (virglrenderer.patch beside this file),
-# that names memory a guest maps: the native-context shared page
-# (dctx->shmem, the i915 backend's shmem alias of it, rsp_mem), Venus's
-# ring (ring->control, ring->buffer, ring->extra) and its blobs (the
-# field u.data, through any pointer).  mk/agent.mk greps for them in
-# every source file the build compiles and fails when the lines it finds
-# are not exactly these: a new one is read and keyed here first, and a
-# line here that moved or went is cited again.  The drm backends this
-# build does not make (amdgpu, asahi, msm, panfrost) are left out.
+# The audit's mechanical pass: each line of virglrenderer, patched
+# (virglrenderer.patch beside this file), that names memory a
+# guest maps: the native-context shared page (dctx->shmem, the i915
+# backend's shmem alias of it, rsp_mem), Venus's ring (ring->control,
+# ring->buffer, ring->extra) and its blobs (the field u.data, through
+# any pointer).  mk/agent.mk greps for them in every source file the
+# build compiles and fails when the lines it finds are not exactly
+# these: a new one is read and keyed here first, and a line here
+# that moved or went is cited again.  The drm backends this build
+# does not make (amdgpu, asahi, msm, panfrost) are left out.
 #
 #	key	file:line	the line, its leading and trailing blanks cut
 #
-# The key is the row of the design's audit table that answers the line,
-# and the build fails on a key that is no row's; own is a line that names
-# the memory but reads none of it (a pointer or a size of virglrenderer's
+# The key is the read of mk/virgl-audit.keys that answers the line, and
+# the build fails on a key not there; own is a line that names the
+# memory but reads none of it (a pointer or a size of virglrenderer's
 # own, a declaration, a comment).
 
 unmap	src/drm/drm_context.c:55	munmap(dctx->shmem, dctx->blob_size);

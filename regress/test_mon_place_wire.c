@@ -1071,11 +1071,11 @@ restores(int k)
 }
 
 /*
- * The world's file (doc/design-points-later.md, F) at each job, sealed
- * as the monitor seals it: none given, or bytes with no magic, none put;
- * given, w1 and w0 its bytes, opened by the header's home key to the
- * master and the record; w0's put lost: the job failed, w1 already the
- * new file, w0 the old (w1 first); both rotted, the next job's put both.
+ * The world's file at each job, sealed as the monitor seals it: none
+ * given, or bytes with no magic, none put; given, w1 and w0 its bytes,
+ * opened by the header's home key to the master and the record; w0's put
+ * lost: the job failed, w1 already the new file, w0 the old (w1 first);
+ * both rotted, the next job's put both.
  */
 static int
 world_seal(const struct keys_place_rec *rec, const uint8_t *m, uint64_t gen,
@@ -1355,9 +1355,9 @@ hdr_rows(void)
 	    "again");
 
 	/*
-	 * The share's job (decision 33), both headers another share's: not
-	 * written over, the job refused; one of them alone another's is
-	 * written again, as a home's.
+	 * The share's job, both headers another share's: not written
+	 * over, the job refused; one of them alone another's is written
+	 * again, as a home's.
 	 */
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	r.j.share = 1;
@@ -1434,11 +1434,11 @@ hdr_rows(void)
 }
 
 /*
- * A password change that rotates the manifest and names keys (D19
- * overturned), from k on: the job pins every copy there under the new
- * manifest key before the new headers; the copy it makes is a delta on
- * the old era's base, opened through its pin; a manifest the old key
- * seals after it is pinned by nothing, so no restore takes it.
+ * A password change that rotates the manifest and names keys, from
+ * k on: the job pins every copy there under the new manifest key
+ * before the new headers; the copy it makes is a delta on the old
+ * era's base, opened through its pin; a manifest the old key seals
+ * after it is pinned by nothing, so no restore takes it.
  */
 static void
 rotate_rows(int k)
@@ -1864,15 +1864,15 @@ dir_parse_test(void)
 }
 
 /*
- * A session's record (doc/design-libtt.md): stored in its directory
- * under its own master and loaded back; copied into another session's
- * directory, or loaded under another world's master, it does not open;
- * the world's record of parts 1 and 2 moved in, its settings (F12) kept
- * in it alone and not moved; the settings alone are not moved again;
- * moved before a cut that left the old one, the session's stays as it
- * was and the world's keeps its settings alone; a version 1 record
- * read with the default settings; one that does not open kept aside
- * by the store as .bad, one that opens not.
+ * A session's record: stored in its directory under its own master and
+ * loaded back; copied into another session's directory, or loaded under
+ * another world's master, it does not open; the world's record of parts
+ * 1 and 2 moved in, its settings (F12) kept in it alone and not moved;
+ * the settings alone are not moved again; moved before a cut that left
+ * the old one, the session's stays as it was and the world's keeps its
+ * settings alone; a version 1 record read with the default settings;
+ * one that does not open kept aside by the store as .bad, one that
+ * opens not.
  */
 static void
 rec_test(void)

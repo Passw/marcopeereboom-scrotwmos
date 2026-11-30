@@ -190,7 +190,7 @@ main(void)
 	void			*b;
 	size_t			 rl, bl;
 	char			 tmpl[] = "/tmp/vfsfuse.XXXXXX";
-	char			 buf[512], out[512], outside[256];
+	char			 buf[512], out[512];
 	char			*root;
 	uint64_t		 sub = 0, f = 0, fh = 0, dh = 0;
 	int			 rootfd, err, extfd;
@@ -479,8 +479,6 @@ main(void)
 	    "RMDIR removes the directory");
 
 	/* --- confinement: a symlink out of the root is refused --- */
-	(void)snprintf(outside, sizeof(outside), "%s/../vfs-outside-XXXXXX",
-	    root);
 	/* A real file outside the root. */
 	(void)snprintf(out, sizeof(out), "/tmp/vfs-outside-target");
 	extfd = open(out, O_CREAT | O_RDWR, 0600);
@@ -1339,7 +1337,7 @@ main(void)
 
 	/*
 	 * --- the handle cap holds ---
-	 * Lower the ceiling (the box's fd hard limit is too low to reach the
+	 * Lower the ceiling (the fd hard limit may be too low to reach the
 	 * default), then open one file until the cap refuses a handle.
 	 */
 	{
@@ -1481,7 +1479,7 @@ main(void)
 	}
 
 	/*
-	 * --- F3: the negative / escape matrix ---
+	 * --- the negative / escape matrix ---
 	 * On a fresh server, so the handle-cap section above (which leaves s's
 	 * table full) cannot starve these CREATEs and the order does not
 	 * matter.
@@ -1491,7 +1489,8 @@ main(void)
 		struct fuse_init_in	 ni;
 
 		if (sn == NULL)
-			tally_check(0, "F3: could not make a server");
+			tally_check(0, "escape matrix: could not make a "
+			    "server");
 		else {
 		memset(&ni, 0, sizeof(ni));
 		ni.major = 7;
@@ -1702,9 +1701,9 @@ main(void)
 
 			/*
 			 * Now make share_gid a group we are NOT: a chgrp to our
-			 * own gid, the session's own, is still allowed (an owner
-			 * may take its file out of the share group, as in a
-			 * container).
+			 * own gid, the session's own, is still allowed (an
+			 * owner may take its file out of the share group,
+			 * as in a container).
 			 */
 			vfs_server_set_share_gid(tg,
 			    (uint32_t)getgid() + 1000000u, (uint32_t)getegid());

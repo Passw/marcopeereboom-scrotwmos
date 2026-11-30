@@ -49,10 +49,10 @@
  * default 1 and 0.  Each is digits only, within its field, or mkkeys stops
  * (exit 2).
  *
- * <users> is one username, or "a,b" for an A/B world (D2: one master,
- * slot A and slot B); <payloads> gives one payload per username the same
- * way.  The password of username <n> (counted across all worlds, 1-based)
- * is SWM_WPASS<n>.  Each username's world config is read from SWM_CONFDIR:
+ * <users> is one username, or "a,b" for an A/B world (one master, slot A
+ * and slot B); <payloads> gives one payload per username the same way.
+ * The password of username <n> (counted across all worlds, 1-based) is
+ * SWM_WPASS<n>.  Each username's world config is read from SWM_CONFDIR:
  * <user>.conf, <user>.fstab, <user>.hostname (its one line, less the
  * newline).
  *

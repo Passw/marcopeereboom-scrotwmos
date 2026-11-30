@@ -16,13 +16,12 @@
 #
 
 #
-# test_vfio_l2.sh -- check-vfio's inner kernel stays check-vfio's
-# (doc/design-vm-vfio.md, decision 20): regress/vfio_l2.fragment and the
-# kernel built from it in regress/test_vfio_boot.sh's l2obj are named by
-# that script and by the Makefile's check-vfio rule, by no other rule,
-# script or source, so no launcher, monitor path, install, release or
-# signing step can take them up; and that script signs nothing.  No
-# kernel needed.
+# test_vfio_l2.sh -- check-vfio's inner kernel stays check-vfio's:
+# regress/vfio_l2.fragment and the kernel built from it in
+# regress/test_vfio_boot.sh's l2obj are named by that script and by the
+# Makefile's check-vfio rule, by no other rule, script or source, so no
+# launcher, monitor path, install, release or signing step can take them
+# up; and that script signs nothing.  No kernel needed.
 #
 # usage: test_vfio_l2.sh
 

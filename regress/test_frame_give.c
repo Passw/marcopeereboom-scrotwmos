@@ -16,14 +16,13 @@
 
 /*
  * test_frame_give -- what a container's scrotwmd keeps of the buffers
- * dom0 gives at minor 7 (bin/scrotwmd/frame_give.c,
- * doc/design-dom0-buffers.md), each buffer a pipe here: a give taken
- * only of the epoch, its size and the modifier picked, res 0, a serial
- * above the last, at most four, its fd closed when refused; a buffer
- * wrapped once at a time, never while dom0 holds it, and again after its
- * wrap goes (a renderer lost and rebuilt); a new epoch closes the old
- * fds, and an old wrap's going touches none of the new; a frame that
- * found no buffer waits only while a give is to come or dom0 holds one.
+ * dom0 gives at minor 7 (bin/scrotwmd/frame_give.c), each buffer a pipe here:
+ * a give taken only of the epoch, its size and the modifier picked, res 0, a
+ * serial above the last, at most four, its fd closed when refused; a buffer
+ * wrapped once at a time, never while dom0 holds it, and again after its wrap
+ * goes (a renderer lost and rebuilt); a new epoch closes the old fds, and an
+ * old wrap's going touches none of the new; a frame that found no buffer waits
+ * only while a give is to come or dom0 holds one.
  */
 
 #include "bin/scrotwmd/frame_give.h"

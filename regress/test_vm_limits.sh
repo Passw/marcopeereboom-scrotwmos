@@ -146,7 +146,6 @@ while [ $_i -lt 40 ]; do
 	_i=$((_i + 1))
 done
 sleep 2
-cp "$LOG" "$ROOT/build/regress/vm_limits_last.log" 2>/dev/null || true
 
 # Pull the limits line the PROGRAM printed: "Max open files" followed by
 # two integers (soft, hard).  The command echo has "Max open files"

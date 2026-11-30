@@ -16,8 +16,8 @@
 
 /*
  * vgpu_frame -- the frame channel between the compositor and a VM's
- * vmm-gfx (doc/design-vm-frames.md, "The frame channel"), one header
- * both sides include, beside vmm/vgpu_wire.h and in its form.
+ * vmm-gfx, one header both sides include, beside vmm/vgpu_wire.h and in
+ * its form.
  *
  * A SOCK_SEQPACKET pair the monitor makes for a VM on a 3D path.  The
  * compositor names a guest's buffer by its resource id in EXPORT;
@@ -26,23 +26,21 @@
  * vmm-gfx's end takes none (SO_PASSRIGHTS off).  The reply carries the
  * EXPORT's sequence number and its res.
  *
- * MAPX and MAPX_REPLY are a gfx VM slot's alone (doc/design-gfx-vm.md,
- * decisions 37 and 40): the gfx VM's VMM asks slot N's vmm-gfx in dom0,
- * started with -S, for a MAPPABLE blob's dma-buf of exactly size, for
- * client N's MAP; the reply carries the cache type and the dma-buf when
- * OK.  EXPORTX and EXPORTX_REPLY are a slot's too (decision 55): the
- * same VMM asks for the dma-buf of a live SHAREABLE blob, as EXPORT
- * does, for a frame client N's compositor named.  A slot's channel
- * carries MAPX and EXPORTX alone, any other channel EXPORT alone.
+ * MAPX and MAPX_REPLY are a gfx VM slot's alone: the gfx VM's VMM asks
+ * slot N's vmm-gfx in dom0, started with -S, for a MAPPABLE blob's
+ * dma-buf of exactly size, for client N's MAP; the reply carries the
+ * cache type and the dma-buf when OK.  EXPORTX and EXPORTX_REPLY are a
+ * slot's too: the same VMM asks for the dma-buf of a live SHAREABLE blob,
+ * as EXPORT does, for a frame client N's compositor named.  A slot's
+ * channel carries MAPX and EXPORTX alone, any other channel EXPORT alone.
  *
  * IMPORT, IMPORT_REPLY and DROP are the screen's vmm-gfx's alone, on its
- * import channel, a pair of their own (doc/design-gfx-all-vm.md, decision
- * 5): swm-wl gives a dma-buf it checked, by an id of its own, 1 to
- * VGF_IMPORT_ID_MAX, never given twice in that screen VM's life, with
- * the size lseek gives it, the dma-buf beside the IMPORT; vmm-gfx
- * answers IMPORT_REPLY with the id.  The screen's guest names it as the
- * blob id id | VGF_IMPORT_BLOB.  DROP takes it back, unanswered.  The
- * import channel's vmm-gfx end alone takes descriptors.
+ * import channel, a pair of their own: swm-wl gives a dma-buf it checked,
+ * by an id of its own, 1 to VGF_IMPORT_ID_MAX, never given twice in that
+ * screen VM's life, with the size lseek gives it, the dma-buf beside the
+ * IMPORT; vmm-gfx answers IMPORT_REPLY with the id.  The screen's guest
+ * names it as the blob id id | VGF_IMPORT_BLOB.  DROP takes it back,
+ * unanswered.  The import channel's vmm-gfx end alone takes descriptors.
  *
  * Little-endian, uint32_t and uint64_t only, each message vgw_hdr first,
  * every length exact.  A SOCK_SEQPACKET reader cuts a message longer

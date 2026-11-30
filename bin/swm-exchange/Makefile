@@ -14,7 +14,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# swm-exchange -- byol's rollback at boot (doc/design-byol-timetravel.md)
+# swm-exchange -- byol's rollback at boot
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE

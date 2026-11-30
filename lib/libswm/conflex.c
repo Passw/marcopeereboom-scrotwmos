@@ -83,17 +83,16 @@ conf_lex(FILE *fp, const char *filename, conf_lex_known known,
 			goto bad;
 		}
 		/*
-		 * Copy the name out (any length -- no cap, as the old parser
-		 * had none) before the rest of the line is chopped: the byte
-		 * after it may be an operator or '[' with no space.
+		 * Copy the name out (any length, no cap) before the rest of
+		 * the line is chopped: the byte after it may be an operator
+		 * or '[' with no space.
 		 */
 		if ((name = strndup(cp, wordlen)) == NULL)
 			err(1, "conf_lex: strndup");
 		cp += wordlen;
 
 		/*
-		 * Resolve the name now, before the grammar is parsed, exactly
-		 * where the old single-function parser looked it up.  An
+		 * Resolve the name now, before the grammar is parsed.  An
 		 * unknown name is reported as such and stops the line, ahead
 		 * of any selector or operator complaint.
 		 */

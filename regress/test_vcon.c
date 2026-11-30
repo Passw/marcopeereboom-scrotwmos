@@ -1985,11 +1985,11 @@ test_trunk(void)
 }
 
 /*
- * A session VM's quiesce, port 2 (-Q; doc/design-points-later.md, A1):
- * a SEQPACKET pair, never beside -W; the port added after the console,
- * opened by the host only while the monitor's end is there; the
- * monitor's message reaches the guest and the guest's the monitor,
- * each whole; the monitor gone, the port closed to the guest.
+ * A session VM's quiesce, port 2 (-Q): a SEQPACKET pair, never beside
+ * -W; the port added after the console, opened by the host only while
+ * the monitor's end is there; the monitor's message reaches the guest
+ * and the guest's the monitor, each whole; the monitor gone, the port
+ * closed to the guest.
  */
 static void
 test_quiesce(void)

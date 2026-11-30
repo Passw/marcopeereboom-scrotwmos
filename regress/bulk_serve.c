@@ -15,13 +15,12 @@
  */
 
 /*
- * bulk_serve -- a host past the net VM's uplink for test_vm_switch:
- * on ADDR:PORT, each connection is sent BYTES bytes of 'z' and
- * closed, until SECONDS have passed.  Full-size frames, through the NAT,
- * that a client counts.  Prints one line a connection: its peer and the
- * bytes sent.
+ * bulk_serve -- a host past the net VM's uplink for test_vm_switch: on
+ * ADDR:PORT, each connection is sent BYTES bytes of 'z' and closed, until
+ * SECONDS have passed.  Full-size frames, through the NAT, that a client
+ * counts.  Prints one line a connection: its peer and the bytes sent.
  *
- * With "hold" (4c-2's carrier leg): each connection's accept stamped,
+ * With "hold" (the carrier test): each connection's accept stamped,
  * half its bytes sent and stamped, then held until SIGUSR1 (or SECONDS),
  * the rest sent, and its close stamped -- CLOCK_MONOTONIC ms, the clock
  * test_vm_switch stamps its link's down and up with -- so a row can say

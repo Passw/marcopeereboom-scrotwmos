@@ -14,14 +14,14 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# verify-appliance-usb.sh -- boot the M7 appliance USB image (or, DISK_BUS=nvme,
-# the disk the install proof laid down) in qemu as ONE disk, exactly what
-# gets dd'd to the stick, once per slot.  The disk is a USB stick on xHCI
-# (qemu_console --usb-disk), not virtio: on metal the kernel finds the stick
-# only after USB enumeration and usb-storage's settle, and a virtio disk,
-# there at once, hid that the dom0 looked for swmdata before it existed.
-# Each boot proves the whole
-# chain for that slot:
+# verify-appliance-usb.sh -- boot the appliance USB image (or,
+# DISK_BUS=nvme, the disk the install proof laid down) in qemu as ONE
+# disk, exactly what gets dd'd to the stick, once per slot.  The disk
+# is a USB stick on xHCI (qemu_console --usb-disk), not virtio: on metal
+# the kernel finds the stick only after USB enumeration and usb-storage's
+# settle, and a virtio disk, there at once, hid that the dom0 looked for
+# swmdata before it existed.  Each boot proves the whole chain for that
+# slot:
 #   swmstub: username + password -> unwrap that world's master -> decrypt +
 #     verify the UKI named for that username -> open the world's sealed disk
 #     key -> the handoff, served to the kernel as an appended initrd; the
@@ -30,7 +30,7 @@
 #   the world config is the slot's own: the config the stub opened and
 #     served over the one UKI names the slot's own root image, which the
 #     monitor maps (so marco and marcob, one master, boot different
-#     configs -- D2); each root's name is random, read off the slot's own
+#     configs); each root's name is random, read off the slot's own
 #     sealed config (keys_open_disk -c), no two alike;
 #   dom0 monitor: opens the LUKS2 swmdata (FDE) with the disk key, then the
 #     slot's own root image with keys_data_key(master, <root>), the name
@@ -66,8 +66,8 @@
 #   F9 (the first slot): a second GPU beside the display GPU (qemu_console
 #     --gpu2: a bochs-display on a root port of its own, the console on
 #     virtio-vga, which OVMF's framebuffer and so the dom0 take as the
-#     display GPU) is held, MOD+F9 draws its GPU part, and every row the
-#     monitor says for a GPU is doc/gpu.md's (gpu_f9_why).
+#     display GPU) is held, the monitor says its row, and MOD+F9 draws
+#     its GPU part (gpu_f9_why).
 #   the share (ab only): its monitor mounts it once, and no other world's
 #     mounts one; vm3, an ab session not put in it, is given no route to
 #     it (no share on its VM's command line, no virtio-fs device); on the
@@ -412,10 +412,9 @@ stale_why() {
 	done
 }
 
-# <log> <first>: a home's points (doc/design-timemachine.md).  The monitor
-# takes one as a home maps; a later boot this same hour finds it there and
-# says so; at power-down each image gets its last point
-# (design-points-later.md, E).  Every points line is a point taken, an
+# <log> <first>: a home's points.  The monitor takes one as a home maps;
+# a later boot this same hour finds it there and says so; at power-down
+# each image gets its last point.  Every points line is a point taken, an
 # unchanged home, this hour's there or a last point taken or not needed,
 # the home's session named after it in brackets; the first
 # slot has one of this hour, taken or found (the
@@ -429,8 +428,7 @@ points_why() {
 	_here="this hour's is there"
 	_last="a last point taken|unchanged: no last point"
 	_ok="(a point taken|unchanged: no point|$_here|$_last)( \([a-z0-9]+(, root)?\))?"
-	# A VM's point quiesced or not (design-points-later.md, A1), and
-	# its guest's hello.
+	# A VM's point quiesced or not, and its guest's hello.
 	_ok="$_ok(, clean: the guest quiesced|, crash-consistent: [a-z' ]+)?"
 	_qz="[a-z0-9]+: its guest quiesces before each point"
 	_pb=$(grep -a 'monitor: points: ' "$W/pt.log" |
@@ -450,9 +448,9 @@ points_why() {
 # <bootlog dir>: the point the monitor took as the home mounted, read
 # back (read-boot-log.sh): one at least; the newest opens under the home
 # key and mounts read-only, its log not replayed; it is the home -- its
-# root the session's, 0700.  The point waits for the mount,
-# and the session may write its first probes before it is taken, so this
-# boot's mnt.probe may be in it or not.  Why not, or nothing.
+# root the session's, 0700.  The point waits for the mount, and the
+# session may write its first probes before it is taken, so this boot's
+# mnt.probe may be in it or not.  Why not, or nothing.
 point_open_why() {
 	if [ ! -s "$1/points.list" ]; then
 		echo "no point of the home in the store"
@@ -529,9 +527,9 @@ share_why() {
 # <chmod probe>: ab's three sessions in its share, each by MOD+Shift+F7
 # (ab, vm1, vm2, vm1, ab; files by uid), the same over the bind and over
 # FUSE: its own file chmod 640 and chgrp to its own group (allowed in
-# both), seen so; chgrp to 0 refused; back to the
-# share's; every other's chmod and chgrp refused; every file 640 the
-# share's at each session's last.  Why not, or nothing.
+# both), seen so; chgrp to 0 refused; back to the share's; every other's
+# chmod and chgrp refused; every file 640 the share's at each session's
+# last.  Why not, or nothing.
 cg_why() {
 	[ -s "$1" ] || { echo "no chmod probe from the session"; return; }
 	awk -v shared="$SHARED" -v gid="$SHARE_GID" '
@@ -631,8 +629,8 @@ f12_same() {
 	cmp -s -i "$_o:$_o" "$1" "$2"
 }
 
-# F12 (doc/design-settings.md): natural scrolling changed on the first
-# slot's boot, drawn, saved once, and no value in the log.
+# F12: natural scrolling changed on the first slot's boot, drawn,
+# saved once, and no value in the log.
 f12_why() {
 	[ -s "$2" ] && [ -s "$3" ] || { echo "no shots of F12"; return; }
 	! f12_same "$2" "$3" || { echo "F12's change was not drawn"; return; }
@@ -654,14 +652,10 @@ panel_why() {
 	    echo "the compositor refused the monitor's firmware answer"
 }
 
-# F9 in the appliance (doc/design-gpu-approval.md): the first slot's
-# boot has a second GPU (qemu_console --gpu2, a bochs-display on a root
-# port of its own) beside its display GPU; MOD+F9's shot taken.  The
-# second GPU held, and every row the monitor said for a GPU ("gpu: <addr>
-# row '<gpu>': <path> <state>") is a row of doc/gpu.md's table, the TEST
-# release's "test: " rows (qemu's e1000e) aside: its GPU
-# column, its path (the table's "any" for every path, "any shared" for
-# native context and Venus) and its state; a held GPU among them; and
+# F9 in the appliance: the first slot's boot has a second GPU
+# (qemu_console --gpu2, a bochs-display on a root port of its own) beside
+# its display GPU; MOD+F9's shot taken.  The second GPU held, the
+# monitor said its row ("gpu: <addr> row '<gpu>': <path> <state>"), and
 # the panel placed its lines ("panel 9: table line N").
 gpu_f9_why() {
 	[ -s "$2" ] || { echo "no F9 shot $2"; return; }
@@ -674,39 +668,6 @@ gpu_f9_why() {
 		echo "the held GPU $_held has no row"
 	elif ! grep -aqE 'panel 9: table line [0-9]+' "$1.gpu"; then
 		echo "F9 did not draw"
-	else
-		awk -F'|' '
-		FNR == NR {
-			if ($0 ~ /^\| GPU \| dom0 driver \| Path \| State \|/)
-				t = 1
-			else if (t && $0 !~ /^\|/)
-				t = 0
-			else if (t && $2 !~ /^-/) {
-				for (i = 2; i <= 5; i++)
-					gsub(/^ +| +$/, "", $i)
-				row[$2 "|" $4 "|" $5] = 1
-			}
-			next
-		}
-		/init: gpu: [0-9a-f:.]* row \x27/ {
-			s = $0
-			sub(/.*row \x27/, "", s)
-			g = s; sub(/\x27: .*/, "", g)
-			p = s; sub(/^[^\x27]*\x27: /, "", p)
-			sub(/, gate not run$/, "", p)
-			st = p; sub(/.* /, "", st)
-			sub(/ [a-z]*$/, "", p)
-			# A TEST release row (gpu.c test:), never the table
-			if (g ~ /^test: /)
-				next
-			if (!(g "|" p "|" st in row) &&
-			    !(g "|any|" st in row) &&
-			    !((p == "native context" || p == "Venus") &&
-			    g "|any shared|" st in row)) {
-				print "not doc/gpu.md'\''s: " g ", " p ", " st
-				exit
-			}
-		}' "$REPO/doc/gpu.md" "$1.gpu"
 	fi
 	rm -f "$1.gpu"
 }
@@ -1099,7 +1060,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, no firmware missing, swap on, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row, F12's change saved, no value logged}${_f12c:+, F12's setting back after the first slot's power off}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, no firmware missing, swap on, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by its row, F12's change saved, no value logged}${_f12c:+, F12's setting back after the first slot's power off}"
 }
 
 # stage <name>: the part runs now, alone or with all of them.

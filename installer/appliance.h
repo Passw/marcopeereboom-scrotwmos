@@ -322,12 +322,11 @@ int	appliance_esp_boot(const struct appliance *a, const char *esp);
 /*
  * The ESP's closing step, the install's and each command's that changed
  * it: every file written again and given ts (provision_stamp_tree), then
- * the ESP copied whole to its twin (doc/design-points-later.md, F), the
- * partition beside it named INSTALL_PART_TWIN.  None there, or its copy
- * failed: with need (the install) -1.  Else 0: none there (an install
- * made before the twin) unsaid; a failed copy said (the next close
- * copies again), the twin never a commit point.  0, or -1 said (the
- * stamp).
+ * the ESP copied whole to its twin, the partition beside it named
+ * INSTALL_PART_TWIN.  None there, or its copy failed: with need (the
+ * install) -1.  Else 0: none there (an install made before the twin)
+ * unsaid; a failed copy said (the next close copies again), the twin
+ * never a commit point.  0, or -1 said (the stamp).
  */
 int	appliance_esp_close(int espfd, const struct timespec ts[2], int need);
 /*
@@ -640,7 +639,7 @@ const char	*fill_byol_keyboard(int rootfd, char *buf, size_t cap);
  * its signature last; synced, every blob read back against its digest,
  * then swapped in whole (fill_dir_replace).  0, or -1 said, the store as
  * it was.  Of NVIDIA's GSP archives (gpu-fw-<family>) only fw's is
- * laid, none when fw is NULL (doc/design-gpu-compute.md, decision 7).
+ * laid, none when fw is NULL.
  * fill_kernels: swmtool fill kernels, under the kernel key built in,
  * fw the box's card's (kernels_fw_family of /sys: the first GPU past
  * the display GPU with an allowed whole-GPU row that names one, or
@@ -673,16 +672,15 @@ int	kernels_flavor_sha(const char *src, const char *flavor,
 	    uint8_t out[32]);
 
 /*
- * swmtool update's NIC approvals kept (doc/design-nic-measure.md,
- * "Updates"): each NIC record of a world, under its master in the GPU
- * directory gfd, bound to this box (box) and to a net VM kernel not
- * kernel, sealed again for it, its card, address, group, box and how as
- * they were, into out (at most max, *n of them; those past it said, "NIC
- * records: N not kept"), each labelled as F5 names it, address and
- * vendor:device, with its netdev and driver on the box under sys when it
- * has them.  Another box's: left.  0, or -1 said.
- * upgrade_nic_put: each written over its old one, the directory
- * synced.  0, or -1 said.
+ * swmtool update's NIC approvals kept: each NIC record of a world, under
+ * its master in the GPU directory gfd, bound to this box (box) and to a
+ * net VM kernel not kernel, sealed again for it, its card, address,
+ * group, box and how as they were, into out (at most max, *n of them;
+ * those past it said, "NIC records: N not kept"), each labelled as F5
+ * names it, address and vendor:device, with its netdev and driver on the
+ * box under sys when it has them.  Another box's: left.  0, or -1 said.
+ * upgrade_nic_put: each written over its old one, the directory synced.
+ * 0, or -1 said.
  */
 #define UPGRADE_NICS_MAX	16
 /* "dddd:bb:dd.f vvvv:dddd", a netdev and a driver: room for all four. */
@@ -699,9 +697,9 @@ int	upgrade_nic_reseal(int gfd, const uint8_t master[KEYS_MASTER_LEN],
 int	upgrade_nic_put(int gfd, const struct upgrade_nic *nic, size_t n);
 
 /*
- * The devices at install (doc/design-nic-measure.md, "At install"): the
- * box under sys (/sys) read as the boot reads it, its fixed facts, its
- * rows by id.  0, or -1 with the PCI devices unreadable.
+ * The devices at install: the box under sys (/sys) read as the boot reads
+ * it, its fixed facts, its rows by id.  0, or -1 with the PCI devices
+ * unreadable.
  */
 struct dev_box;
 int	appliance_devs(const char *sys, struct dev_box *b);

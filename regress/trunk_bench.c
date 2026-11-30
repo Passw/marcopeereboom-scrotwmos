@@ -15,9 +15,8 @@
  */
 
 /*
- * trunk_bench -- the gfx VM's trunk under KVM (doc/design-gfx-vm.md,
- * decisions 19 and 21): the monitor of a gfx VM whose /init is
- * trunk_echo, and the clients of its ports.
+ * trunk_bench -- the gfx VM's trunk under KVM: the monitor of a gfx VM
+ * whose /init is trunk_echo, and the clients of its ports.
  *
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 bench
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 [-y fake] \
@@ -36,7 +35,7 @@
  * root; else the most a user may ask), each port given by ADD.  The
  * VMM's console goes to our stdout.
  *
- * bench measures the trunk and holds it to decision 21's bars:
+ * bench measures the trunk and holds it to these bars:
  *
  *	fence idle         one FENCE round trip, port 1 alone, against the
  *	                   same answer code (trunk_answer.h) on a socket
@@ -63,14 +62,14 @@
  *
  * boot starts the blob as it is, the gfx VM's image, runs times:
  * boot to ready is the VMM's start to its first client's END, a port
- * closed, held to decision 8's 5 s at p99; the first start also ends a
- * second slot's client and a deleted slot's next one.  With -y, the gfx
- * VM has its four slots' GPU devices (-Y): each slot's dom0
- * vmm-gfx is fake, vgfx_fake -G nctx, its frame channel and end pipe
- * ours; each fake must take its HELLO and end clean as its VMM does.
- * With -g instead, each slot's real vmm-gfx: sh -c cmd sh slotN, its
- * socket on 3 and its frame channel on 4, e.g. a vmm-gfx -G
- * nctx -S in a root of the render node alone.
+ * closed, held to 5 s at p99; the first start also ends a second slot's
+ * client and a deleted slot's next one.  With -y, the gfx VM has its
+ * four slots' GPU devices (-Y): each slot's dom0 vmm-gfx is fake,
+ * vgfx_fake -G nctx, its frame channel and end pipe ours; each fake
+ * must take its HELLO and end clean as its VMM does.  With -g instead,
+ * each slot's real vmm-gfx: sh -c cmd sh slotN, its socket on 3 and
+ * its frame channel on 4, e.g. a vmm-gfx -G nctx -S in a root of the
+ * render node alone.
  *
  * fuzz starts the blob with an initramfs whose /init is not the agent
  * (regress/gfxvm_fuzz.c), with -g's real slots, and waits for the
@@ -78,10 +77,9 @@
  * Its exit said, and each slot's vmm-gfx held to end clean.
  *
  * -M starts the gfx VM as the monitor does, as root (start_mon): venus
- * runs check-vm's leg 10 and the compositor's EXPORTs; run, the
- * measure's (doc/design-gfx-vm.md), one to four client commands
- * at once, each with its port on fd 9, nothing judged but the slots'
- * ends and the cgroups'.
+ * runs check-vm's leg 10 and the compositor's EXPORTs; run, the measure,
+ * one to four client commands at once, each with its port on fd 9,
+ * nothing judged but the slots' ends and the cgroups'.
  */
 
 #define _GNU_SOURCE	/* SO_SNDBUFFORCE */
@@ -125,7 +123,7 @@
 #define CLIENT_FD	9
 #define BOOT_RUNS	50		/* boot's starts, at most */
 #define BOOT_WAIT_MS	30000		/* a start to ready, at most */
-#define BAR_BOOT_MS	5000		/* decision 8 */
+#define BAR_BOOT_MS	5000		/* a start to ready, p99 */
 #define ALIVE_MS	200		/* a powered-off VM's VMM exits within it */
 
 static int		ctl = -1;		/* the monitor's end of -W */
@@ -346,13 +344,13 @@ stop(void)
 
 /*
  * -M: the gfx VM started as the monitor starts it (lib/libsession/
- * mon_gfxvm.c, doc/design-gfx-vm.md): the book, the role's parent
- * cgroup, each slot's vmm-gfx (mpath, -G nctx -S on mnode) and the VMM
- * from the monitor's configs through the launcher, the VMM booting the
- * tree's signed gfxvm image; each port by mon_gfxvm_port and its ADD by
- * mon_gfxvm_add, each DEL by mon_gfxvm_release and mon_gfxvm_dels.  As
- * root.  Before the start no slot is free, so a client then falls to
- * the next path, as the tree says.
+ * mon_gfxvm.c): the book, the role's parent cgroup, each slot's vmm-gfx
+ * (mpath, -G nctx -S on mnode) and the VMM from the monitor's configs
+ * through the launcher, the VMM booting the tree's signed gfxvm image;
+ * each port by mon_gfxvm_port and its ADD by mon_gfxvm_add, each DEL by
+ * mon_gfxvm_release and mon_gfxvm_dels.  As root.  Before the start no
+ * slot is free, so a client then falls to the next path, as the tree
+ * says.
  */
 static struct mon_gfxvm	book;
 static int		max_ok = 1;	/* each slot's memory.max read back */
@@ -1010,13 +1008,12 @@ clients(char **cmd)
 }
 
 /*
- * venus: each cmd under sh with its port's client end on fd 9,
- * the first two at once, slots 1 and 2, the gfx VM's own vmm-gfx serving
- * them on its slots' devices; nothing of the bench's own on the ports,
- * whose fakes' answers a real vmm-gfx would not give.  A third, when
- * given, is slot 1's next client: once the first has ended, slot 1
- * deleted and added again, a new tag, while the second runs on.  Each
- * exit said.
+ * venus: each cmd under sh with its port's client end on fd 9, the first
+ * two at once, slots 1 and 2, the gfx VM's own vmm-gfx serving them on
+ * its slots' devices; nothing of the bench's own on the ports, whose
+ * fakes' answers a real vmm-gfx would not give.  A third, when given, is
+ * slot 1's next client: once the first has ended, slot 1 deleted and
+ * added again, a new tag, while the second runs on.  Each exit said.
  */
 static void
 venus(char **cmd, int n)
@@ -1180,9 +1177,9 @@ venus_exports(char **cmd)
 }
 
 /*
- * -M run (the measure, doc/design-gfx-vm.md): n client commands
- * at once, each under sh with its port's client end on fd 9, as the
- * monitor's clients would have theirs; their exits said.
+ * -M run (the measure): n client commands at once, each under sh with
+ * its port's client end on fd 9, as the monitor's clients would have
+ * theirs; their exits said.
  */
 static void
 run(char **cmd, int n)
@@ -1212,10 +1209,10 @@ hello(int fd)
 }
 
 /*
- * The gfx VM's image booted runs times (doc/design-gfx-vm.md):
- * from the VMM's start to the END of slot 1's first client, its port
- * closed, is boot to ready (decision 8's 5 s); on the first boot, slot
- * 2's client too, and slot 1's next tag after a DEL.
+ * The gfx VM's image booted runs times: from the VMM's start to the END
+ * of slot 1's first client, its port closed, is boot to ready (5 s at
+ * p99); on the first boot, slot 2's client too, and slot 1's next tag
+ * after a DEL.
  */
 static void
 boot(const char *vpath, const char *blob, const char *ksum, const char *cpio,

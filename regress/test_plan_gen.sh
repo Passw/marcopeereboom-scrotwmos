@@ -266,7 +266,7 @@ GPUS="$W/nuc" wizard "$W/noheld.in" "$W/nuc.out" "$W/nuc.plan"
     ! grep -q "_gpu\[" "$W/nuc.plan" &&
     pass "a NUC: an NPU and a NIC are no held GPU, none asked" ||
     { show "$W/nuc.out"; fail "a NUC: a held GPU asked"; }
-# The box's cards at install (doc/design-nic-measure.md, "At install"):
+# The box's cards at install:
 # an Intel display GPU; NIC A (8086:15f3, the catch-all row, "none"),
 # alone in group 12 but for a port, with a ROM; NIC B, the same row, in
 # group 13 with a USB controller, with a ROM; an RTL8111, its own row

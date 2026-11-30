@@ -98,11 +98,11 @@ endif
 # census binary must never ship as the enforcing one.
 $(B)/seccomp_vmm.o: CFLAGS += $(if $(VMM_CENSUS),-DSWM_VMM_CENSUS -DSWM_TEST_BUILD)
 $(B)/seccomp_vmm.o: $(call value_file,$(B)/.census,VMM_CENSUS)
-# The PCI bus's test build (doc/design-vm-pci.md): make vmm VMM_PCI_TEST=1
-# registers the entropy device at 00:01.0, the one function that proves
-# the bus; the shipped VMM's bus 0 is empty.  On main.o, the object that
-# reads it, as the census is, so a flip rebuilds main.o and a test
-# binary never ships as the shipped one.
+# The PCI bus's test build: make vmm VMM_PCI_TEST=1 registers the entropy
+# device at 00:01.0, the one function that proves the bus; the shipped
+# VMM's bus 0 is empty.  On main.o, the object that reads it, as the
+# census is, so a flip rebuilds main.o and a test binary never ships as
+# the shipped one.
 $(B)/main.o: CFLAGS += $(if $(VMM_PCI_TEST),-DSWM_VMM_PCI_TEST -DSWM_TEST_BUILD)
 $(B)/main.o: $(call value_file,$(B)/.pci-test,VMM_PCI_TEST)
 

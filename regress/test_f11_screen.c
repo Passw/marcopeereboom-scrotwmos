@@ -15,8 +15,8 @@
  */
 
 /*
- * test_f11_screen -- F11's screen (bin/swm-wl/wl_f11.c;
- * doc/design-timemachine.md, "The screen"), drawn in every state:
+ * test_f11_screen -- F11's screen (bin/swm-wl/wl_f11.c), drawn in every
+ * state:
  *
  *   width    every line fits the body, F11_WIDTH columns, the keys
  *            line too
@@ -1495,7 +1495,6 @@ main(void)
 		panel_net_row(s1, sizeof(s1), "work", "session", &rt);
 		panel_net_row(s2, sizeof(s2), "web-but-much-longer", "session",
 		    &none);
-		printf("    %s\n    %s\n    %s\n    %s\n", head, up, s1, s2);
 		tally_check(strcmp(head, "  port         role           rx/s  "
 		    "      tx/s  rx pkt/s  tx pkt/s    drops  last minute") ==
 		    0 && strcmp(up, "  0000:59:00.0 uplink    1.2 MiB/s    80 "

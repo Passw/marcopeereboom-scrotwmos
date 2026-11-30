@@ -18,12 +18,11 @@
 #define _SESSION_GPU_ROM_H_
 
 /*
- * gpu_rom -- a held GPU's ROM record and note (doc/design-gpu-handoff.md,
- * "The record", "The note"): their plaintext built and parsed, the
- * kernel's walk of a ROM's images, the reader of a sealed file, and the
- * answer a probe's reading gets against them; a card's name from
- * pci.ids.  The one place of the format: step 24b's approval links it to
- * write a record, and adds no second parser.  Nothing here writes a file.
+ * gpu_rom -- a held GPU's ROM record and note: their plaintext built and
+ * parsed, the kernel's walk of a ROM's images, the reader of a sealed
+ * file, and the answer a probe's reading gets against them; a card's name
+ * from pci.ids.  The one place of the format: a record's writer links it,
+ * so there is no second parser.  Nothing here writes a file.
  */
 
 #include <stddef.h>
@@ -56,8 +55,7 @@ struct gpu_rom_id {
 
 /*
  * Where a record was approved: on the running box (F9's ROM, F5's NIC),
- * or at install, the wizard's question (doc/design-nic-measure.md, "At
- * install"): only F9's words differ.
+ * or at install, the wizard's question: only F9's words differ.
  */
 #define GPU_ROM_HOW_HERE	0
 #define GPU_ROM_HOW_INSTALL	1
@@ -117,8 +115,8 @@ int	gpu_rom_note_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
 
 /*
  * A record sealed for its GPU and master into out (cap bytes), its name
- * into name: the envelope's length, or 0.  Step 24b's writer and the
- * tests' use it; no code of this step writes what it makes.
+ * into name: the envelope's length, or 0.  The caller writes what it
+ * makes.
  */
 size_t	gpu_rom_rec_seal(const uint8_t master[KEYS_MASTER_LEN],
 	    const struct gpu_rom_rec *rec, char name[KEYS_BLOB_NAME_LEN + 1],
@@ -142,11 +140,11 @@ int	gpu_rom_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
 	    struct gpu_rom_rec *out, size_t max, size_t *n, size_t *more);
 
 /*
- * A network card measured on its box and approved there
- * (doc/design-nic-measure.md): KEYS_BLOB_NIC, beside the ROM records in
- * the same directory, named by the card's identity as they are.  It binds
- * the card's ids and address (its name), the box (gpu_box_ident), its
- * IOMMU group and the net VM's kernel, the sha256 of its signed blob.
+ * A network card measured on its box and approved there: KEYS_BLOB_NIC,
+ * beside the ROM records in the same directory, named by the card's
+ * identity as they are.  It binds the card's ids and address (its name),
+ * the box (gpu_box_ident), its IOMMU group and the net VM's kernel, the
+ * sha256 of its signed blob.
  */
 #define GPU_NIC_REC_LEN		120	/* its plaintext */
 struct gpu_nic_rec {

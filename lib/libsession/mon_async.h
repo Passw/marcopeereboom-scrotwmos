@@ -46,11 +46,11 @@
 #define MON_ASYNC_WHY		128
 
 /*
- * One alert.  No field's "none" is zero: code
- * is never 0, object is ALERT_OBJ_NONE for none, count is at least 1,
- * and name is MON_ASYNC_NAME_NONE for none.  name is NUL-terminated and
- * NUL-padded to its end.  object has three meanings: a session's slot +
- * 1 (1..MONITOR_MAX_SESSIONS) or ALERT_OBJ_NONE; for ALERT_LOST, the
+ * One alert.  No field's "none" is zero: code is never 0, object is
+ * ALERT_OBJ_NONE for none, count is at least 1, and name is
+ * MON_ASYNC_NAME_NONE for none.  name is NUL-terminated and NUL-padded
+ * to its end.  object has three meanings: a session's slot + 1
+ * (1..MONITOR_MAX_SESSIONS) or ALERT_OBJ_NONE; for ALERT_LOST, the
  * most severe code lost (alert_rank), never none; for ALERT_S_GPU, the
  * GPU (alert_gpu_obj), never none.  ALERT_LOST's count
  * saturates: UINT32_MAX is that many or more.

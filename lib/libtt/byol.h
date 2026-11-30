@@ -15,11 +15,10 @@
  */
 
 /*
- * byol's host of libtt (doc/design-byol-timetravel.md, "The tools"): the
- * store, the root as its one home and the root's key, the commands and
- * their answers; one copy for ttd (bin/ttd) and the bare tt (bin/tt).
- * The front gives where a place's job runs: ttd's ttvm, tt's place child
- * (child.h).  One per process.
+ * byol's host of libtt: the store, the root as its one home and the
+ * root's key, the commands and their answers; one copy for ttd (bin/ttd)
+ * and the bare tt (bin/tt).  The front gives where a place's job runs:
+ * ttd's ttvm, tt's place child (child.h).  One per process.
  */
 
 #ifndef LIBTT_BYOL_H
@@ -32,8 +31,8 @@
 #include <stdio.h>
 
 /*
- * One writer at a time (doc/design-byol-timetravel.md, "The tools"):
- * ttd holds it while it runs, the bare tt for its run.
+ * One writer at a time: ttd holds it while it runs, the bare tt for its
+ * run.
  */
 #define TT_LOCK		"/run/tt.lock"
 

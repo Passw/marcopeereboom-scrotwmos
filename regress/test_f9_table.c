@@ -1287,9 +1287,9 @@ nic_pop_ok(void)
 }
 
 /*
- * A NIC's measure on its row (doc/design-nic-measure.md): the NUC's
- * Wi-Fi that waits for its measure while the wired trunk runs; each
- * step; OK, its approval; FAILED, again; another card's measure.
+ * A NIC's measure on its row: a Wi-Fi card that waits for its measure
+ * while the wired trunk runs; each step; OK, its approval; FAILED,
+ * again; another card's measure.
  */
 static void
 measure_tests(void)
@@ -1579,7 +1579,7 @@ words_tests(void)
 	tally_check(ok, "labels: waiting and answer words, no the, a, "
 	    "parenthesis or sentence");
 
-	/* The ME's note: Marco's warning whole, two lines at F9's width. */
+	/* The ME's note: the warning whole, two lines at F9's width. */
 	f9_me_note(raw, sizeof(raw), true, "Intel ME", "15.0.56.2834");
 	ok = strcmp(raw, "NOTE: Intel ME is ON, firmware 15.0.56.2834: "
 	    "Intel's own computer in the chipset, under the OS and the IOMMU. "

@@ -15,48 +15,45 @@
  */
 
 /*
- * test_wl_screen -- dom0's link to the screen VM (bin/swm-wl/wl_screen.c,
- * doc/design-gfx-all-vm.md, decisions 4, 5, 7 and 10), the real code
- * against a fake screen on its bus, a fake vmm-gfx on its import and
- * frame channels, and a fake output whose primary plane offers LINEAR
- * and X tiling, whose tests the test refuses at will, and whose flips
- * the test makes.  The screen's frames are i915 buffers dom0's own
- * fbuf_make makes on this box's render node; with none, those legs
- * skip.
+ * test_wl_screen -- dom0's link to the screen VM (bin/swm-wl/wl_screen.c),
+ * the real code against a fake screen on its bus, a fake vmm-gfx on its
+ * import and frame channels, and a fake output whose primary plane offers
+ * LINEAR and X tiling, whose tests the test refuses at will, and whose
+ * flips the test makes.  The screen's frames are i915 buffers dom0's own
+ * fbuf_make makes on this box's render node; with none, those legs skip.
  *
- * The sources: the three ends and the handshake make the link;
- * an output's epoch comes first, with the plane's modifiers; a session's
+ * The sources: the three ends and the handshake make the link; an
+ * output's epoch comes first, with the plane's modifiers; a session's
  * dma-buf (a udmabuf) is imported, IMPORT with the buffer and its size,
  * and named by SRC_ADD only once vmm-gfx holds it; one SCENE in flight;
  * nothing changed, no SCENE; a buffer gone, SRC_DROP and DROP; gone
  * while its IMPORT is out, its DROP at the reply; a refused IMPORT keeps
  * its item out.
  *
- * The frames: a BUF_ADD with its buffer, or by resource id
- * EXPORTed by vmm-gfx, passes fbuf_check; its BUF_FRAME, ready, is
- * committed at once, its modifier's first commit tested, the wait a
- * timeline point already signaled; a frame shown while a flip is
- * pending waits for the flip; the buffer the flip left is released; no
- * SCENE while dom0's frame is up, and the last frame committed again
- * after; a modifier the plane refuses is left out of a new epoch, and
- * with LINEAR refused the screen has ended for the output.
+ * The frames: a BUF_ADD with its buffer, or by resource id EXPORTed by
+ * vmm-gfx, passes fbuf_check; its BUF_FRAME, ready, is committed at
+ * once, its modifier's first commit tested, the wait a timeline point
+ * already signaled; a frame shown while a flip is pending waits for
+ * the flip; the buffer the flip left is released; no SCENE while
+ * dom0's frame is up, and the last frame committed again after; a
+ * modifier the plane refuses is left out of a new epoch, and with
+ * LINEAR refused the screen has ended for the output.
  *
- * The modesets: with the screen's frame on the output a
- * modeset is held, the scene draws it, and it goes once that frame has
- * flipped; another mode is a new epoch, the last one's frames not
- * shown, and with no frame in a second the scene draws the output.
+ * The modesets: with the screen's frame on the output a modeset is
+ * held, the scene draws it, and it goes once that frame has flipped;
+ * another mode is a new epoch, the last one's frames not shown, and
+ * with no frame in a second the scene draws the output.
  *
- * Decision 17: a given buffer over the output whole, alone, is
- * committed by dom0 with no SCENE; one moved, or not given, is in the
- * SCENE; one whose modifier the plane refuses, from then on too.  A
- * frame
- * that fails fbuf_check, a BUF_FRAME with no SCENE in flight and a
- * reply to no IMPORT each close the link; a BUF_FRAME of no buffer held
- * is dropped; a new start's ids start over.  A window's new buffer: no
- * SCENE without it while its IMPORT is out, then one with it whole; an
- * IMPORT unanswered in a second ends the screen.  A buffer of pixels is
- * copied into a dumb buffer of dom0's: on the host's i915 card only
- * with -c, which opens it.
+ * A given buffer over the output whole, alone, is committed by dom0
+ * with no SCENE; one moved, or not given, is in the SCENE; one whose
+ * modifier the plane refuses, from then on too.  A frame that fails
+ * fbuf_check, a BUF_FRAME with no SCENE in flight and a reply to no
+ * IMPORT each close the link; a BUF_FRAME of no buffer held is dropped;
+ * a new start's ids start over.  A window's new buffer: no SCENE
+ * without it while its IMPORT is out, then one with it whole; an IMPORT
+ * unanswered in a second ends the screen.  A buffer of pixels is copied
+ * into a dumb buffer of dom0's: on this box's i915 card only with -c,
+ * which opens it.
  */
 
 #include <sys/ioctl.h>
@@ -154,7 +151,7 @@ session_bus_offer_changed(void)
 	offer_calls++;
 }
 
-/* Step 2's allow list: the one buffer the test says dom0 gave. */
+/* The allow list: the one buffer the test says dom0 gave. */
 static struct wlr_buffer	*given;
 
 const struct bus_session *
@@ -849,7 +846,8 @@ test_sources(int card)
 	/*
 	 * The buffer gone, then another output's first SCENE: the first
 	 * output's last SCENE still held the node, which is never read
-	 * again (on a Rocket Lake desktop, the end's windows destroyed, it crashed swm-wl).
+	 * again: a read of it once the end's windows are destroyed would be
+	 * a use after free in swm-wl.
 	 */
 	wlr_scene_node_destroy(&sb->node);
 	gone_sb = sb;
@@ -975,8 +973,7 @@ test_frames(void)
 		fo_flip();
 	fo_tests = fo_commits = fo_waited = 0;
 	calls = offer_calls;
-	tally_check(!screen_draws(), "up, no frame yet: the sessions copy "
-	    "(decision 19)");
+	tally_check(!screen_draws(), "up, no frame yet: the sessions copy");
 
 	/* The first frame: tested, committed at once, its wait signaled. */
 	s1 = scr_add(DRM_FORMAT_MOD_LINEAR, &k1);
@@ -1190,21 +1187,20 @@ gbuf_new(uint64_t m)
 }
 
 /*
- * Decision 17: a given buffer that covers the output whole, alone,
- * is committed by dom0 itself and no SCENE goes; one not given, or not
- * whole, goes in the SCENE; a modifier the plane refuses is the screen's
- * to draw from then on.
+ * A given buffer that covers the output whole, alone, is committed by
+ * dom0 itself and no SCENE goes; one not given, or not whole, goes in
+ * the SCENE; a modifier the plane refuses is the screen's to draw from
+ * then on.
  */
 static void
 test_direct(void)
 {
 	struct wlr_scene_buffer	*sb;
 	struct dbuf		*gb;
-	uint64_t		 t[64], seq, s1;
+	uint64_t		 t[64], seq;
 	uint32_t		 id;
 	int			 n, nfd, c0;
 
-	(void)c0;
 	if (render < 0 || (gb = gbuf_new(DRM_FORMAT_MOD_LINEAR)) == NULL) {
 		printf("  SKIP: no i915 render node: the given buffer legs\n");
 		return;
@@ -1212,7 +1208,7 @@ test_direct(void)
 	tally_check(link_up(7) == 0, "a new start");
 	frame();
 	(void)scr_drain(t, 64, NULL);
-	held = s1 = scr_add(DRM_FORMAT_MOD_LINEAR, NULL);
+	held = scr_add(DRM_FORMAT_MOD_LINEAR, NULL);
 	settle();
 	given = &gb->base;
 	sb = wlr_scene_buffer_create(desktop_tree, &gb->base);
@@ -1269,7 +1265,6 @@ test_direct(void)
 	given = NULL;
 	wlr_scene_node_destroy(&sb->node);
 	wlr_buffer_drop(&gb->base);
-	(void)s1;
 }
 
 static void
@@ -1345,8 +1340,8 @@ test_ends(void)
 
 /*
  * A window that swaps to a buffer not imported yet: the screen keeps its
- * last frame, never one without the window (a flash on a Meteor Lake laptop, each new
- * buffer's first frame), and the reply's SCENE draws it whole.
+ * last frame, never one without the window (a flash at each new buffer's
+ * first frame), and the reply's SCENE draws it whole.
  */
 static void
 test_hold(void)

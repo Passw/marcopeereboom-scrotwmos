@@ -17,17 +17,14 @@
 
 #
 # test_panel_menu.sh -- every panel on every menu: panel_name's names
-# (bin/swm-wl/wl_panel.c), each on F1's list (wl_f1.c) and with its own
-# section in doc/tabs.md; the tab row and the top line run to the last
-# of them, no bound of their own; doc/tabs.md says the keys and the row
-# run as far.
+# (bin/swm-wl/wl_panel.c), each on F1's list (wl_f1.c); the tab row and
+# the top line run to the last of them, no bound of their own.
 #
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/bin/swm-wl/wl_panel.c"
-D="$ROOT/doc/tabs.md"
 F1="$ROOT/bin/swm-wl/wl_f1.c"
-PLAN=8
+PLAN=5
 . "$ROOT/regress/tally.sh"
 
 echo "=== each panel on each menu ==="
@@ -49,15 +46,6 @@ done
 [ -z "$miss" ] && pass "F1's list has each panel" ||
     fail "F1's list wants:$miss"
 
-miss=
-i=0
-for n in $names; do
-	i=$((i + 1))
-	grep -q "^## F$i $n" "$D" || miss="$miss F$i"
-done
-[ -z "$miss" ] && pass "doc/tabs.md has a section for each panel" ||
-    fail "doc/tabs.md wants a section for:$miss"
-
 # No other bound: the row and the top line run to PANEL_LAST.
 [ "$(grep -c 'i <= PANEL_LAST' "$W")" = 2 ] &&
     pass "the tab row runs to PANEL_LAST, its fit and its draw" ||
@@ -65,10 +53,4 @@ done
 grep -q 'panel_open <= PANEL_LAST ?' "$W" &&
     pass "the top line names every panel" ||
     fail "the top line has a bound of its own"
-grep -q "the tab row, F1 to F$last," "$D" &&
-    pass "doc/tabs.md: the tab row, F1 to F$last" ||
-    fail "doc/tabs.md's tab row is not F1 to F$last"
-grep -q "\`MOD+F1\` through \`MOD+F$last\`" "$D" &&
-    pass "doc/tabs.md: the keys, to MOD+F$last" ||
-    fail "doc/tabs.md's keys do not run to MOD+F$last"
 tally_done

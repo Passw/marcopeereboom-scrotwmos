@@ -18,10 +18,9 @@
 #define _MON_GFX_H_
 
 /*
- * mon_gfx -- the monitor's book for one VM's vmm-gfx
- * (doc/design-vmm-gfx.md, "How it starts", "When vmm-gfx ends"): its
- * config, the start order, the end pipe, the reap and the alert's rule.
- * The monitor's loop polls the end pipe and reaps; this decides.
+ * mon_gfx -- the monitor's book for one VM's vmm-gfx: its config, the
+ * start order, the end pipe, the reap and the alert's rule.  The
+ * monitor's loop polls the end pipe and reaps; this decides.
  */
 
 #include <sys/types.h>
@@ -41,8 +40,7 @@ struct session_config;
 
 /*
  * vmm-gfx's tasks, its pids.max: four times the most the measure saw,
- * 22 on Venus (5 on native context), a multiple of 64 above it
- * (doc/design-vmm-gfx.md, "Bounds").
+ * 22 on Venus (5 on native context), a multiple of 64 above it.
  */
 #define GFX_PIDS_MAX	128
 
@@ -134,8 +132,8 @@ void	mon_gfx_kill(struct mon_gfx *g);
 void	mon_gfx_end_event(struct mon_gfx *g);
 
 /*
- * A client of the gfx VM (doc/design-gfx-vm.md, "The client's side"):
- * no vmm-gfx of its own, its end pipe's read end alone, end.
+ * A client of the gfx VM: no vmm-gfx of its own, its end pipe's read end
+ * alone, end.
  */
 void	mon_gfx_client(struct mon_gfx *g, int end);
 /*
@@ -169,8 +167,8 @@ int	mon_gfx_busy(const struct mon_gfx *g);
  * Whether vmm-gfx's cgroup goes now, said once: vmm-gfx was launched and
  * is reaped, and its VMM is no longer active (vm_active 0).  The blobs
  * the VMM still maps after vmm-gfx's end stay charged to that cgroup, in
- * its memory.current and under its memory.max, until the VMM's reap
- * (doc/design-vmm-gfx.md, "When vmm-gfx ends").  1 or 0.
+ * its memory.current and under its memory.max, until the VMM's reap.  1
+ * or 0.
  */
 int	mon_gfx_cgroup_ends(struct mon_gfx *g, int vm_active);
 

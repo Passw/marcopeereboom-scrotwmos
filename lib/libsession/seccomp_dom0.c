@@ -23,15 +23,14 @@
  * musl never calls it); io_uring.  The monitor makes the mounts and the
  * namespaces, never this process.
  *
- * And its DRM call list (doc/design-gfx-all-vm.md, Rule 1): it draws with
- * the CPU alone, so of DRM's ioctls it keeps KMS, dumb buffers, PRIME,
- * timelines, a handle's close, the device's version and capabilities,
- * the master, and its leases (wlroots' allocator opens the card again
- * as an empty lease); of i915's, GEM_CREATE, for the buffers it gives
- * sessions (decision 16), and GETPARAM, which reads whether the GPU
- * shares the CPU's last-level cache (decision 20).  Any other DRM ioctl,
- * a GPU context's or a batch's among them, kills it: no code of its own
- * makes one.
+ * And its DRM call list: it draws with the CPU alone, so of DRM's
+ * ioctls it keeps KMS, dumb buffers, PRIME, timelines, a handle's
+ * close, the device's version and capabilities, the master, and its
+ * leases (wlroots' allocator opens the card again as an empty lease);
+ * of i915's, GEM_CREATE, for the buffers it gives sessions, and
+ * GETPARAM, which reads whether the GPU shares the CPU's last-level
+ * cache.  Any other DRM ioctl, a GPU context's or a batch's among them,
+ * kills it: no code of its own makes one.
  */
 
 #include "lib/libsession/seccomp.h"

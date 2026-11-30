@@ -14,8 +14,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# swm-tt -- ttvm's /init (doc/design-timemachine-place.md,
-# "ttvm"); static, for its initramfs
+# swm-tt -- ttvm's /init; static, for its initramfs
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)

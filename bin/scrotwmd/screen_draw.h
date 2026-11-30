@@ -18,12 +18,12 @@
 #define _SCREEN_DRAW_H_
 
 /*
- * The screen's scene executor (doc/design-gfx-all-vm.md,
- * decision 4): the sources dom0 names, each one texture, and each
- * output's frame, its SCENE_ITEMS gathered in order and drawn at its
- * SCENE with wlroots' render pass.  No bus and no GPU of its own: the
- * screen (screen.c) reads the messages and owns the buffers drawn into;
- * test_screen_draw runs it on wlroots' pixman renderer.
+ * The screen's scene executor: the sources dom0 names, each one
+ * texture, and each output's frame, its SCENE_ITEMS gathered in order
+ * and drawn at its SCENE with wlroots' render pass.  No bus and no GPU
+ * of its own: the screen (screen.c) reads the messages and owns the
+ * buffers drawn into; test_screen_draw runs it on wlroots' pixman
+ * renderer.
  *
  * Every message is checked whole before anything is kept: its fields
  * (bus_msg_validate_*), then what it names against what is held.  A

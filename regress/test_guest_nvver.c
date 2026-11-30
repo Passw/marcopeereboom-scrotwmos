@@ -16,21 +16,19 @@
 
 
 /*
- * test_guest_nvver -- PID 1's part of NVIDIA's stack (guest_nv.c,
- * doc/design-vfio-copyout.md) on fakes in a temporary directory:
- * a proc with the driver's version, devices and GPUs; roots with and
- * without NVIDIA's libraries and the firmware.  The compositor taken
- * only as a regular file; the version found, the library of another
- * version, the library behind a link, the firmware missing, no driver:
- * each with its one line; the device files from the major in devices,
- * one for each GPU beside the control and modeset nodes; and, as root,
- * those made as character devices, 0600, the user's, one already there
- * kept, another device refused.  The compositor's libraries: this test
- * loads, and its copy that needs a library no root has does not, with
- * its one line.  nouveau: a root without NVIDIA's libraries and with
- * NVK; the GPU moved to it in a fake sysfs, the order of the writes, one
- * already there left alone, a card that does not take it said, another
- * vendor's device not touched.
+ * test_guest_nvver -- PID 1's part of NVIDIA's stack (guest_nv.c) on fakes in
+ * a temporary directory: a proc with the driver's version, devices and GPUs;
+ * roots with and without NVIDIA's libraries and the firmware.  The compositor
+ * taken only as a regular file; the version found, the library of another
+ * version, the library behind a link, the firmware missing, no driver: each
+ * with its one line; the device files from the major in devices, one for each
+ * GPU beside the control and modeset nodes; and, as root, those made as
+ * character devices, 0600, the user's, one already there kept, another device
+ * refused.  The compositor's libraries: this test loads, and its copy that
+ * needs a library no root has does not, with its one line.  nouveau: a root
+ * without NVIDIA's libraries and with NVK; the GPU moved to it in a fake
+ * sysfs, the order of the writes, one already there left alone, a card that
+ * does not take it said, another vendor's device not touched.
  */
 
 #include "bin/scrotwmd/guest.h"

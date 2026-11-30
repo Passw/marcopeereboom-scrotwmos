@@ -18,15 +18,14 @@
 #define _MON_PLACE_H_
 
 /*
- * mon_place -- the copy child's work (doc/design-timemachine-place.md,
- * "Copying", "The scrub"): one copy of a home's newest point to its
- * backup place, or one scrub of the place's newest copy, over ttvm's
- * bus the caller started.  No master: the place's keys and the
+ * mon_place -- the copy child's work: one copy of a home's newest point
+ * to its backup place, or one scrub of the place's newest copy, over
+ * ttvm's bus the caller started.  No master: the place's keys and the
  * anchor's fields come in the job, the new anchor's go back in the
  * result, which the monitor merges into the world's record after the
- * child is reaped (D21).  Every byte from the VM is untrusted: a copy
- * counts only when its manifest opens; a base only when its sealed
- * manifest is the one the record names.
+ * child is reaped.  Every byte from the VM is untrusted: a copy counts
+ * only when its manifest opens; a base only when its sealed manifest is
+ * the one the record names.
  */
 
 #include <stddef.h>
@@ -62,7 +61,7 @@
 
 /* The world's share's directory in its session's on the place. */
 #define PLACE_SHARE_DIR		"share"
-/* A container session's root's, beside it (design-points-later.md, D). */
+/* A container session's root's, beside it. */
 #define PLACE_ROOT_DIR		"root"
 
 struct place_job {
@@ -96,9 +95,9 @@ struct place_job {
 	int			keys_fd;
 	char			path[SESSION_NAME_MAX];
 	/*
-	 * The world's file (doc/design-points-later.md, F), sealed in the
-	 * monitor, which holds the master: put as w1 then w0 beside the
-	 * headers, each read back.  All zeros: none, nothing put.
+	 * The world's file, sealed in the monitor, which holds the
+	 * master: put as w1 then w0 beside the headers, each read back.
+	 * All zeros: none, nothing put.
 	 */
 	uint8_t			world[KEYS_WORLD_LEN];
 };
@@ -124,7 +123,7 @@ struct place_out {
  * One job, over vm (attached, its place's disk and the point its own):
  * MOUNT; h0 and h1 read back and held to the record's header, each not
  * it written again from it, h1 before h0, and read back (a password
- * change pending: its new header so, D19); then the copy or the scrub;
+ * change pending: its new header so); then the copy or the scrub;
  * DONE.  A
  * make's (F11): the disk's one file system mounted at its root, its
  * headers fetched and sent to the key child on keys_fd, and its verdict
@@ -162,8 +161,8 @@ int	place_hdr_pick(const struct place_seen *s, const char *pass,
 	    struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN]);
 
 /*
- * A place directory's world files, w0 and w1 (doc/design-points-later.md,
- * F), as GET gives them, untrusted, as place_seen holds h0 and h1.
+ * A place directory's world files, w0 and w1, as GET gives them,
+ * untrusted, as place_seen holds h0 and h1.
  * place_world_fetch: 0, or -1 no answer.  place_world_pick: the newer
  * of the two that opens under home (the header's key) or, home NULL,
  * phrase (keys_phrase_key), its body a world's state: the master into
@@ -308,10 +307,10 @@ int	place_cage(void);
 
 /*
  * A copy's anchor moved, by the job's caller once it is reaped (the
- * copy child holds no store): the point (point_fd, the one the
- * copy took) cloned to <anchor>.new in store_fd, fsynced, renamed over
+ * copy child holds no store): the point (point_fd, the one the copy
+ * took) cloned to <anchor>.new in store_fd, fsynced, renamed over
  * anchor, the store fsynced; a's inode, birth and size the new anchor's.
- * Then the record (D21).  0, or -1.
+ * Then the record.  0, or -1.
  */
 int	place_anchor_move(int store_fd, const char *anchor, int point_fd,
 	    struct keys_place_anchor *a);
@@ -324,14 +323,14 @@ void	place_anchor_end(struct place_out *o, int moved);
 /*
  * A place record (keys.h, KEYS_PLACE_REC_LEN) in the file name beneath
  * dirfd, sealed under master with name bound: a session's, name
- * PLACE_REC under keys_tt_master (doc/design-libtt.md), or the flat
- * store's one, its blob name under the world's.  The load: 0 with r's
- * kind not KEYS_PLACE_NONE, 1 for "none" or no file, -1 for one that
- * read and does not open, -2 for one that does not read; r zeroed but
- * for a none's flags.  A version 1 record reads with the default
- * settings.  The store: a new file, fsynced, renamed over name, dirfd
- * fsynced; one there that read and does not open renamed to name and
- * ".bad" first (the last one kept).  0, or -1.
+ * PLACE_REC under keys_tt_master, or the flat store's one, its blob
+ * name under the world's.  The load: 0 with r's kind not
+ * KEYS_PLACE_NONE, 1 for "none" or no file, -1 for one that read and
+ * does not open, -2 for one that does not read; r zeroed but for a
+ * none's flags.  A version 1 record reads with the default settings.
+ * The store: a new file, fsynced, renamed over name, dirfd fsynced;
+ * one there that read and does not open renamed to name and ".bad"
+ * first (the last one kept).  0, or -1.
  */
 #define PLACE_REC	"record"
 int	place_rec_load(int dirfd, const char *name, const uint8_t *master,
@@ -339,7 +338,7 @@ int	place_rec_load(int dirfd, const char *name, const uint8_t *master,
 int	place_rec_store(int dirfd, const char *name, const uint8_t *master,
 	    const struct keys_place_rec *r);
 /*
- * The world's record of parts 1 and 2, name in storefd under master: its
+ * The world's record of the flat store, name in storefd under master: its
  * place and F11's switch moved into a session's directory dirfd as
  * PLACE_REC under tt_master, then the world's written again with its
  * settings (F12) and its Wi-Fi networks (F5) alone.  Written there and
@@ -349,11 +348,11 @@ int	place_rec_store(int dirfd, const char *name, const uint8_t *master,
 int	place_rec_move(int storefd, const char *name, const uint8_t *master,
 	    int dirfd, const uint8_t *tt_master);
 /*
- * A session's directory on a place (doc/design-libtt.md): the session's
- * name beneath path ("ab" under "", "backups/ab" under "backups/"), into
- * out, in plain words a person reads in a crisis.  F11's make and
- * swmtool place init make it; the record's address names it.  0, or -1
- * on a name session_name_valid refuses or no room.
+ * A session's directory on a place: the session's name beneath path
+ * ("ab" under "", "backups/ab" under "backups/"), into out, in plain
+ * words a person reads in a crisis.  F11's make and swmtool place init
+ * make it; the record's address names it.  0, or -1 on a name
+ * session_name_valid refuses or no room.
  */
 int	place_sess_path(const char *path, const char *sess, char *out,
 	    size_t len);

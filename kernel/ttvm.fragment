@@ -1,10 +1,9 @@
-# ttvm (doc/design-timemachine-place.md, "ttvm"):
-# guest-std (guest-std.fragment, merged first) with the file systems a
-# backup place may have, less what the backup does not need.  A symbol
-# stated here wins over guest-std's (kconfig_check checks this line,
-# not guest-std's).  Its initramfs is one program, the static swm-tt
-# as /init: no agent, no shell.  It mounts the place, a file system
-# someone else made, so its parsers run here and never in dom0.
+# ttvm, time travel's VM: guest-std (guest-std.fragment, merged first)
+# with the file systems a backup place may have, less what the backup does
+# not need.  A symbol stated here wins over guest-std's (kconfig_check
+# checks this line, not guest-std's).  Its initramfs is one program,
+# the static swm-tt as /init: no agent, no shell.  It mounts the place, a
+# file system someone else made, so its parsers run here and never in dom0.
 
 # The place's file systems: the ones that keep holes, a punch and a link
 # (the probe's), XFS and btrfs with reflink; and the partition tables a
@@ -20,10 +19,10 @@ CONFIG_EFI_PARTITION=y
 # The disks: the place's (-b) and the point read-only (-r), virtio both.
 CONFIG_VIRTIO_BLK=y
 
-# An NFS or SMB target (doc/design-timemachine-place.md, "ttvm"): the
-# kernel's own clients, mounted by mount(2), no helper.  NFS
-# 4.2 has the probe's holes, punch, SEEK_DATA and clone; SMB 3.1.1 its
-# own.  The NIC is guest-std's virtio-net, its address the kernel's ip=.
+# An NFS or SMB target: the kernel's own clients, mounted by mount(2),
+# no helper.  NFS 4.2 has the probe's holes, punch, SEEK_DATA and clone;
+# SMB 3.1.1 its own.  The NIC is guest-std's virtio-net, its address the
+# kernel's ip=.
 CONFIG_NETWORK_FILESYSTEMS=y
 CONFIG_NFS_FS=y
 CONFIG_NFS_V4=y

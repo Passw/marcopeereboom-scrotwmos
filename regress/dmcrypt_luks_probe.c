@@ -15,7 +15,7 @@
  */
 
 /*
- * dmcrypt_luks_probe -- the interop half of the M7 crypto proof.  The dom0
+ * dmcrypt_luks_probe -- the interop half of the crypto proof.  The dom0
  * opens a session image LUKS2-formatted by the installer/rescue (cryptsetup)
  * WITHOUT cryptsetup, purely by mapping the data area past the header with the
  * volume key at DMCRYPT_LUKS2_OFFSET_SECTORS (dmcrypt.c, ioctl-only).  This

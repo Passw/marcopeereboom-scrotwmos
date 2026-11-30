@@ -31,19 +31,18 @@
 # swm-wl itself does not composite headless (no VT/DRM to observe
 # here); that is proven on real glass, not in this test.
 #
-# Test box only: root, the Void toolchain, a repo, /dev/kvm and the edk2
+# Needs root, the Void toolchain, a repo, /dev/kvm and the edk2
 # firmware -- each a clean skip when absent.
 #
-# With swtpm, a second install, tpm = yes, boots under a TPM
-# (doc/design-byol-tpm.md): the first boot asks the password and says
-# why, and the box seals; the next boots asks nothing, its session
-# locked, and the booted system cannot unseal (the stub's cap); a
-# changed command line on the ESP is refused by the TPM, the password
-# asked, the session not locked and the unseal still refused, and the
-# box does not seal it (not the root's); the command line put back, the
-# boot after asks nothing again.  A check service
-# put in the root (check_lay) says the session's lock and the unseal
-# (tpm_unseal) on the serial console.
+# With swtpm, a second install, tpm = yes, boots under a TPM: the
+# first boot asks the password and says why, and the box seals; the
+# next boots asks nothing, its session locked, and the booted system
+# cannot unseal (the stub's cap); a changed command line on the ESP is
+# refused by the TPM, the password asked, the session not locked and
+# the unseal still refused, and the box does not seal it (not the
+# root's); the command line put back, the boot after asks nothing
+# again.  A check service put in the root (check_lay) says the
+# session's lock and the unseal (tpm_unseal) on the serial console.
 #
 # Then D on that box, the TPM and the password: swmtool preboot tpm
 # password, run on the box, shows the recovery phrase and takes it back;
@@ -345,12 +344,11 @@ grep -aq "$WANT" "$RLOG" \
 	|| { grep -a ESPCHECK "$RLOG"; echo "    want: $WANT"; \
 	     fail "encrypted: rescue's / or /boot/efi not the pinned one"; }
 
-# Time travel's place (doc/design-byol-timetravel.md, decision 9): a
-# directory the user mounted.  A USB disk beside the box (--place), its
-# XFS a blank one, mounted at /mnt/place in the booted byol; tt on and a
-# point, tt place /mnt/place with a password from a pipe, then its first
-# copy, as tt status says.  The copy on the disk read after, from the
-# host: the root's image's copy.
+# Time travel's place: a directory the user mounted.  A USB disk beside
+# the box (--place), its XFS a blank one, mounted at /mnt/place in the
+# booted byol; tt on and a point, tt place /mnt/place with a password
+# from a pipe, then its first copy, as tt status says.  The copy on
+# the disk read after, from the host: the root's image's copy.
 cat > "$WORK/placecheck" <<'CHECK'
 #!/bin/sh
 exec > /dev/console 2>&1
@@ -423,15 +421,14 @@ mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
     fail "place: no copy on the disk, or not the root's LUKS2 image"
 sudo -n umount "$PMNT" 2>/dev/null
 
-# Restore (decision 10): a new disk, its root the place's copy, read on
-# the host by its place child (restore = the directory the place is
-# mounted at, root's, in /run: a path no other user owns or writes),
-# booted through the stub: its root the first one's, by the UUID the
-# first one's check says.  The place a disk not the new store's: the
-# place disk's files copied to an XFS on a brd RAM disk.  Its image is a
-# file on the disk the new store's image is on, which the place child
-# refuses ("on the disk the store is on"), as it would a real place
-# there.
+# Restore: a new disk, its root the place's copy, read on the host by
+# its place child (restore = the directory the place is mounted at,
+# root's, in /run: a path no other user owns or writes), booted through
+# the stub: its root the first one's, by the UUID the first one's check
+# says.  The place a disk not the new store's: the place disk's files
+# copied to an XFS on a brd RAM disk.  Its image is a file on the disk
+# the new store's image is on, which the place child refuses ("on the
+# disk the store is on"), as it would a real place there.
 _rh=$(sed -n \
     's/.*PLACECHECK place: dir .*, newest copy \([0-9TZ]*\).*/\1/p' \
     "$PLOG" | tail -n 1)
@@ -931,8 +928,5 @@ else
 	    { tpm_said b2; fail "d: after password off (rc=$TRC)"; }
 fi
 
-# Not handled (doc/design-byol-timetravel.md, "The tools"): the
-# disk key's rotation.  The restored box still opens by the old box's
-# key; no leg asserts a new one yet.
-echo "NOT TESTED: the disk key's rotation: the restored box keeps the old key"
+# XXX no leg rotates the disk key: the restored box keeps the old key.
 tally_done

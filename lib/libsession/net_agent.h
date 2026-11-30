@@ -120,7 +120,7 @@ int	net_agent_port_serve(int fd, int s, const char *lower,
 	    uint32_t *op, uint32_t *tag);
 
 /*
- * A record from the time socket (3d: swm-ntp's, n bytes of buf as read):
+ * A record from the time socket (swm-ntp's, n bytes of buf as read):
  * a struct bus_net_time that bus_msg_validate_net_time takes, put in
  * *out as the NET_TIME to send, for a compositor at minor 3 or more.  1
  * when *out is to be sent; 0 when nothing is -- a record of another

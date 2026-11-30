@@ -15,14 +15,14 @@
  */
 
 /*
- * trunk_echo -- a test gfx VM's /init (doc/design-gfx-vm.md, decision
- * 19): static, alone in its initramfs, never in a signed image.  It
- * reads the trunk, /dev/vport0p2, record by record, and answers each
- * wire message as a fake vmm-gfx does (trunk_answer.h), under the
- * record's tag.  The answers to what one wake reads go back in one
- * write, BATCH reads at most: a write is an exit, and one a record would
- * cost the trunk more than the records; an answer held longer would cost
- * a client its latency under another's flood.  It says on the console
+ * trunk_echo -- a test gfx VM's /init: static, alone in its initramfs,
+ * never in a signed image.  It reads the trunk, /dev/vport0p2, record
+ * by record, and answers each wire message as a fake vmm-gfx does
+ * (trunk_answer.h), under the record's tag.  The answers to what one
+ * wake reads go back in one write, BATCH reads at most: a write is an
+ * exit, and one a record would cost the trunk more than the records;
+ * an answer held longer would cost a client its latency under another's
+ * flood.  It says on the console
  *
  *	trunk_echo: ready
  *	trunk_echo: ADD tag T slot S

@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # test_handoff_boot.sh -- the GPU hand-off in nested QEMU (make
-# check-handoff; doc/design-gpu-handoff.md, "Tests").
+# check-handoff).
 # L1 is QEMU q35 with an emulated Intel IOMMU, interrupt remapping on,
 # and our host kernel's config; its /init is regress/handoff_drive.c,
 # linked with the test build's GPU rows (gpu.c, GPU_TEST_ROWS), which
@@ -63,8 +63,8 @@
 #
 # Needs QEMU, nested KVM, cpio, signify and swm-vmm.  make check-handoff
 # builds first what it boots (the top Makefile's nested builds): L1's
-# and L2's kernels, handoff_drive and mkrom; two kernels, minutes.  Not in check-all.  Runs on a Rocket Lake desktop, and on a Meteor Lake laptop with the owner
-# told first.
+# and L2's kernels, handoff_drive and mkrom; two kernels, minutes.  Not in
+# check-all.
 #
 # usage: sh regress/test_handoff_boot.sh <nested dir> <out dir>
 #     <build dir>

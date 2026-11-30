@@ -25,9 +25,9 @@
  *
  * The VMM never enters this namespace: it is handed the tap fd, which
  * works across the netns boundary, and shuttles frames on it while the
- * host kernel routes and (a later unit) masquerades.  This is only the
- * device end: the tap, its host address, and IP forwarding.  NAT and
- * the config/argv wiring are separate units.
+ * host kernel routes and masquerades.  This is only the device end:
+ * the tap, its host address, and IP forwarding.  NAT and the
+ * config/argv wiring are elsewhere.
  *
  * A byol container has no VMM to read a tap: its link is a veth pair,
  * the host end named and addressed as the tap would be, so every rule
@@ -276,11 +276,10 @@ int	net_route_default(int s, const char *dev, uint32_t gw, int metric);
  * device <lower>.<tag> with the tag's gateway, net_tap_plan(tag)'s host end,
  * up -- all or nothing: a port it could not finish is taken down again; and
  * net_port_down for its DEL -- the device removed, which takes its
- * address, routes and neighbours before it returns, so nothing keyed on
- * the tag is left while the net VM has no conntrack (stage 3's flush
- * goes here).  Each 0, or -1 with errno: EINVAL a tag outside
- * BUS_NET_TAG_MIN..MAX; ENODEV from net_port_down for a tag with no
- * device.  Need CAP_NET_ADMIN and 802.1Q.
+ * address, routes and neighbours before it returns; the tag's conntrack
+ * is PID 1's to flush (net_nat_ct_flush).  Each 0, or -1 with errno: EINVAL
+ * a tag outside BUS_NET_TAG_MIN..MAX; ENODEV from net_port_down for a tag
+ * with no device.  Need CAP_NET_ADMIN and 802.1Q.
  */
 int	net_port_policy(void);
 int	net_port_up(int s, const char *lower, uint32_t tag);

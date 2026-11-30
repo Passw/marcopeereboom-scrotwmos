@@ -90,15 +90,14 @@ $(B)/wl_panel.o: $(call value_file,$(B)/.date,DATE_FLAGS)
 # --- the dom0 compositor: static, minimal wlroots --------------------------
 # mk/agent.mk FLAVOR=dom0 builds the static stack (drm+libinput backends,
 # libseat client-only, no vulkan/xwayland) into DOM0_PREFIX, and wlroots
-# again with no renderer and no allocator named into DOM0_WLR
-# (doc/design-gfx-all-vm.md, decision 19): pixman, dumb buffers and shared
-# memory alone, no EGL, GBM or GLES2, so no Mesa.  pkg-config reads
-# DOM0_WLR first: this target links swm-wl against that wlroots and the
-# stack's other archives, with the XWayland stub (wl_xwayland_stub.c) and
-# no fontconfig/xcb -- the dom0 has no gbm probe (it refuses
-# linux-dmabuf), wl_bar.c is freetype-only, and main.c/wl.h are X11-free.
-# Fully static: libudev is libudev-zero (static, daemonless, built into
-# the prefix by mk/agent.mk), so libinput/wlroots link libudev.a and the
+# again with no renderer and no allocator named into DOM0_WLR: pixman,
+# dumb buffers and shared memory alone, no EGL, GBM or GLES2, so no Mesa.
+# pkg-config reads DOM0_WLR first: this target links swm-wl against that
+# wlroots and the stack's other archives, with the XWayland stub
+# (wl_xwayland_stub.c) and no fontconfig/xcb -- the dom0 has no gbm probe (it
+# refuses linux-dmabuf), wl_bar.c is freetype-only, and main.c/wl.h are
+# X11-free.  Fully static: libudev is libudev-zero (static, daemonless, built
+# into the prefix by mk/agent.mk), so libinput/wlroots link libudev.a and the
 # -static-pie link below leaves NO interpreter and NO DT_NEEDED -- one
 # binary, the initramfs-as-OS TCB -- and is loaded at a random address.
 # The prefix is DOM0's, the root's, every tree's (the top Makefile

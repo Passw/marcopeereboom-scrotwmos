@@ -18,13 +18,13 @@
 
 # repo_reachable: the install's repo ($MIRROR, else the installer's
 # default) serves this arch's index.  xbps-install -S cannot say: it exits
-# 0 when the fetch fails, so in a box with no network (runbox) the suite
-# ran and failed at the install instead of skipping.  The index is fetched
-# into a directory of our own and removed with what a cut fetch left
-# there: xbps-fetch -o renames its file over the path, so -o /dev/null
-# would replace the device.  A network that drops the packets fails the
-# probe after REPO_CHECK_TIMEOUT seconds instead of hanging it; no
-# xbps-fetch is said, not taken for no network.
+# 0 when the fetch fails, so in a box with no network the suite ran and
+# failed at the install instead of skipping.  The index is fetched into a
+# directory of our own and removed with what a cut fetch left there:
+# xbps-fetch -o renames its file over the path, so -o /dev/null would
+# replace the device.  A network that drops the packets fails the probe
+# after REPO_CHECK_TIMEOUT seconds instead of hanging it; no xbps-fetch is
+# said, not taken for no network.
 repo_reachable() {
 	_repo=${MIRROR:-https://repo-fastly.voidlinux.org/current}
 	_idx="$(uname -m)-repodata"

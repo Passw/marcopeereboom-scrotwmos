@@ -59,7 +59,7 @@
 /*
  * A 3D GPU path maps host blobs into the guest (virtio_gpu.c), and two
  * of KVM's default behaviours go against it, so they are turned off
- * before any vcpu (doc/design-vmm-gfx.md, "KVM's quirks").
+ * before any vcpu.
  * IGNORE_GUEST_PAT: EPT maps guest memory write-back whatever the guest's
  * PAT asks, and a blob the guest maps write-combined for a GPU that does
  * not snoop the CPU's caches would leave data there; KVM offers to turn
@@ -261,8 +261,8 @@ read_in(int fd, const char *what, uint8_t *dst, size_t len)
  * opened and hashed itself.  Held as soon as the file is read, before
  * a byte of it is parsed, so a file that is not the one expected
  * never reaches the header code.  hex gets the digest, for the record.
- * A 27.5 MB kernel reads and hashes in 0.095 s (an i5-11400, -O2,
- * 0.37 s unoptimised); past 0.1 s, SHA-NI does it in 0.02.
+ * A 27.5 MB kernel reads and hashes in about 0.095 s at -O2 (0.37 s
+ * unoptimized); past 0.1 s, SHA-NI does it in 0.02 s.
  */
 static int
 vouched(const char *what, const uint8_t *buf, size_t len, const char *expect,

@@ -15,8 +15,7 @@
  */
 
 /*
- * test_gpu_rom -- a held GPU's ROM record and note
- * (doc/design-gpu-handoff.md, "The record", "The note"):
+ * test_gpu_rom -- a held GPU's ROM record and note:
  * lib/libsession/gpu_rom.c.  The plaintexts built and parsed, and each
  * field that breaks them; sealed and opened with a test master in a
  * scratch directory: no file, a file that does not open, a short file,
@@ -160,7 +159,6 @@ test_reader(void)
 	uint8_t			pt[GPU_ROM_REC_LEN];
 	char			name[KEYS_BLOB_NAME_LEN + 1];
 	char			oname[KEYS_BLOB_NAME_LEN + 1];
-	char			id[GPU_ROM_ID_LEN];
 	struct gpu_rom_rec	r, got;
 	struct gpu_rom_note	n, ngot;
 	size_t			len;
@@ -228,7 +226,6 @@ test_reader(void)
 	tally_check(gpu_rom_rec_read(dfd, master, &ada, &got) == 1,
 	    "a note is no record");
 	(void)unlinkat(dfd, name, 0);
-	(void)gpu_rom_ident(&ada, id, sizeof(id));
 	(void)close(dfd);
 	(void)rmdir(dir);
 }
@@ -576,9 +573,8 @@ test_judge(void)
 }
 
 /*
- * Approved at install (doc/design-nic-measure.md, "At install"): each
- * record keeps its how, F9 says it, GPU_ROMS carries it; another how,
- * or the wire's pad set, refused.
+ * Approved at install: each record keeps its how, F9 says it, GPU_ROMS
+ * carries it; another how, or the wire's pad set, refused.
  */
 static void
 test_install(void)

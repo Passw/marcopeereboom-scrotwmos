@@ -270,7 +270,7 @@ test_checks(void)
 	tally_check(!mon_sync_comp_valid(&r, 5), "comp: DEL with a descriptor");
 	r = rec(MON_SYNC_TRUNK, 0, 0, 0);
 	tally_check(!mon_sync_comp_valid(&r, 5), "comp: generation 0");
-	/* The screen's three ends (doc/design-gfx-all-vm.md). */
+	/* The screen's three ends. */
 	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_BUS, 0);
 	tally_check(mon_sync_comp_valid(&r, 5) && !mon_sync_comp_valid(&r,
 	    -1) &&

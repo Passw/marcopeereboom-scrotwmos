@@ -1137,9 +1137,9 @@ net_nat_ensure(const char *ports, const char *oif)
 
 	/*
 	 * The lease's chains, made here and never flushed here, so a launch
-	 * keeps what net_nat_lease last put there: masq, which
-	 * postrouting jumps to -- the masquerade, out the lease's NIC -- and
-	 * lease, which forward does, and nowan-lease, which nowan does.
+	 * keeps what net_nat_lease last put there: masq, which postrouting
+	 * jumps to -- the masquerade, out the lease's NIC -- and lease,
+	 * which forward does, and nowan-lease, which nowan does.
 	 * Postrouting is flushed first, so its one jump is idempotent across
 	 * launches.
 	 */

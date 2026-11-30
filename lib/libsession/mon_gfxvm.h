@@ -18,11 +18,11 @@
 #define _MON_GFXVM_H_
 
 /*
- * mon_gfxvm -- the monitor's book for the gfx VM (doc/design-gfx-vm.md,
- * "The monitor: start, clients, end"), its display backend: the configs
- * of its VMM and of its slots' vmm-gfx in dom0, its start and its
- * restarts, the slots, each client's ADD and DEL, a slot's take, and its
- * end.  The monitor (privsep.c) launches, polls and reaps; this decides.
+ * mon_gfxvm -- the monitor's book for the gfx VM, its display backend:
+ * the configs of its VMM and of its slots' vmm-gfx in dom0, its start and
+ * its restarts, the slots, each client's ADD and DEL, a slot's take, and
+ * its end.  The monitor (privsep.c) launches, polls and reaps; this
+ * decides.
  */
 
 #include <sys/types.h>
@@ -37,14 +37,13 @@
 struct session_config;
 
 /*
- * The gfx VM's size (doc/design-gfx-vm.md, "Bounds"): its RAM, at most
- * VCON_MMIO_BASE's 3.25 GiB, and its VMM's own over it; its vCPUs and
- * its cpu.max, percent of one CPU; an idle slot's vmm-gfx's memory.max,
- * the share of no client.  The measure (doc/gpu.md, "The gfx VM against
- * Venus in dom0") kept them: four clients at 4K ran in this RAM, its VMM
- * at most 38 MiB over it; the role used at most 0.85 of its 4 CPUs; an
- * idle slot at most 1.7 MiB, 4.8 MiB just after its DEL.  The gfx VM's
- * own need of RAM is not measured: its VMM touches all of it.
+ * The gfx VM's size: its RAM, at most VCON_MMIO_BASE's 3.25 GiB, and its
+ * VMM's own over it; its vCPUs and its cpu.max, percent of one CPU; an
+ * idle slot's vmm-gfx's memory.max, the share of no client.  Measured:
+ * four clients at 4K ran in this RAM, its VMM at most 38 MiB over it;
+ * the role used at most 0.85 of its 4 CPUs; an idle slot at most 1.7 MiB,
+ * 4.8 MiB just after its DEL.  The gfx VM's own need of RAM is not
+ * measured: its VMM touches all of it.
  */
 #define GFXVM_RAM		(3ULL << 30)
 #define GFXVM_VMM_MEM		(64ULL << 20)
@@ -84,7 +83,7 @@ void	mon_gfxvm_init(struct mon_gfxvm *v);
  * Milliseconds until a gfx VM is due to start: 0 when due now (none
  * runs, allowed -- its row allowed and the shared paths on -- and the wait
  * over), MON_GFXVM_NOT_DUE when none will be.  So it starts with the
- * monitor, not at its first client (decision 8).
+ * monitor, not at its first client.
  */
 #define MON_GFXVM_NOT_DUE	UINT64_MAX
 uint64_t	mon_gfxvm_due_ms(const struct mon_gfxvm *v, int allowed,
@@ -104,9 +103,9 @@ int	mon_gfxvm_config(struct session_config *cfg, const char *daemon,
 /*
  * Slot slot's vmm-gfx's config into cfg, as mon_gfx_config's for a VM's,
  * on its socket end fd and frame channel end ffd: "gfxvm-slot<n>", -G nctx
- * and -S (decision 40), GFXVM_GFX_UID(slot) -- refused when a user or
- * group has it --, memory.max GFXVM_SLOT_IDLE, cpu.max GFXVM_CPU_MAX,
- * under the role's parent cgroup.  0, or -1 with why in errbuf.
+ * and -S, GFXVM_GFX_UID(slot) -- refused when a user or group has it --,
+ * memory.max GFXVM_SLOT_IDLE, cpu.max GFXVM_CPU_MAX, under the role's
+ * parent cgroup.  0, or -1 with why in errbuf.
  */
 int	mon_gfxvm_slot_config(struct session_config *cfg, int slot,
 	    const struct mon_gfx_gpu *gpu, int fd, int ffd, char *errbuf,
@@ -124,7 +123,7 @@ int	mon_gfxvm_slot_max(int slot, uint64_t bytes);
 /*
  * The role's parent cgroup's memory.max: the gfx VM's RAM and its VMM's,
  * each slot's most with a client, and VGPU_HV_SIZE a slot for the maps
- * a client keeps past a run ("Bounds").
+ * a client keeps past a run.
  */
 uint64_t	mon_gfxvm_parent_max(void);
 
@@ -181,9 +180,9 @@ int	mon_gfxvm_release(struct mon_gfxvm *v, int client);
 int	mon_gfxvm_dels(struct mon_gfxvm *v);
 
 /*
- * A take of slot (decision 9): the slot out until the next start, its
- * vmm-gfx killed by the monitor.  Its client loses its GPU through its
- * own device's end.
+ * A take of slot: the slot out until the next start, its vmm-gfx
+ * killed by the monitor.  Its client loses its GPU through its own
+ * device's end.
  */
 void	mon_gfxvm_take(struct mon_gfxvm *v, int slot);
 

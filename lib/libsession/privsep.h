@@ -182,9 +182,9 @@ extern int	privsep_dhcp;
 #define PRIVSEP_RESCUE_MAX	64	/* SESSION_NAME_MAX */
 extern char	privsep_rescue[PRIVSEP_RESCUE_MAX];
 /*
- * points in dom0.conf: whether the monitor keeps a home's points
- * (doc/design-timemachine.md).  Set before privsep_init(), like
- * privsep_allow_hotplug; on unless an explicit 0.
+ * points in dom0.conf: whether the monitor keeps a home's points.  Set
+ * before privsep_init(), like privsep_allow_hotplug; on unless an
+ * explicit 0.
  */
 extern int	privsep_points;
 
@@ -251,11 +251,11 @@ void	privsep_power_off(void);
 
 /*
  * Ask the root monitor to verify a lock-screen password against its held
- * screen hash (M7 Design A).  The compositor holds no unlock secret, so the
- * check is a monitor RPC.  Returns 0 iff the password matches, -1 otherwise
- * (deny, no monitor, or wire error).  The password is a secret: this wipes
- * every local buffer that held it before returning, on every path.  The
- * caller must wipe its own copy.
+ * screen hash.  The compositor holds no unlock secret, so the check is a
+ * monitor RPC.  Returns 0 iff the password matches, -1 otherwise (deny, no
+ * monitor, or wire error).  The password is a secret: this wipes every
+ * local buffer that held it before returning, on every path.  The caller
+ * must wipe its own copy.
  */
 int	privsep_screen_verify(const char *pass);
 /*
@@ -363,7 +363,7 @@ void	privsep_async_sleep(char *why, privsep_done_fn, void *);
 /*
  * END: the box is going down (F10's reboot or power off, the power key).
  * The monitor marks it before it answers, so each session that stops
- * after the answer gets its last point (doc/design-points-later.md, E).
+ * after the answer gets its last point.
  */
 void	privsep_async_end(privsep_done_fn, void *);
 void	privsep_sleep_line(char *msg, size_t len, const char *err);
@@ -551,9 +551,8 @@ int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);
 
 /*
  * CREATE's answer (privsep.c), the monitor's, and its unit test's: on
- * ctl_fd, pid and cfg's bus_fd, and a VM's frame channel end after it
- * (doc/design-vm-frames.md, decision 3); both closed, sent or not, and
- * out of cfg.  0 sent, -1 not.
+ * ctl_fd, pid and cfg's bus_fd, and a VM's frame channel end after it;
+ * both closed, sent or not, and out of cfg.  0 sent, -1 not.
  */
 int	monitor_create_answer(int ctl_fd, pid_t pid,
 	    struct session_config *cfg);

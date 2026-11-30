@@ -134,7 +134,7 @@ test_plan(void)
 	    "plan: a wild index is refused");
 }
 
-/* --- PID 1's side of a port (net_agent_port_serve, 3b) ------------------ */
+/* --- PID 1's side of a port (net_agent_port_serve) ---------------------- */
 
 static uint32_t	flushed;	/* the tag stub_flush was given; 0 none */
 static int	flush_fails;
@@ -1368,7 +1368,7 @@ test_privileged(void)
 }
 
 /*
- * The time socket's record into NET_TIME (3d, net_agent_time), and the
+ * The time socket's record into NET_TIME (net_agent_time), and the
  * socket's two ends shut as the agent and swm-ntp shut them: the one way
  * each takes fails.
  */

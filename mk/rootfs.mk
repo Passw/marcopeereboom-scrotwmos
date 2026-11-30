@@ -85,9 +85,8 @@ VOID_INSTALL = $(R) xbps-install -S $(VOID_REPOS) -r $(RFS) -y
 ROOTFS_ESSENTIALS_C = $(TOP)/installer/answer.c
 ROOTFS_VOID_SESSION = wlroots0.20
 # What a session is for.  mesa-dri, or the browsers fall to a software
-# GL that does not come up; mesa and vulkan-loader by name for Venus
-# (doc/design-vm-guest-gpu.md); nvidia-libs for a VM with a whole
-# NVIDIA GPU (doc/design-vfio-copyout.md, decision 1), not the nvidia
+# GL that does not come up; mesa and vulkan-loader by name for Venus;
+# nvidia-libs for a VM with a whole NVIDIA GPU, not the nvidia
 # meta-package, which brings dkms and a compiler.  galculator and
 # mousepad are what test_container_e2e.sh renders.  The browsers run
 # with no flags and with their own sandbox (seccomp_app.c allows its
@@ -393,11 +392,11 @@ $(RS)/nvidia: $(RS)/apps
 endif
 
 # The launcher makes nothing in a root: pivot_root's .old_root, what it
-# mounts over, the share's and the points' mount points
-# (doc/design-timemachine.md), the daemon's and a home's (/opt/scrotwmd,
-# /home/work), and /lib/firmware, which PID 1 of a VM with a whole GPU
-# binds the signed firmware over.  The root itself 0755: a session runs
-# as its own uid and must pass through / to reach anything.
+# mounts over, the share's and the points' mount points, the daemon's
+# and a home's (/opt/scrotwmd, /home/work), and /lib/firmware, which
+# PID 1 of a VM with a whole GPU binds the signed firmware over.  The
+# root itself 0755: a session runs as its own uid and must pass through /
+# to reach anything.
 ROOTFS_MOUNTS = .old_root proc sys run dev etc share opt/scrotwmd home/work \
 	points lib/firmware
 $(RS)/mounts: $(RS)/nvidia

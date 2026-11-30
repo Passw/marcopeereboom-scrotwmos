@@ -16,7 +16,7 @@
 
 /*
  * fuzz_vgfx_wire -- libFuzzer harness for vmm-gfx's reader
- * (bin/vmm-gfx/gfx.c, doc/design-vmm-gfx.md): the bytes the VMM
+ * (bin/vmm-gfx/gfx.c): the bytes the VMM
  * sends, past HELLO, to the server, on the fake virglrenderer of
  * regress/vgfx_virgl.c.  fuzz_vgfx fuzzes the VMM's reader of vmm-gfx;
  * this, the other way.  No seccomp list goes in here (gfx_seccomp_install

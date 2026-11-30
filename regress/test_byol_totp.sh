@@ -45,8 +45,7 @@
 #   a        tpm off (B to A) without the password: refused; with it:
 #	     the key file and the sealed files gone.
 #
-# The stub's half, the code on the screen, needs a D boot: by hand
-# (doc/design-byol-tpm.md, "D's slots and boot").
+# The stub's half, the code on the screen, needs a D boot: by hand.
 #
 # usage: sh test_byol_totp.sh <builddir> <byolstub.efi>  (root)
 

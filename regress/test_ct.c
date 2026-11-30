@@ -669,7 +669,7 @@ static void
 t_deep(void)
 {
 	struct shift	r = { getuid(), getuid(), getgid(), getgid(), 1 };
-	struct rlimit	rl = { 64, 64 }, was;
+	struct rlimit	rl = { 64, 64 };
 	char		p[PATH_MAX];
 	pid_t		pid;
 	int		st, fd, sub, i;
@@ -690,8 +690,7 @@ t_deep(void)
 			_exit(4);
 		(void)close(sub);
 		(void)close(fd);
-		if (getrlimit(RLIMIT_NOFILE, &was) != 0 ||
-		    setrlimit(RLIMIT_NOFILE, &rl) != 0)
+		if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
 			_exit(5);
 		/* By W's fd, as create's: shift_acl reads through it. */
 		if ((fd = open(W, O_RDONLY | O_DIRECTORY)) < 0 ||
@@ -1641,7 +1640,7 @@ retire(const char *in, const char *owner, char *out, size_t n)
 }
 
 /*
- * Disk (doc/design-byol-containers.md, "Disk"): the size parse -d and a
+ * Disk: the size parse -d and a
  * size's disk take, a root's project id from its range, a place's from
  * its uid, the sum a user's cap is held to, the wrapper's disk file.
  */
@@ -1717,7 +1716,7 @@ t_disk(void)
 }
 
 /*
- * Rootless (doc/design-byol-containers.md): deny's retire, a user's
+ * Rootless: deny's retire, a user's
  * ranges by owner, the scan as the user's place, the helper's wire
  * check, and what a user's YAML may not have.
  */

@@ -572,7 +572,7 @@ test_vmm_ends(void)
 	(void)reap(vpid);
 
 	/*
-	 * Hang blame's take (doc/design-gpu-blame.md, "The take"): vmm-gfx
+	 * Hang blame's take: vmm-gfx
 	 * killed while its VM runs on, its end pipe closed unread, the VM
 	 * still active long after: ALERT_GPU_TAKEN is the one band, never
 	 * ALERT_GPU_LOST beside it.
@@ -970,7 +970,7 @@ screen_fd_fails(int free_slots)
 }
 
 /*
- * The screen VM's vmm-gfx (doc/design-gfx-all-vm.md, "The screen VM"):
+ * The screen VM's vmm-gfx:
  * its uid and name, its import channel, vmm-gfx's end taking descriptors
  * and the compositor's none; no screen on -G none.
  */

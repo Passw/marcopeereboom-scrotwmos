@@ -18,10 +18,10 @@
 #define _MON_POINTS_H_
 
 /*
- * mon_points -- a home's local points (doc/design-timemachine.md).  The
- * pure rules: a point's hour as its name has it, the store's room for
- * one, and which points the thinning keeps.  No disk, no clock: the
- * caller passes the times.
+ * mon_points -- a home's local points.  The pure rules: a point's
+ * hour as its name has it, the store's room for one, and which points
+ * the thinning keeps.  No disk, no clock: the caller passes the
+ * times.
  */
 
 #include <stddef.h>
@@ -54,7 +54,7 @@ enum points_room	points_room(uint64_t avail, uint64_t total);
  * how many are kept.
  */
 #define POINTS_HOURLY		(24 * 3600)
-/* The weekly points kept, at most: two years (doc/design-timemachine.md). */
+/* The weekly points kept, at most: two years. */
 #define POINTS_WEEKS		104
 /*
  * How far past now every lister looks (points_top, points_find's to): a
@@ -80,11 +80,11 @@ size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep)
 	    POINTS_READS(1, 2);
 
 /*
- * A session's directory in the store's tt/ (doc/design-libtt.md) holds
- * its points, each named by its hour (points_hour), its anchor and its
- * record.  The flat store of parts 1 and 2 named each point by
- * keys_point_name under the world's master, 32 hex: points_find finds
- * those, for their move into the directory alone.
+ * A session's directory in the store's tt/ holds its points, each
+ * named by its hour (points_hour), its anchor and its record.  The old
+ * flat store named each point by keys_point_name under the world's
+ * master, 32 hex: points_find finds those, for their move into the
+ * directory alone.
  */
 #define POINTS_NAME_LEN		32	/* an hour, or a flat point's name */
 #define POINTS_ANCHOR		"anchor"
@@ -126,12 +126,11 @@ long	points_list(int dir_fd, time_t to, struct points_found *found,
 	    size_t max);
 /*
  * A home's flat points moved from the store into its session's directory
- * dir_fd (doc/design-libtt.md, "The old flat points"): each found from
- * `from` on renamed to its hour, never over a file there; then the flat
- * anchor, when anchor names it, to POINTS_ANCHOR, and its .new removed.
- * A rename is atomic, so a power cut part way leaves each point in one
- * place or the other; the next call moves the rest.  found holds max, a
- * page.  How many moved, or -1.
+ * dir_fd: each found from `from` on renamed to its hour, never over a
+ * file there; then the flat anchor, when anchor names it, to
+ * POINTS_ANCHOR, and its .new removed.  A rename is atomic, so a power
+ * cut part way leaves each point in one place or the other; the next
+ * call moves the rest.  found holds max, a page.  How many moved, or -1.
  */
 long	points_move(int store_fd, int dir_fd, points_name_fn name,
 	    const void *arg, const char *label, const char *anchor,
@@ -142,20 +141,19 @@ time_t	points_top(time_t now);
 #define POINTS_EVERY	((time_t)0x7fffffffffffffffLL)
 
 /*
- * The store's one time (doc/design-timemachine.md, "The store's one
- * time, kept"): the oldest modify time of the store and its files, a
- * point's .part passed over.  The first hour a point can have.  0, or
- * -1 (the store not read).
+ * The store's one time, kept: the oldest modify time of the store and
+ * its files, a point's .part passed over.  The first hour a point can
+ * have.  0, or -1 (the store not read).
  */
 int	points_oldest(int store_fd, struct timespec *ts);
 
 /*
  * A point's clone in the store directory sfd, for a read-only mount
- * that replays its log there and never in the point:
- * <point>.open.part (a .part, so a boot's sweep takes one a crash left),
- * a reflink of it, open read-write, then unlinked, the fd its last name.
- * Rescue's open --point and F11's open take it.  The fd, or -1 (ENOENT:
- * no such point).
+ * that replays its log there and never in the point: <point>.open.part
+ * (a .part, so a boot's sweep takes one a crash left), a reflink of it,
+ * open read-write, then unlinked, the fd its last name.  Rescue's open
+ * --point and F11's open take it.  The fd, or -1 (ENOENT: no such
+ * point).
  */
 int	points_clone(int sfd, const char *point);
 /* The clone's name, <point>.open.part, into out: 0, or -1 too long. */
@@ -180,36 +178,35 @@ int64_t	points_unshared(int fd);
 int	points_same(int a, int b);
 
 /*
- * What a copy of b writes (doc/design-timemachine-place.md, "Copying"),
- * to fn in order, adjacent runs of one kind merged: with a an earlier
- * clone of b (the anchor), each run of b not where a has it -- data b
- * holds elsewhere or a does not (data 1: read and write it), or a hole
- * where a has data (data 0: punch it).  a -1: a whole copy into an empty
- * file, b's data only.  Up to b's size; past it the caller truncates.
- * 0; 1 when an extent's place is not known (fn may have had some runs:
- * the caller starts again whole); -1 on an error or fn's nonzero.
+ * What a copy of b writes, to fn in order, adjacent runs of one kind
+ * merged: with a an earlier clone of b (the anchor), each run of b not
+ * where a has it -- data b holds elsewhere or a does not (data 1: read
+ * and write it), or a hole where a has data (data 0: punch it).  a -1: a
+ * whole copy into an empty file, b's data only.  Up to b's size; past it
+ * the caller truncates.  0; 1 when an extent's place is not known (fn
+ * may have had some runs: the caller starts again whole); -1 on an error
+ * or fn's nonzero.
  */
 typedef int	(*points_range_fn)(void *arg, uint64_t off, uint64_t len,
 		    int data);
 int	points_ranges(int a, int b, points_range_fn fn, void *arg);
 
 /*
- * A point child's work (doc/design-timemachine.md, "Taking a point"), in
- * the store store_fd: with a name, the home's file system synced through
- * dev_fd (BLKFLSBUF; -1, or a failure: no compare), skip it when newest
- * is the same as the image (UNCHANGED), else suspend the home's device
- * dm with lockfs, clone
- * the image into <name>.part, resume, fsync, rename it to name with no
- * replace (EXISTS when there is one), fsync the store.  Then unlink each
- * name in thin and syncfs the store.  dm "": no device, no point.  The
- * code is the child's exit status.
+ * A point child's work, in the store store_fd: with a name, the home's
+ * file system synced through dev_fd (BLKFLSBUF; -1, or a failure: no
+ * compare), skip it when newest is the same as the image (UNCHANGED),
+ * else suspend the home's device dm with lockfs, clone the image into
+ * <name>.part, resume, fsync, rename it to name with no replace (EXISTS
+ * when there is one), fsync the store.  Then unlink each name in thin
+ * and syncfs the store.  dm "": no device, no point.  The code is the
+ * child's exit status.
  *
  * A VM session's disk with qz_fd (-1 none) is quiesced around the clone
- * (doc/design-points-later.md, A1; qz.h): after the compare, the guest
- * asked to freeze, QZ_WAIT_MS for its answer; the clone, frozen or not;
- * then a thaw asked always (a late freeze lands too), its answer
- * whether the root was still frozen.  How it went is in the status's
- * two high bits, POINTS_QZ(status): the code is POINTS_CODE(status).
+ * (qz.h): after the compare, the guest asked to freeze, QZ_WAIT_MS for
+ * its answer; the clone, frozen or not; then a thaw asked always (a
+ * late freeze lands too), its answer whether the root was still frozen.
+ * How it went is in the status's two high bits, POINTS_QZ(status): the
+ * code is POINTS_CODE(status).
  */
 #define POINTS_TAKEN		0
 #define POINTS_UNCHANGED	1
@@ -245,11 +242,11 @@ struct points_job {
 };
 int	points_run(const struct points_job *j);
 /*
- * At power-down (doc/design-points-later.md, E): the image at img_fd,
- * closed (its session stopped, its file system unmounted), cloned into
- * hour's point in its directory dfd, replacing one there; nothing when
- * it is as its newest point.  No suspend: nothing has it open.
- * POINTS_TAKEN, _UNCHANGED, _NOREFLINK or _FAILED.
+ * At power-down: the image at img_fd, closed (its session stopped, its
+ * file system unmounted), cloned into hour's point in its directory
+ * dfd, replacing one there; nothing when it is as its newest point.
+ * No suspend: nothing has it open.  POINTS_TAKEN, _UNCHANGED,
+ * _NOREFLINK or _FAILED.
  */
 int	points_last(int dfd, int img_fd, time_t hour);
 

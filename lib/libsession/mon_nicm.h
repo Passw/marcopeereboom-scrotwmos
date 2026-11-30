@@ -18,15 +18,15 @@
 #define _SESSION_MON_NICM_H_
 
 /*
- * mon_nicm -- a NIC measured on its box (doc/design-nic-measure.md): the
- * release's steps (check-handoff's hostnic leg) on the box's own card,
- * driven by the hand-off (mon_scrub) as for any held card.  Its row
- * turns allowed for the measurement (dev_box_here); the cycle takes and
- * probes it, "ready"; a scratch VM, the net VM's kernel, is given it and
- * killed after MON_NICM_SETTLE_MS; the hold resets it, the cycle takes
- * it again; a second scratch VM; the hold; then held, its release row
- * back, until F9's approval records it.  One at a time, never blocking:
- * the loop calls mon_nicm_tick each pass, after the hand-off's.
+ * mon_nicm -- a NIC measured on its box: the release's steps
+ * (check-handoff's hostnic leg) on the box's own card, driven by the
+ * hand-off (mon_scrub) as for any held card.  Its row turns allowed for
+ * the measurement (dev_box_here); the cycle takes and probes it, "ready";
+ * a scratch VM, the net VM's kernel, is given it and killed after
+ * MON_NICM_SETTLE_MS; the hold resets it, the cycle takes it again; a
+ * second scratch VM; the hold; then held, its release row back, until
+ * F9's approval records it.  One at a time, never blocking: the loop
+ * calls mon_nicm_tick each pass, after the hand-off's.
  */
 
 #include <sys/types.h>

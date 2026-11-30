@@ -18,13 +18,13 @@
 #define _GUEST_KMS_H_
 
 /*
- * A VM's frames on its GPU device, the no-GPU path (doc/design-vm-gpu.md):
- * the guest's compositor copies each frame into a dumb buffer, a
- * plain CPU image of the frame's size that the guest kernel keeps in its
- * own pages, shows it on the device's one scanout, and flushes it; the
- * VMM copies what was flushed into the pixel window dom0 reads.  The
- * device is opened by the compositor while still root (guest_wire's
- * card); everything here needs only that descriptor.
+ * A VM's frames on its GPU device, the no-GPU path: the guest's
+ * compositor copies each frame into a dumb buffer, a plain CPU image of
+ * the frame's size that the guest kernel keeps in its own pages, shows
+ * it on the device's one scanout, and flushes it; the VMM copies what
+ * was flushed into the pixel window dom0 reads.  The device is opened
+ * by the compositor while still root (guest_wire's card); everything
+ * here needs only that descriptor.
  */
 
 #include <stdint.h>

@@ -20,7 +20,7 @@
  */
 
 #ifndef _GNU_SOURCE
-#define _GNU_SOURCE	/* the agent's build defines it (net VM, 3a) */
+#define _GNU_SOURCE	/* the net VM agent's build defines it */
 #endif
 
 #include "lib/libsession/net_dhcp.h"
@@ -1779,7 +1779,7 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 	nd->offers = 0;
 	/*
 	 * Queued before the engine reads: a new socket's room takes it.  If
-	 * not, owed: net_dhcp_link sends it again.
+	 * not, link_owed is set, and net_dhcp_link sends it again.
 	 */
 	nd->link_owed = carrier && send(nd->fd, &b, sizeof(b),
 	    MSG_DONTWAIT | MSG_NOSIGNAL) != (ssize_t)sizeof(b);

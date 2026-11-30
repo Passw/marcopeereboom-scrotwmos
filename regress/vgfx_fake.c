@@ -543,15 +543,14 @@ fd_onto(int fd, int want)
 }
 
 /*
- * Shaped as vmm-gfx is run (doc/design-gfx-vm.md, decision 29): -G
- * path -R fd -n name, the VMM's end on fd, no command.  The gfx VM's
- * test initramfs holds it as /vmm-gfx: its jail gives it its socket as
- * 3 and nothing else.  It takes the VMM's HELLO of the path's capset,
- * answers the capset, and serves as the fake does until its peer hangs
- * up; a HELLO of another capset, or none, is its exit, 1.  As the gfx
- * VM's vmm-gfx it answers a MAP with MAP_GEM, G the blob's own id, and
- * no descriptor (doc/design-gfx-vm.md, decision 39); with -S, as a gfx
- * VM slot's vmm-gfx in dom0, with a memfd as ever.
+ * Shaped as vmm-gfx is run: -G path -R fd -n name, the VMM's end on fd,
+ * no command.  The gfx VM's test initramfs holds it as /vmm-gfx: its
+ * jail gives it its socket as 3 and nothing else.  It takes the VMM's
+ * HELLO of the path's capset, answers the capset, and serves as the fake
+ * does until its peer hangs up; a HELLO of another capset, or none, is
+ * its exit, 1.  As the gfx VM's vmm-gfx it answers a MAP with MAP_GEM,
+ * G the blob's own id, and no descriptor; with -S, as a gfx VM slot's
+ * vmm-gfx in dom0, with a memfd as ever.
  */
 static int
 as_vmm_gfx(const char *path, int fd, const char *name, int extra,

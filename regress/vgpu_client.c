@@ -16,15 +16,15 @@
 
 /*
  * vgpu_client -- the guest's half of test_vm_gpu.sh, run as /init in the
- * guest (doc/design-vm-gpu.md).  The guest's kernel drives swm-vmm's
- * GPU device with its own virtio-gpu driver; this program is a user of
- * that driver, as a compositor on a VM with no GPU will be.  It opens
- * /dev/dri/card0, makes a 640x480 dumb buffer, and sets the 640x480 mode
- * on the first connected connector with the buffer in a first color (the
- * modeset's plane update transfers and flushes the whole plane).  Then it
- * fills the buffer with a second color and flushes the whole of it as
- * damage (DIRTYFB): the second color in the window is that flush's alone.
- * It says what it did on the console as
+ * guest.  The guest's kernel drives swm-vmm's GPU device with its own
+ * virtio-gpu driver; this program is a user of that driver, as a
+ * compositor on a VM with no GPU will be.  It opens /dev/dri/card0, makes
+ * a 640x480 dumb buffer, and sets the 640x480 mode on the first connected
+ * connector with the buffer in a first color (the modeset's plane update
+ * transfers and flushes the whole plane).  Then it fills the buffer with
+ * a second color and flushes the whole of it as damage (DIRTYFB): the
+ * second color in the window is that flush's alone.  It says what it did
+ * on the console as
  *
  *	vgpu_client: 640x480 0x00336699 crtc C connector N flushed
  *
@@ -33,9 +33,9 @@
  * fails says "vgpu_client: FAIL <step>" and powers off the same way: the
  * host's verdict is the pixels, the line only says why there are none.
  *
- * On a 3D path (the device offers VIRGL, no scanout, one capset,
- * DRM) it draws nothing.  It asks its kernel for a context of the Venus
- * capset, which the kernel refuses itself, as the device did not list it
+ * On a 3D path (the device offers VIRGL, no scanout, one capset, DRM) it
+ * draws nothing.  It asks its kernel for a context of the Venus capset,
+ * which the kernel refuses itself, as the device did not list it
  * (EINVAL), then for one of DRM, which the kernel makes and sends to the
  * device as CTX_CREATE, and says
  *
@@ -51,8 +51,7 @@
  *	vgpu_client: second map made
  * Last, VC_FENCES fenced requests one at a time, each EXECBUFFER to its
  * fence signalled timed: the guest's whole round trip, its notify's MMIO
- * exit, the VMM, the fake vmm-gfx and the interrupt back (doc/design-gfx-
- * vm.md, decision 32, the client's measure):
+ * exit, the VMM, the fake vmm-gfx and the interrupt back:
  *	vgpu_client: nctx fence p50 A us p99 B us max C us over N
  *
  * On Venus's path (the device lists capset 4 alone) it is the other way
@@ -407,12 +406,12 @@ open_port(void)
 }
 
 /*
- * dom0 not reading the bus (doc/design-vm-frames.md: its bus paused while
- * a VM's EXPORT is out): a child writes VC_CON_BYTES of a pattern to the
- * port, more than the VMM's relay and dom0's socket hold, so its writes
- * wait while the host does not read; meanwhile this process wakes on its
- * timer every VC_TICK_MS and sets the cursor plane's buffer.  The
- * kernel sends that buffer to the device with a fence and waits for it
+ * dom0 not reading the bus (its bus paused while a VM's EXPORT is
+ * out): a child writes VC_CON_BYTES of a pattern to the port, more than
+ * the VMM's relay and dom0's socket hold, so its writes wait while the
+ * host does not read; meanwhile this process wakes on its timer every
+ * VC_TICK_MS and sets the cursor plane's buffer.  The kernel sends that
+ * buffer to the device with a fence and waits for it
  * (virtio_gpu_cursor_plane_update), so the ioctl returns only once the
  * VMM's loop has answered; a DIRTYFB of the dumb primary is not fenced
  * and proves nothing.  It says how long the writes took, how many ticks
@@ -757,8 +756,8 @@ vn_exec(int fd, int fenced)
 /*
  * VC_FENCES of Venus's commands one at a time, each a reply stream set
  * on the ring blob res and fenced, each EXECBUFFER to its fence timed:
- * the round trip through vkr, wherever vkr runs (doc/design-gfx-vm.md,
- * decision 46, Venus's baseline before the maps):
+ * the round trip through vkr, wherever vkr runs, Venus's baseline
+ * before the maps:
  *	vgpu_client: venus fence p50 A us p99 B us max C us over N
  */
 static void
@@ -788,9 +787,9 @@ vfences(int fd, uint32_t res)
 }
 
 /*
- * The ring through the guest's own mappings (doc/design-gfx-vm.md, PR
- * 3c-2), in a Venus context of its own (the first is fatal in vkr after
- * the command it refused): a ring blob and a reply stream, both mapped.
+ * The ring through the guest's own mappings, in a Venus context of its
+ * own (the first is fatal in vkr after the command it refused): a ring
+ * blob and a reply stream, both mapped.
  * The guest writes Venus's commands into the ring's buffer through its
  * map -- the ring's reply stream set, then sought to a place of the
  * guest's choosing, and vkEnumerateInstanceVersion replied -- and moves
@@ -799,7 +798,7 @@ vfences(int fd, uint32_t res)
  * map: the head at the tail, the reply at that place.  Then VC_RINGS
  * more replies one at a time, each at the next place, each tail to its
  * head timed: the ring's round trip, the guest's writes to vkr's reads
- * and back, with no exit (decision 52, against Venus in dom0):
+ * and back, with no exit, set against Venus in dom0:
  *	vgpu_client: venus ring through the map: reply at P, version V
  *	vgpu_client: venus ring p50 A ns p99 B ns max C ns over N
  */
@@ -933,7 +932,7 @@ ring_map(void)
  * VkDeviceMemory of the first host-visible type (vkr makes it a dma-buf
  * it can export), and a SHAREABLE host blob of it.  Then held for
  * VC_FRAME_HOLD_MS, so dom0, or a test as dom0, can EXPORT it on the
- * frame channel (doc/design-gfx-vm.md, "Frames to dom0"):
+ * frame channel:
  *	vgpu_client: venus frame blob res R, memory type T
  */
 #define VC_FRAME	(1024 * 1024)

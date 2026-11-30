@@ -164,13 +164,13 @@ AGENT_CFLAGS = $(filter-out -I$(B) $(shell pkg-config --cflags $(AGENT_LIBS) 2>/
 # Mesa's threads take the default stack, musl's small one unless the
 # binary names its own (bin/swm-wl/Makefile, DOM0_THREAD_STACK).
 AGENT_THREAD_STACK = 2097152
-# The guest's 3D paths (doc/design-vm-guest-gpu.md): zink, taken by name,
-# as no reference from outside zink pulls it into a link (mesa.patch's
-# swm_zink), and the Venus driver, which guest_vk.c calls, as a part
-# (mk/part.mk): its archive whole in one object, global only its vk_icd*
-# entry points, as vmm-gfx links anv.  Linked as an archive, it lost
-# every function its entry point tables alone name, by weak reference:
-# its vkCreateDevice was NULL.  No other binary links either.
+# The guest's 3D paths: zink, taken by name, as no reference from outside
+# zink pulls it into a link (mesa.patch's swm_zink), and the Venus driver,
+# which guest_vk.c calls, as a part (mk/part.mk): its archive whole in
+# one object, global only its vk_icd* entry points, as vmm-gfx links anv.
+# Linked as an archive, it lost every function its entry point tables
+# alone name, by weak reference: its vkCreateDevice was NULL.  No other
+# binary links either.
 AGENT_LDLIBS = $(DPADD) -Wl,--require-defined=swm_zink \
 	$(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) \
 	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
@@ -245,11 +245,11 @@ $(A)/scrotwmd.full: cmd_ld = $(CC) -static-pie \
 $(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(PREFIX_DONE) $(DPADD) $(MKDEPS)
 	$(cmd_ld)
 
-# The hostile agent of test_vm_gfxvm.sh's leg 9 (doc/design-gfx-vm.md, PR
-# 3c-2): the same objects, gfxvm_agent.c built again with GFXVM_SWAP, so
-# a later slot names slot 1's G as its own.  A test's alone: the image
-# never takes it (the top Makefile's AGENT_CHECKS refuses its name in
-# the shipped agent), and only check-vm's leg appends it.
+# The hostile agent of test_vm_gfxvm.sh's leg 9: the same objects,
+# gfxvm_agent.c built again with GFXVM_SWAP, so a later slot names slot 1's
+# G as its own.  A test's alone: the image never takes it (the top
+# Makefile's AGENT_CHECKS refuses its name in the shipped agent), and only
+# check-vm's leg appends it.
 SWAP_OBJS = $(filter-out $(A)/obj/gfxvm_agent.o,$(AGENT_OBJS)) \
 	$(A)/obj/gfxvm_agent_swap.o
 static-swap: $(A)/scrotwmd-swap.full

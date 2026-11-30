@@ -1342,9 +1342,9 @@ test_validate_buf_range(void)
 }
 
 /*
- * FRAME_DAMAGE against its region: a frame at 0, or one frame on when
- * two fit (doc/design-vfio-copyout.md, decision 16); every field a
- * session sends is checked before dom0 reads a byte.
+ * FRAME_DAMAGE against its region: a frame at 0, or one frame on
+ * when two fit; every field a session sends is checked before dom0
+ * reads a byte.
  */
 static void
 test_validate_frame_damage(void)
@@ -1924,7 +1924,7 @@ test_scene(void)
 	    "modifier of shared memory, a plane's stride 0, an offset past "
 	    "planes, kind 4, a size beside a descriptor, id 2^32, another "
 	    "format refused");
-	/* An import (decision 5): its id below 2^31, its size its rows'. */
+	/* An import: its id below 2^31, its size its rows'. */
 	memset(&sa, 0, sizeof(sa));
 	sa.id = BUS_SRC_IMPORT_MAX - 1;
 	sa.kind = BUS_SRC_IMPORT;

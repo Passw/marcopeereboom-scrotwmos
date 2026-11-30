@@ -15,19 +15,20 @@
  */
 
 /*
- * The monitor's book for the screen VM (mon_screen.h;
- * doc/design-gfx-all-vm.md, "The screen VM").  The screen VM is the
- * monitor's own child, as the net VM and the gfx VM are: a fixed config,
- * a fixed uid, the signed screen image, swm-screen its PID 1, started
- * with the monitor while the shared paths are on; on a box where it can
- * never start, one band says why, and no start is made (mon_screen_off).  Its vmm-gfx is a VM's
- * (mon_gfx_launch) with the screen's differences: its uid, CAP_SYS_NICE
- * kept and decision 11's refusals, and the import channel.
+ * The monitor's book for the screen VM (mon_screen.h).  The screen VM is
+ * the monitor's own child, as the net VM and the gfx VM are: a fixed
+ * config, a fixed uid, the signed screen image, swm-screen its PID 1,
+ * started with the monitor while the shared paths are on; on a box where
+ * it can never start, one band says why, and no start is made
+ * (mon_screen_off).  Its vmm-gfx is a VM's (mon_gfx_launch) with the
+ * screen's differences: its uid, CAP_SYS_NICE kept, the calls that test
+ * that capability refused (screen_refused, seccomp_gfx.c), and the import
+ * channel.
  *
  * Its end, any -- a crash, a kill, a take, its vmm-gfx's end -- ends both,
  * and the next start waits as the net VM's does; a take does not reset
  * the wait, so hangs cannot game it.  swm-wl reads the end on its bus and
- * draws with pixman meanwhile (decision 12).
+ * draws with pixman meanwhile.
  *
  * Not thread-safe: the monitor's loop alone calls it.  Time is the
  * caller's CLOCK_MONOTONIC, milliseconds.

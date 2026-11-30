@@ -15,8 +15,8 @@
  */
 
 /*
- * test_vm_frames -- dom0's end of a VM's frame channel (wl_fchan.c,
- * doc/design-vm-frames.md) on a fake channel: a SOCK_SEQPACKET pair whose
+ * test_vm_frames -- dom0's end of a VM's frame channel (wl_fchan.c) on a
+ * fake channel: a SOCK_SEQPACKET pair whose
  * other end plays vmm-gfx, honest, late, silent, broken and taken over.
  * Each EXPORT as sent; each reply as dom0 takes it, refuses it, or calls
  * the channel broken, with every descriptor that came closed (dom0's

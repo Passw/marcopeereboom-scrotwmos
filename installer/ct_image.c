@@ -15,8 +15,7 @@
  */
 
 /*
- * swmtool ct's images, and the containers made from them (design:
- * doc/design-byol-containers.md, "Images and clones").
+ * swmtool ct's images, and the containers made from them.
  *
  *   swmtool ct create <name> <image> <size> [-n net] [-P pkgs] [-p]
  *   swmtool ct clone <src> <dst>
@@ -601,9 +600,8 @@ yaml_new(struct vm_map *m, const char *name, const char *size,
  * name's own directory, .new.<name> (p_new), made new: root's, 0700,
  * start in its range file, root's, so a cut create's or clone's rm
  * takes the range (new_reclaim); start's project id, PROJINHERIT, and
- * its limit, disk, so what is copied in is the root's project's, and
- * one past the limit fails (doc/design-byol-containers.md, "Disk").
- * Its fd, or -1 said.
+ * its limit, disk, so what is copied in is the root's project's, and one
+ * past the limit fails.  Its fd, or -1 said.
  */
 static int
 new_make(const char *name, unsigned long start, int64_t disk)
@@ -1902,11 +1900,11 @@ place_lock(int *lk, char *why, size_t wn)
 
 /*
  * A user's new root of disk bytes held to their record's cap, under
- * roots' lock (doc/design-byol-containers.md, "A user's disk"): the
- * place's own CT_PLACE_DISK, each root's wrapper's CT_DISK in roots/ (one
- * with none, made before quotas, 0), and disk, summed (ct_disk_sum), not
- * past it.  No cap: any.  A clone of src, a root made before quotas (no
- * limit to keep), under a cap: refused, said so.  0, or -1 with why.
+ * roots' lock: the place's own CT_PLACE_DISK, each root's wrapper's
+ * CT_DISK in roots/ (one with none, made before quotas, 0), and disk,
+ * summed (ct_disk_sum), not past it.  No cap: any.  A clone of src, a
+ * root made before quotas (no limit to keep), under a cap: refused, said
+ * so.  0, or -1 with why.
  */
 static int
 disk_fits(int64_t disk, const char *src, char *why, size_t wn)

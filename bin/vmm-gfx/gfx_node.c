@@ -16,16 +16,16 @@
 
 /*
  * gfx_node -- the display GPU's render node, the one device in vmm-gfx's
- * root (doc/design-vmm-gfx.md, "How it starts").  Each guest program's
- * context gets an open of its own, so i915 keeps their buffers, contexts
- * and GPU address spaces apart.  A root with more than one render node is
- * not vmm-gfx's: it is refused, not chosen from.
+ * root.  Each guest program's context gets an open of its own, so i915
+ * keeps their buffers, contexts and GPU address spaces apart.  A root
+ * with more than one render node is not vmm-gfx's: it is refused, not
+ * chosen from.
  *
  * The probe's check: the 3D paths run only where i915's dma-buf mmap is
  * the shmem path, a GPU with no memory of its own (LMEM).  The gfx VM's
- * build (GFXVM; doc/design-gfx-vm.md, decision 47) takes its slot's
- * virtio-gpu node instead, the native-context device of dom0's slot
- * vmm-gfx, whose i915 that one checks.
+ * build (GFXVM) takes its slot's virtio-gpu node instead, the
+ * native-context device of dom0's slot vmm-gfx, whose i915 that one
+ * checks.
  */
 
 #include "bin/vmm-gfx/gfx.h"

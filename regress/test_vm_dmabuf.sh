@@ -17,21 +17,19 @@
 
 
 #
-# test_vm_dmabuf.sh -- a VM's frames as dma-bufs, end to end
-# (doc/design-vm-frames.md): the tree's swm-wl, headless, its
-# monitor root (sudo -n); one VM on the path the monitor picks, its
-# vmm-gfx the musl one the monitor finds in the tree
-# (build/vmm-gfx/vmm-gfx); the guest the agent's own, its root a volume
-# of the rootfs.  The monitor gives a VM a GPU only once it has read the
-# box's GPUs (lib/libsession/gpu.h, GPU_BOX_READ), which it does only
-# as PID 1 on a kernel with pci-stub: a VM it gives none (-G none), or a
-# vmm-gfx it may not run, the script says and skips.  make
-# check-vm-dmabuf runs it with FAIL_ON_SKIP=1, so there a skip fails.
-# dom0 draws with pixman alone, which imports no GPU buffer: a VM's frames
-# reach dom0's output as dma-bufs only through the screen VM
-# (doc/design-gfx-all-vm.md, decision 19), which a run that is not PID 1
-# never starts.  With dom0 saying no screen VM draws the desktop, the
-# legs after the launch stand skipped, said: the booted box's.
+# test_vm_dmabuf.sh -- a VM's frames as dma-bufs, end to end: the tree's
+# swm-wl, headless, its monitor root (sudo -n); one VM on the path the
+# monitor picks, its vmm-gfx the musl one the monitor finds in the tree
+# (build/vmm-gfx/vmm-gfx); the guest the agent's own, its root a volume of
+# the rootfs.  The monitor gives a VM a GPU only once it has read the box's
+# GPUs (lib/libsession/gpu.h, GPU_BOX_READ), which it does only as PID 1 on
+# a kernel with pci-stub: a VM it gives none (-G none), or a vmm-gfx it may
+# not run, the script says and skips.  make check-vm-dmabuf runs it with
+# FAIL_ON_SKIP=1, so there a skip fails.  dom0 draws with pixman alone,
+# which imports no GPU buffer: a VM's frames reach dom0's output as dma-bufs
+# only through the screen VM, which a run that is not PID 1 never starts.
+# With dom0 saying no screen VM draws the desktop, the legs after the launch
+# stand skipped, said: the booted box's.
 #
 #   1. The VM launched through the monitor, its vmm-gfx given -F, the
 #      frame channel's end.
@@ -322,11 +320,10 @@ else
 fi
 
 # 7. Shown again: the buffer dom0 kept was built with the windows
-# hidden, so it holds the guest's background where they were
-# (doc/design-vm-frames.md, "Hidden workspaces"); the configure without
-# HIDDEN is damage, and the guest's next frame has the terminal.  Its
-# pixels on dom0's output within 2 s of the switch; the time to them is
-# the measure's.
+# hidden, so it holds the guest's background where they were; the
+# configure without HIDDEN is damage, and the guest's next frame has the
+# terminal.  Its pixels on dom0's output within 2 s of the switch; the
+# time to them is the measure's.
 _n=$(lines_matching "$LOG" 'workspace 2 shown')
 _t0=$(now_cs)
 key -M logo -k 2 -m logo

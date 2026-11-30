@@ -16,9 +16,9 @@
 
 /*
  * virtio_rng — the entropy device (virtio id 4) on virtio-pci, the
- * function that proves the PCI bus (doc/design-vm-pci.md, decision 10).
- * Built into every VMM, registered at 00:01.0 in the test build alone
- * (make vmm VMM_PCI_TEST=1): the shipped VMM's guest finds bus 0 empty.
+ * function that proves the PCI bus.  Built into every VMM, registered
+ * at 00:01.0 in the test build alone (make vmm VMM_PCI_TEST=1): the
+ * shipped VMM's guest finds bus 0 empty.
  *
  * One queue of VRNG_QUEUE_MAX entries.  A request is served on the vcpu
  * that wrote the notify, as the disk's is, under the device's lock; or,

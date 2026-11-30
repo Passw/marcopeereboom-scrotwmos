@@ -15,11 +15,10 @@
  */
 
 /*
- * gpu_hang -- hang blame's guest program (doc/design-gpu-blame.md, "The
- * measure").  Dynamic, against the root's glibc, so it draws with
- * the Mesa the root's loader finds: native context's in a VM, the box's
- * own in a container.  EGL surfaceless, GLES 3.0, a robust context that
- * loses itself on a reset.
+ * gpu_hang -- hang blame's guest program.  Dynamic, against the root's
+ * glibc, so it draws with the Mesa the root's loader finds: native context's
+ * in a VM, the box's own in a container.  EGL surfaceless, GLES 3.0, a robust
+ * context that loses itself on a reset.
  *
  *	gpu_hang hang		one draw whose shader loops for ever; then
  *				its own reset waited for, at most 10 s

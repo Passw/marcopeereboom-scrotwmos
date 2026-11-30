@@ -18,13 +18,12 @@
 #define _GFXVM_JAIL_H_
 
 /*
- * gfxvm_jail -- a vmm-gfx's jail in the gfx VM, made by its PID 1
- * (doc/design-gfx-vm.md, decisions 26 and 27): one a slot, its cgroup
- * written before its child joins, the child in namespaces of its own on
- * an empty root, the slot's uid, no capability, vmm-gfx run by the
- * descriptor opened before the pivot.  PID 1 runs it as root; the agent,
- * caged, only asks (gfxvm_agent.h).  Its steps against dom0's
- * (lib/libsession/session.c, a vmm-gfx's launch):
+ * gfxvm_jail -- a vmm-gfx's jail in the gfx VM, made by its PID 1: one a
+ * slot, its cgroup written before its child joins, the child in
+ * namespaces of its own on an empty root, the slot's uid, no capability,
+ * vmm-gfx run by the descriptor opened before the pivot.  PID 1 runs it
+ * as root; the agent, caged, only asks (gfxvm_agent.h).  Its steps
+ * against dom0's (lib/libsession/session.c, a vmm-gfx's launch):
  *
  *	step			dom0's			the gfx VM's
  *	cgroup			memory.max, pids.max,	the same, and
@@ -50,11 +49,10 @@
  *	exec			by descriptor		by descriptor
  *	seccomp			vmm-gfx's own		vmm-gfx's own
  *
- * The PID namespace is the gfx VM's addition (decision 26): a slot's
- * uid already keeps its signals from another slot's vmm-gfx, and in a
- * namespace of its own it names no process but its own.  The child that
- * unshares it
- * stays, waiting, as the namespace's PID 1's parent, so the parent-death
+ * The PID namespace is the gfx VM's addition: a slot's uid already keeps
+ * its signals from another slot's vmm-gfx, and in a namespace of its own
+ * it names no process but its own.  The child that unshares it stays,
+ * waiting, as the namespace's PID 1's parent, so the parent-death
  * signal holds; PID 1 kills it, and the cgroup holds the rest.
  */
 

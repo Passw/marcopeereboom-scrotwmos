@@ -1,5 +1,5 @@
 virglrenderer 1.3.0 for vmm-gfx, the dom0 process that runs one VM's GPU
-commands (doc/design-vmm-gfx.md, "virglrenderer.patch").
+commands.
 
 Backported whole from virglrenderer's main branch, in its order:
   d4ffc44e  a NULL resource is checked before it is used
@@ -61,14 +61,13 @@ This tree's own:
   - an i915 import's handle closed on the context's own file on its
     error paths: it was closed on the dma-buf's descriptor, which it had
     just closed, and leaked;
-  - the screen role (virgl_renderer_screen_role; doc/design-gfx-all-vm.md,
-    decisions 5 and 11), set by the screen's vmm-gfx alone: a blob id
-    with bit 31 names a dma-buf that program imported, taken from it
-    once, never MAPPABLE or SHAREABLE, of exactly its size, refused when
-    the context's file holds the object already, and never exported
-    again; a guest's GEM_NEW in that half refused in every process; and
-    a context priority above normal passed to the kernel, which checks
-    CAP_SYS_NICE;
+  - the screen role (virgl_renderer_screen_role), set by the screen's
+    vmm-gfx alone: a blob id with bit 31 names a dma-buf that program
+    imported, taken from it once, never MAPPABLE or SHAREABLE, of
+    exactly its size, refused when the context's file holds the object
+    already, and never exported again; a guest's GEM_NEW in that half
+    refused in every process; and a context priority above normal
+    passed to the kernel, which checks CAP_SYS_NICE;
   - vkr's API (vkr_renderer.h) as visible as virglrenderer's own, so a
     program that links the library with every other symbol hidden can
     call it;
@@ -79,10 +78,9 @@ This tree's own:
   - in the gfx VM's build alone (SWM_GFXVM), a shm blob, Venus's ring
     or a reply stream, is host-visible, coherent memory of
     one private VkDevice on the slot's device, mapped for vkr and
-    exported as a dma-buf, never a memfd (doc/design-gfx-vm.md,
-    decision 52);
+    exported as a dma-buf, never a memfd;
   - in the gfx VM's build alone, the guest's ring idle timeout held to
-    200 us to 2 ms, clamped and logged, never refused (decision 12).
+    200 us to 2 ms, clamped and logged, never refused.
 
 diff -ru a/virglrenderer-1.3.0/meson.build b/virglrenderer-1.3.0/meson.build
 --- a/meson.build
@@ -353,7 +351,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +/*
 + * The guest's i915 contexts and VMs, bounded across every DRM file of
 + * this process, the one VM's: four times the most the measure saw, 4 of
-+ * each (doc/design-vmm-gfx.md, "Bounds").  Each file's default context
++ * each.  Each file's default context
 + * counts among the contexts, so a file is refused at the bound too.
 + * i915 numbers a file's contexts from 1, the lowest free first: with
 + * fewer than 64 live in all, every id fits the shared page's 64-bit ban
@@ -774,7 +772,7 @@ diff -ru a/virglrenderer-1.3.0/src/drm/i915/i915_ccmd.c b/virglrenderer-1.3.0/sr
 +      /*
 +       * No guest buffer captured at a hang: i915 would compress it into
 +       * dom0's memory with the error state, at the guest's word, and delay
-+       * the hang's record (doc/design-gpu-blame.md).
++       * the hang's record.
 +       */
 +      buffers[i].flags &= ~(uint64_t)EXEC_OBJECT_CAPTURE;
  
@@ -1107,7 +1105,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.c b/virglrenderer-1.3.0/src
  
 +#ifdef SWM_GFXVM
 +/*
-+ * scrotwmos, the gfx VM's vmm-gfx (doc/design-gfx-vm.md, decision 52): a
++ * scrotwmos, the gfx VM's vmm-gfx: a
 + * shm blob, Venus's ring or a reply stream, is no memfd here.  It is
 + * host-visible, coherent memory of one private VkDevice on the slot's
 + * device, made at the first such blob and kept for the process's life,
@@ -1342,7 +1340,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_context.h b/virglrenderer-1.3.0/src
 +
 +#ifdef SWM_GFXVM
 +   /*
-+    * The gfx VM's build (scrotwmos, doc/design-gfx-vm.md, decision 52): a
++    * The gfx VM's build (scrotwmos): a
 +    * shm resource vkr made here is memory of its private device, mapped
 +    * where u says, and freed with it; VK_NULL_HANDLE for any other.
 +    */
@@ -1563,8 +1561,8 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_device.c b/virglrenderer-1.3.0/src/
  }
  
 +/*
-+ * Live VkDevices in a context and in all of the process's contexts
-+ * (doc/design-vmm-gfx.md, "Bounds").  Each is a second DRM file of the
++ * Live VkDevices in a context and in all of the process's contexts,
++ * each count bounded.  Each is a second DRM file of the
 + * driver's, with its default context and VM, and the driver's own i915
 + * contexts and VM: kernel memory no cgroup holds.  One past either is
 + * refused.  The process's bound is dom0's alone: the gfx VM's build
@@ -1689,7 +1687,7 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_instance.c b/virglrenderer-1.3.0/sr
  
 +/*
 + * Live VkInstances in all of the process's contexts, a context's own held
-+ * to one below (doc/design-vmm-gfx.md, "Bounds").  Each is the driver's
++ * to one below.  Each is the driver's
 + * physical device, a DRM file of i915's with its default context and VM:
 + * kernel memory no cgroup holds.  One past is refused.  dom0's alone: the
 + * gfx VM's build (SWM_GFXVM) runs on that VM's own kernel.
@@ -1918,8 +1916,8 @@ diff -ru a/virglrenderer-1.3.0/src/venus/vkr_ring.c b/virglrenderer-1.3.0/src/ve
 +#ifdef SWM_GFXVM
 +   /* The guest's idle timeout is how long a thread of the gfx VM, shared
 +    * by every VM, waits on its ring before it idles: held to 200 us to
-+    * 2 ms (Mesa's is 1 ms), clamped and said, never refused
-+    * (doc/design-gfx-vm.md, decision 12).
++    * 2 ms (Mesa's is 1 ms), clamped and said,
++    * never refused.
 +    */
 +   if (idle_timeout < VKR_RING_IDLE_MIN_NS || idle_timeout > VKR_RING_IDLE_MAX_NS) {
 +      vkr_log("ring: idle timeout %" PRIu64 " ns clamped to %u..%u ns", idle_timeout,
@@ -1996,8 +1994,8 @@ diff -ru a/virglrenderer-1.3.0/src/virglrenderer.h b/virglrenderer-1.3.0/src/vir
  VIRGL_EXPORT int
  virgl_renderer_resource_export_blob(uint32_t res_id, uint32_t *fd_type, int *fd);
  
-+/* The screen role (scrotwmos, doc/design-gfx-all-vm.md, decisions 5 and
-+ * 11), set before the first context: a native-context blob id with
++/* The screen role (scrotwmos, the screen's vmm-gfx alone),
++ * set before the first context: a native-context blob id with
 + * VIRGL_RENDERER_SCREEN_IMPORT set names a dma-buf the program imported,
 + * which take gives once, as a descriptor the caller then owns, by the
 + * id's other bits; -1 for one it does not hold.  And a context priority

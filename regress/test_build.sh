@@ -23,24 +23,23 @@
 # kernel stamped a clock and a link counter into every build, the
 # initramfs list was rewritten on every run so the cpio and vmlinux
 # were rebuilt out of unchanged inputs, and two hardening lines in
-# the fragment were silently ignored by kconfig while the commit
-# message said they were on.  The agent had its own: the split that
-# makes the stripped agent and its symbols was keyed on whether the
-# link's bytes changed, so a rebuild that reproduced the same bytes
-# skipped the split and left no agent at all.  And the agent shipped
-# could be another tree's, built in the same musl root, or one linked
-# before the root's prefix was built again.
+# the fragment were silently ignored by kconfig.  The agent had its
+# own: the split that makes the stripped agent and its symbols was
+# keyed on whether the link's bytes changed, so a rebuild that
+# reproduced the same bytes skipped the split and left no agent at all.
+# And the agent shipped could be another tree's, built in the same
+# musl root, or one linked before the root's prefix was built again.
 #
 # These cases hold the fixes.  The kernel ones reuse the tree that is
 # already built -- they measure `make kernel` on it, they do not
-# build one from scratch.  The last hold the Mesa for a guest (step
-# 15): the checks of what each static binary links, each refusing a
-# binary built to break it; libvdrm with no device file; the bounds
-# on the agent's and the guest-std blob's sizes; and the glibc root
-# the guest's Mesa is built in, its manifest, when it is made again
-# from empty, and the build roots made again from their caches.
-# Between them, the VMs' images: their index lines, the screen VM's
-# config and initramfs, and the package's blobs.
+# build one from scratch.  The last hold the Mesa for a guest: the
+# checks of what each static binary links, each refusing a binary
+# built to break it; libvdrm with no device file; the bounds on the
+# agent's and the guest-std blob's sizes; and the glibc root the
+# guest's Mesa is built in, its manifest, when it is made again from
+# empty, and the build roots made again from their caches.  Between
+# them, the VMs' images: their index lines, the screen VM's config and
+# initramfs, and the package's blobs.
 #
 # usage: sh test_build.sh
 
@@ -177,12 +176,11 @@ fi
 
 # merge_config.sh -m returns before its own "did it take" pass and
 # olddefconfig drops a symbol with no prompt or an unmet dependency
-# without a word, so a hardening line can be ignored while the commit
-# message says it is on.  Two lines were.  A line that does not take
-# must now stop the build.
+# without a word, so a hardening line can be ignored.  A line that
+# does not take must stop the build.
 # MUTEX_SPIN_ON_OWNER has no prompt and is forced on by what selects
-# it, so kconfig ignores the line entirely -- the same shape as the
-# two real ones, without turning anything off.
+# it, so kconfig ignores the line entirely, without turning anything
+# off.
 printf '%s\n' '# CONFIG_MUTEX_SPIN_ON_OWNER is not set' >> "$FRAG"
 if (cd "$ROOT" && make kernel) > "$WORK/drift.log" 2>&1; then
 	fail "a fragment line that did not take still built a blob"
@@ -464,7 +462,7 @@ else
 	fi
 fi
 
-# ── The Mesa for a guest (doc/design-vm-guest-gpu.md) ────────────────
+# ── The Mesa for a guest ──────────
 
 # What each binary links, mk/mesa-links.mk, the check the build
 # runs on swm-wl, vmm-gfx and the agent: each refusal on a binary built
@@ -649,9 +647,9 @@ fi
 # ── The VMs' images ─────────────────────────────────────────────────
 
 # make kernel's flavors on x86_64: one line each of guest-std, netvm,
-# the gfx VM's gfxvm (doc/design-gfx-vm.md), the screen VM's screen
-# (doc/design-gfx-all-vm.md) and ttvm's backup
-# (doc/design-timemachine-place.md) in the index.  The index holds
+# the gfx VM's gfxvm, the screen VM's screen
+# and ttvm's backup
+# in the index.  The index holds
 # lines of others too: the Mesa overlay's (nctx-mesa), the GSP
 # firmware's (gpu-fw), each held by its own cases,
 # and the host's and the installer's kernels once make kernel-host or
@@ -668,7 +666,7 @@ else
 	fail "the index is not one line each of guest-std, netvm, gfxvm," \
 	    "screen, backup"
 fi
-# The screen VM's image (doc/design-gfx-all-vm.md): its config
+# The screen VM's image: its config
 # what kernel/screen.fragment states, virtio-gpu with no KMS beside no
 # network, user namespace, /dev/mem or module; its initramfs one file,
 # /init, the static swm-screen as the agent build made it.
@@ -703,7 +701,7 @@ else
 	echo "    files: $_files"
 	fail "the screen initramfs is not the static swm-screen alone"
 fi
-# ttvm's image (doc/design-timemachine-place.md): its config with the
+# ttvm's image: its config with the
 # place's file systems, NFS's and SMB's clients and what it rests on,
 # what ttvm.fragment turns off off; its initramfs /init alone, the static
 # swm-tt.
@@ -748,7 +746,7 @@ else
 fi
 
 
-# ── The glibc build root (doc/design-vm-guest-gpu.md) ───────────────
+# ── The glibc build root ────────
 
 # The root the guest's Mesa is built in: made from MIRROR, as the musl
 # root is, its glibc the pin, with libdrm alone from its pin in it.
@@ -1288,7 +1286,7 @@ else
 	fi
 fi
 
-# ── The CLC tools of the two roots (decision 12) ────────────────────
+# ── The CLC tools of the two roots ──────────────────────────────────
 
 # The Makefile's comparison of the two roots' clc-host lines, given
 # lines here: the same lines pass; a package of pkgs at another
@@ -1398,7 +1396,7 @@ else
 	pass "the CLC advice for a tool's field: no root named, the cause"
 fi
 
-# ── The overlay (doc/design-vm-guest-gpu.md) ────────────────────────
+# ── The overlay ─────────────────
 
 # The guest's native-context Mesa for its programs, built in the glibc
 # root: its archive and the manifest of the root that built it, each
@@ -1474,7 +1472,7 @@ nrefused() {
 	    grep -qF "refused: $2" "$WORK/kvc.log"
 }
 
-# ── The GSP firmware's archive (doc/design-vfio-copyout.md) ─────────────
+# ── The GSP firmware's archive ──────
 
 # What the listing takes and refuses of a gpu-fw archive, on archives
 # built to break it, as the overlay's are: lib, lib/firmware, then all
@@ -1714,10 +1712,9 @@ else
 	else
 		fail "a build that makes one iris shader fewer was taken"
 	fi
-	mkdir -p "$WORK/t/mk" "$WORK/t/bin/swm-wl" "$WORK/t/doc" &&
+	mkdir -p "$WORK/t/mk" "$WORK/t/bin/swm-wl" &&
 	    cp "$ROOT/mk/agent.mk" "$ROOT/mk/cc.mk" "$ROOT/mk/jobs.mk" \
-	    "$ROOT/mk/prefix.mk" "$WORK/t/mk/" &&
-	    cp "$ROOT/doc/design-vmm-gfx.md" "$WORK/t/doc/" &&
+	    "$ROOT/mk/prefix.mk" "$ROOT/mk/virgl-audit.keys" "$WORK/t/mk/" &&
 	    (cd "$ROOT/bin/swm-wl" && cp upstream mesa.patch \
 	    virglrenderer.audit nctx-mesa.shaders "$WORK/t/bin/swm-wl/") &&
 	    awk -v p="$_spv" '$2 == p { c = substr($0, 1, 1);

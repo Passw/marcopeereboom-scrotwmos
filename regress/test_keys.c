@@ -698,8 +698,8 @@ test_tt_master(void)
 }
 
 /*
- * keys_screen_hash / keys_screen_verify (M7 Design A screen unlock): the hash
- * must accept the right password, reject a wrong one, differ per-master and
+ * keys_screen_hash / keys_screen_verify (screen unlock): the hash must
+ * accept the right password, reject a wrong one, differ per-master and
  * per-password, and never alias the data_key (domain separation).
  */
 static void
@@ -750,7 +750,7 @@ test_screen_hash(void)
 }
 
 /*
- * keys_handoff_build / keys_handoff_parse (M7 Design A stub->dom0 handoff):
+ * keys_handoff_build / keys_handoff_parse (stub->dom0 handoff):
  * a built blob round-trips, with a home key and without one; a bad
  * magic/version/length/flag is refused and leaves every output zeroed.
  */
@@ -1598,7 +1598,7 @@ test_config(void)
 }
 
 /*
- * D2 A/B slots: two usernames on ONE master.  The boot-blob name binds the
+ * A/B slots: two usernames on ONE master.  The boot-blob name binds the
  * username, so marco (slot A) and marcob (slot B) find different boot
  * images; the disk blob and the session data key are per master, so both
  * slots share them.  The KAT names were computed outside this code:
@@ -1724,8 +1724,8 @@ test_ab_slots(void)
  * files, never a name that lands elsewhere in the rootfs.
  */
 /*
- * The layout's keymap (decision 3): one archive, its two directories and
- * the file, as served unread; out of bounds or a short out refused.
+ * The layout's keymap: one archive, its two directories and the file,
+ * as served unread; out of bounds or a short out refused.
  */
 static void
 test_keymap_cpio(void)
@@ -2427,7 +2427,7 @@ main(void)
 	kat_secretbox();
 	test_secretbox_tweetnacl();
 
-	/* two-key crypto core */
+	/* Two-key crypto core */
 	test_sign_keypair();
 	test_image_sign();
 	test_signify();
@@ -2435,12 +2435,12 @@ main(void)
 	test_data_key();
 	test_tt_master();
 	test_tt_dir();
-	/* M7 Design A: screen-unlock hash + stub->dom0 handoff codec */
+	/* Screen-unlock hash + stub->dom0 handoff codec */
 	test_screen_hash();
 	test_handoff();
 	test_handoff_cpio();
 	test_rootkey_cpio();
-	/* M7 D2: A/B slots on one master */
+	/* A/B slots on one master */
 	test_ab_slots();
 	/* The lay-down: a sealed config per world */
 	test_config();
@@ -2509,7 +2509,7 @@ main(void)
 	    "the username is bound: right password, wrong user is refused");
 
 	/* --- a rescue credential is just another username on the same master
-	 *     (the family model: marco, marcob, rescue all reach M_real, so
+	 *     (marco, marcob, rescue all reach M_real, so
 	 *     rescue can open every world-slot to migrate a->b) --- */
 	tally_check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "rescue",
 	    "0000-1111-2222", R) == 1, "a rescue credential is added at index 1");

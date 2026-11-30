@@ -17,8 +17,8 @@
 
 # test_vm_session.sh — a VM is a session the compositor manages.
 #
-# session_isolation vm.  The compositor launches swm-vmm the
-# way it launches every session daemon; the guest agent answers the
+# session_isolation vm.  The compositor launches swm-vmm the way it
+# launches every session daemon; the guest agent answers the
 # handshake; kill -9 on the VMM is one dead session, never a dead
 # desktop.  Two legs:
 #
@@ -54,8 +54,8 @@ VMM="$ROOT/build/vmm/swm-vmm"
 PPM_REGION="$ROOT/build/regress/ppm_region"
 # The most a cold program start may take in the guest while a 1 GiB
 # write and its fsync stream to a disk throttled to 20 MB/s (vm_load):
-# measured at 8 to 10 ms on the test box with the disk write-through and
-# the pool, 50 s before; fifty times the measure.
+# measured at 8 to 10 ms with the disk write-through and the pool, 50 s
+# before; fifty times the measure.
 VM_LOAD_EXEC_MS="${VM_LOAD_EXEC_MS:-500}"
 VM_LOAD_BPS="${VM_LOAD_BPS:-20971520}"
 GRIM="$(command -v grim 2>/dev/null || true)"
@@ -1256,15 +1256,15 @@ vm_tiles() {
 }
 
 # The disk under load: the session's cgroup has its disk's device throttled to
-# VM_LOAD_BPS with io.max, the pace of the stick the glass run had; in the
-# guest, a 1 GiB write streams with its fsync, and beside it a binary not yet
-# in the guest's cache is exec'd and timed.  With one in-order io thread that
-# exec waited behind the ring of writes, tens of seconds; with requests
-# in flight at once it does not.  Then eight files of known bytes, each
-# fsynced and said, and the 1 GiB read back direct, for the record.  The
-# numbers are printed; the assert is the exec under VM_LOAD_EXEC_MS.  A
-# box whose cgroup tree has no io controller skips.  Leg 2 only: the
-# cgroup is the monitor's.  $1 names the leg.
+# VM_LOAD_BPS with io.max, the pace of a slow USB stick; in the guest, a
+# 1 GiB write streams with its fsync, and beside it a binary not yet in the
+# guest's cache is exec'd and timed.  With one in-order io thread that exec
+# waited behind the ring of writes, tens of seconds; with requests in flight
+# at once it does not.  Then eight files of known bytes, each fsynced and
+# said, and the 1 GiB read back direct, for the record.  The numbers are
+# printed; the assert is the exec under VM_LOAD_EXEC_MS.  A box whose cgroup
+# tree has no io controller skips.  Leg 2 only: the cgroup is the monitor's.
+# $1 names the leg.
 vm_load() {
 	_leg=$1
 	_cg=/sys/fs/cgroup/scrotwm/vm1
@@ -1433,7 +1433,6 @@ vm_clip() {
 	# change in that same instant leaves the satellite (0.8.3) asleep
 	# on the X11 reply it already holds.
 	sleep 1
-	_n=$(lines_matching "$SERIAL" "'-t' 'vcb' .*\] PASTE ")
 	vm_clip_key F2
 	if wait_lines_above "$SERIAL" "'-t' 'vcb' .*\] PASTE vx-clip\$" 0 300 &&
 	    wait_lines_above "$SERIAL" "'-t' 'vcb' .*\] PPASTE vx-clip\$" 0 300; then
@@ -1595,11 +1594,11 @@ _erc=$?
 # Refused by session_config_validate, which every driver reaches, so
 # the rule holds wherever a session is launched from and not only
 # where this compositor happens to walk its config.  The launch then
-# fails, and a session that fails to launch is skipped, not fatal
-# (c5cf577): its workspace refuses spawns in ws_spawn_session, so it
-# never runs on the host, and the dom0 and every other session stay
-# up.  So the compositor is still running when timeout(1) ends it:
-# exit 124 exactly, the refusal by name, the skip, and no launch.
+# fails, and a session that fails to launch is skipped, not fatal:
+# its workspace refuses spawns in ws_spawn_session, so it never runs
+# on the host, and the dom0 and every other session stay up.  So the
+# compositor is still running when timeout(1) ends it: exit 124
+# exactly, the refusal by name, the skip, and no launch.
 if [ "$_erc" -eq 124 ] &&
     grep -q "vm sessions take no session_env" "$EDIR/out.log" &&
     grep -q "session vm1: launch failed .* skipping" "$EDIR/out.log" &&
@@ -1839,10 +1838,9 @@ WM_PID=""
 # And every VMM this leg started, by the pid the launcher printed.
 # Leg 2 boots the same two disk images: a VMM this leg orphaned still
 # holds one open read-write, and two VMMs on one XFS is a corruption
-# the next leg would report as a wrong boot count.  The house rule is
-# to record every pid started and sweep before the phase ends, and
-# "the compositor was asked to go" is not the same as "its children
-# are gone".
+# the next leg would report as a wrong boot count.  Every pid started
+# is recorded and swept before the phase ends: "the compositor was
+# asked to go" is not the same as "its children are gone".
 for _vp in $(sed -n 's/^.*session vm[12]: launched (pid \([0-9][0-9]*\).*$/\1/p' \
     "$LOG"); do
 	exited "$_vp" && continue
@@ -1897,20 +1895,19 @@ else
 	    XDG_RUNTIME_DIR="$WORKDIR" \
 	    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
 	# $! is the sudo job — a RECORDED pid; sudo forwards signals
-	# to the root compositor.  No pgrep, per the house rule.
+	# to the root compositor.  No pgrep: a name match can hit itself.
 	WM_ROOT=$!
 	# The launch budget must outlive a cold start, not just the
-	# handshake.  Measured on the test box with caches dropped —
-	# which is the fresh-boot case, since it makes the compositor,
-	# wlroots, the VMM and the fifteen-megabyte image all cold at
-	# once — a privsep VM took 65s to report launched on a cold box;
-	# the volume's size is not in it, the launcher opens the disk and
-	# hashes only the kernel and the initramfs.  Anything
-	# near that fails the launch assert on a fresh boot while every
-	# later assert, each with its own window, still passes: the
-	# session was fine, the clock was not.  120s is roughly double
-	# what was measured, and the loop still exits early the moment
-	# the compositor dies.
+	# handshake.  Measured with caches dropped — which is the
+	# fresh-boot case, since it makes the compositor, wlroots, the
+	# VMM and the fifteen-megabyte image all cold at once — a privsep
+	# VM took 65s to report launched on a cold box; the volume's size
+	# is not in it, the launcher opens the disk and hashes only the
+	# kernel and the initramfs.  Anything near that fails the launch
+	# assert on a fresh boot while every later assert, each with its
+	# own window, still passes: the session was fine, the clock was
+	# not.  120s is roughly double what was measured, and the loop
+	# still exits early the moment the compositor dies.
 	_i=0
 	while [ $_i -lt 1200 ]; do
 		grep -q 'session vm1: launched' "$LOG" 2>/dev/null && break

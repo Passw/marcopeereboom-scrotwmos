@@ -18,8 +18,7 @@
 #define _TT_PLACE_H_
 
 /*
- * place -- what swm-tt does in a backup place
- * (doc/design-timemachine-place.md, "Copying"), on the place's directory
+ * place -- what swm-tt does in a backup place, on the place's directory
  * dfd, the point read from src.  No mount and no wire: agent.c and
  * serve.c have those, so a host test runs these on any directory.  Each
  * returns a BACKUP_* code (vmm/backup_wire.h).

@@ -15,14 +15,13 @@
  */
 
 /*
- * wl_scene -- what dom0 sends the screen VM (doc/design-gfx-all-vm.md,
- * decision 4): an output's frame as the desktop tree's items, in render
- * order, each clipped to the output and in the frame's own pixels, after
- * the output's scale and transform, as wlroots' scene draws them
- * (types/scene/wlr_scene.c, scene_entry_render); and the frame's damage,
- * the boxes where its items differ from the last frame's, with each
- * source's own damage.  No wire, no state: the screen's link in
- * wl_session.c sends them.
+ * wl_scene -- what dom0 sends the screen VM: an output's frame as the
+ * desktop tree's items, in render order, each clipped to the output
+ * and in the frame's own pixels, after the output's scale and transform,
+ * as wlroots' scene draws them (types/scene/wlr_scene.c,
+ * scene_entry_render); and the frame's damage, the boxes where its items
+ * differ from the last frame's, with each source's own damage.  No wire,
+ * no state: the screen's link in wl_session.c sends them.
  */
 
 #ifndef _WL_SCENE_H_

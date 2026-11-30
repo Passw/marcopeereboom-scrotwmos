@@ -1,9 +1,8 @@
-# check-vfio's inner guest (doc/design-vm-vfio.md, decision 20): the
-# guest-std config with the drivers of the devices a leg binds: the msi,
-# storm and pair legs' AHCI disk, the msix and pair legs' NVMe disk, the
-# intx leg's SD card on an SD host controller with no MSI.  Each =y;
-# regress/test_vfio_boot.sh refuses any other line.  Built by that
-# script alone, unsigned, never shipped.
+# check-vfio's inner guest: the guest-std config with the drivers of
+# the devices a leg binds: the msi, storm and pair legs' AHCI disk, the
+# msix and pair legs' NVMe disk, the intx leg's SD card on an SD host
+# controller with no MSI.  Each =y; regress/test_vfio_boot.sh refuses
+# any other line.  Built by that script alone, unsigned, never shipped.
 CONFIG_ATA=y
 CONFIG_SATA_AHCI=y
 CONFIG_SCSI=y

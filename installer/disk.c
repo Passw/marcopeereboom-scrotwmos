@@ -62,7 +62,7 @@ static int
 is_virtual(const char *name)
 {
 	static const char *const pfx[] = {
-		"loop", "ram", "zram", "dm-", "sr", "md", "fd", "nbd", "dm",
+		"loop", "ram", "zram", "sr", "md", "fd", "nbd", "dm",
 	};
 	size_t	i;
 

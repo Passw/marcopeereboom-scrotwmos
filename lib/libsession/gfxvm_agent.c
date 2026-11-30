@@ -107,7 +107,7 @@ trunk_msg(struct gfxvm_agent *a, uint32_t tag, uint8_t *out, size_t *k)
 	switch (vgt_check(a->msg, a->hdr.len)) {
 	case VGT_ADD:
 		memcpy(&add, a->msg, sizeof(add));
-		/* A tag new at each ADD, never one the slot had (decision 22). */
+		/* A tag new at each ADD, never one the slot had. */
 		if (add.slot != s + 1 || a->slot[s].live || add.ram == 0 ||
 		    add.cpu > GFXVM_CPU_MAX_PCT ||
 		    (a->slot[s].seen && tag <= a->slot[s].tag))
@@ -141,9 +141,8 @@ trunk_msg(struct gfxvm_agent *a, uint32_t tag, uint8_t *out, size_t *k)
 
 /*
  * The compositor's EXPORT of tag, relayed by the VMM: to its vmm-gfx on
- * the wire, as EXPORT (doc/design-gfx-vm.md, decision 54), the EXPORT's
- * sequence number and R.  Any other frame-channel message is not the
- * VMM's.  0, or -1; *k put at out.
+ * the wire, as EXPORT, the EXPORT's sequence number and R.  Any other
+ * frame-channel message is not the VMM's.  0, or -1; *k put at out.
  */
 static int
 frame_msg(struct gfxvm_agent *a, uint32_t tag, uint8_t *out, size_t *k)
@@ -238,11 +237,11 @@ gfxvm_agent_feed(struct gfxvm_agent *a, const uint8_t *p, size_t n,
 /*
  * A vmm-gfx's message, held to what the gfx VM's vmm-gfx sends, never
  * with a descriptor: 0 to frame it as it is, 1 to frame the GEM record
- * put in *g in its place (doc/design-gfx-vm.md, decisions 34 and 39), 2
- * the EXPORT_REPLY of kind GEM put in *x (decision 54), -1 to end that
- * vmm-gfx.  A MAP_REPLY OK is dom0's shape, with a descriptor: here it
- * is broken, as is a MAP_GEM of another length, and an EXPORT_GEM whose
- * code is not one of EXPORT_REPLY's, with G when OK and none else.
+ * put in *g in its place, 2 the EXPORT_REPLY of kind GEM put in *x, -1
+ * to end that vmm-gfx.  A MAP_REPLY OK is dom0's shape, with a
+ * descriptor: here it is broken, as is a MAP_GEM of another length, and
+ * an EXPORT_GEM whose code is not one of EXPORT_REPLY's, with G when OK
+ * and none else.
  */
 static int
 gfx_check(const uint8_t *m, size_t n, int nfd, struct vgt_gem *g,
@@ -298,11 +297,10 @@ gfx_check(const uint8_t *m, size_t n, int nfd, struct vgt_gem *g,
 /*
  * A test's build alone, never the image's (the top Makefile's
  * AGENT_CHECKS refuses gfxvm_agent_swap in the shipped agent): the
- * hostile gfx VM of test_vm_gfxvm.sh's leg 9 (doc/design-gfx-vm.md, PR
- * 3c-2), an agent taken over (the threat model's attacker 4), which
- * sees every client's G.  Slot 1's GEM records go as they are, and its
- * last G is kept; a later slot's names that G instead of its own, once
- * slot 1 named one.
+ * hostile gfx VM of test_vm_gfxvm.sh's leg 9, an agent taken over (the
+ * threat model's attacker 4), which sees every client's G.  Slot 1's GEM
+ * records go as they are, and its last G is kept; a later slot's names
+ * that G instead of its own, once slot 1 named one.
  */
 static uint32_t	gfxvm_agent_swap;
 

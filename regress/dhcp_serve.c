@@ -17,8 +17,8 @@
 /*
  * dhcp_serve -- a scripted DHCP server for test_net_dhcp_wire.c.  It answers
  * on one interface, from 10.9.0.1, with 10.9.0.50/24, router 10.9.0.1,
- * name servers 10.9.0.53 and 9.9.9.9, time server 10.9.0.123 (option 42,
- * 3d), and a lease of LEASE seconds.  The mode bends it:
+ * name servers 10.9.0.53 and 9.9.9.9, time server 10.9.0.123 (option 42),
+ * and a lease of LEASE seconds.  The mode bends it:
  *
  *	ok		every DISCOVER an OFFER, every REQUEST an ACK
  *	nak		a REQUEST gets a NAK
@@ -42,7 +42,7 @@
  * carries one in its sname: a test build's engine says there what it
  * decided the send on (net_dhcp.c engine_send; test_dhcp_link.c).
  *
- * The INIT-REBOOT modes (4c-2, test_dhcp_link.c) tell a reboot REQUEST
+ * The INIT-REBOOT modes (test_dhcp_link.c) tell a reboot REQUEST
  * -- ciaddr 0, option 50, no option 54 -- from a select one (option 54)
  * and a renewal (ciaddr set), and answer the reboot one from 10.9.0.2:
  *

@@ -49,17 +49,6 @@
 
 #include "x11.h"
 
-/*
- * --- Pending externs --------------------------------------------------
- *
- * Used below but implemented in backend/library files not yet extracted
- * from spectrwm.c.  Declared here (matching the extern-per-file-that-
- * needs-it convention already used by bar_fmt.c/config.c/workspace.c for
- * the config globals) so this file is a valid, self-contained translation
- * unit.  Drop each line once its owning file lands the real prototype in
- * x11.h.
- */
-
 /* --- Screen enumeration ---------------------------------------------- */
 
 /*

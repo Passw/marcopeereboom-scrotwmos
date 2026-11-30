@@ -16,8 +16,7 @@
 #
 
 #
-# test_ct_rootless -- rootless swmtool ct end to end
-# (doc/design-byol-containers.md, "Rootless"), as root, in
+# test_ct_rootless -- rootless swmtool ct end to end, as root, in
 # mount, PID and net namespaces of the test's own: tmpfs over /etc/sv,
 # /var/lib, /var/log, /run and /usr/local/bin, an overlay on /etc (the
 # test's users ctu, ctv and ctn, root's ct and its range), the test's
@@ -46,7 +45,7 @@
 #	       shows ctu's alone; ctu's bridge asked (no MAC, no address),
 #	       one that names its MAC (an edited YAML), device bind,
 #	       --temp and rm refused
-#   net        vmnat's socket (R3) in this net namespace, lan0 a bridge of
+#   net        vmnat's socket in this net namespace, lan0 a bridge of
 #	       its own: allow -f, -l (dhcp, a static address); a user's n1
 #	       on both bridges: root's record (CT_NAT_DIR, its MACs and
 #	       addresses), its NICs and addresses, its ports swmu on each
@@ -612,7 +611,7 @@ if [ "${2:-}" = inner ]; then
 	    2>&1 | grep -c '10\.9\.0\.50')"
 	res N3RESOLV "$(as "$U" "$SWMTOOL" ct exec n3 cat /etc/resolv.conf \
 	    2>&1 | grep -m1 nameserver)"
-	# A lease told, as a keeper once did: vmnat learns them itself.
+	# A lease told is refused: vmnat learns them itself.
 	res NHLEASE "$(as "$CTUID" "$W/place_poke" lease ctu n3 2>&1)"
 	# The keeper the ct user's, its engine its own uid: neither root.
 	res N3KEEPUID "$(for _k in $(cat \
@@ -1383,7 +1382,7 @@ else
 	fail "leftover: cgroups $_cgl"
 fi
 
-# disk (doc/design-byol-containers.md, "A user's disk")
+# disk
 QL=268435456
 if [ -n "${QSKIP:-}" ]; then
 	skip_note "disk: $QSKIP" 9

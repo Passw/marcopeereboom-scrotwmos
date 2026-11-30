@@ -299,7 +299,7 @@ else
 	fail "scrotwmd did not map client surface"
 fi
 
-# The cursor's tag (doc/design-gfx-all-vm.md, "The trusted path"): the
+# The cursor's tag: the
 # window with the keyboard is session test's, the first configured, so
 # the tag beside the arrow names it: its first letters, slot 0.
 if wait_log "cursor: tag TE, slot 0" "$WORKDIR/wm.log" 30; then
@@ -308,7 +308,7 @@ else
 	fail "the cursor's tag does not name session test"
 fi
 
-# F12 is the dom0 build's (doc/design-settings.md): this build, byol's
+# F12 is the dom0 build's: this build, byol's
 # and a test's init's, asks the monitor for no world's settings, so its log
 # has no "settings:" refusal.
 if ! grep -q "settings:" "$WORKDIR/wm.log"; then
@@ -616,10 +616,10 @@ fi
 
 # No session_default: refused before it starts.  session_default is
 # REQUIRED -- it owns every workspace no workspace_session names -- so a
-# config without it has workspaces that belong to nobody.  Fail closed,
-# never a guess between the host and a jail, and never a live
-# compositor that can only ever refuse.  Caught the moment the config is
-# read, not at the keybind.
+# config without it has workspaces that belong to nobody.  Fail closed:
+# never a guess between the host and a jail, and never a live compositor
+# that can only ever refuse.  Caught the moment the config is read, not
+# at the keybind.
 printf 'bar_enabled\t= 0\nprogram[term]\t= %s -t nodefault -d 60000\n' \
     "$TEST_CLIENT" > "$CWORK/nd.conf"
 _ndrc=0
@@ -656,8 +656,8 @@ fi
 # is merely absent: with no -f and nothing where scan_config looks, the
 # defaults name no session_default and no workspace_session, so the
 # spawn guard refuses to start rather than bring up a desktop where
-# every launch is silently refused (fail closed).  HOME is an
-# empty directory of our own; /etc/scrotwmos.conf is the other place it
+# every launch is silently refused (fail closed).  HOME is an empty
+# directory of our own; /etc/scrotwmos.conf is the other place it
 # looks, and a box that has one would make this case about that file
 # instead, so skip there.
 if [ -e /etc/scrotwmos.conf ]; then
@@ -1606,8 +1606,8 @@ fi
 
 # ── Test 9r: started locked, black until a locker unlocks ───────────
 #
-# byol's boot the TPM opened starts its compositor with SWM_LOCKED=1
-# (doc/design-byol-tpm.md): no one typed a password, so nothing may be
+# byol's boot the TPM opened starts its compositor with SWM_LOCKED=1:
+# no one typed a password, so nothing may be
 # drawn but black until a lock client takes the lock and unlocks.  A
 # window maps meanwhile; its color must not show until the unlock, and
 # then must.
@@ -2224,9 +2224,8 @@ fi
 
 # ── Test 9u: the keyboard follows the pointer off an open menu ──────
 #
-# An open menu's grab kept the keyboard on its window whatever focus
-# was set (xdg_keyboard_grab_enter does nothing): with gvim's menu open
-# and the pointer on Firefox, the keys still went to gvim.  The menu
+# An open menu's grab must not keep the keyboard on its window when
+# focus moves (xdg_keyboard_grab_enter does nothing).  The menu
 # stays open; the keys go to the window the pointer focused, and back
 # to the menu's when the pointer is back.  In a session (scrotwmd sets
 # the focus the host gives) and on the host (byol's windows).
@@ -4298,11 +4297,11 @@ fi
 #
 # Two windows on ws 1 with the pointer on the master, two on ws 2 with
 # the pointer moved to the stack, back to ws 1.  spectrwm, run on this
-# scenario (its source built here, in an Xvfb), keeps the master
-# focused under default, hands the stack the focus under follow, and
-# under manual never let the pointer focus the master at all, so the
-# stack, the last window opened, holds it.  Then a motion on the stack:
-# default and follow focus it, manual does not.  Two asserts a mode.
+# scenario (built from its source, in an Xvfb), keeps the master focused
+# under default, hands the stack the focus under follow, and under manual
+# never let the pointer focus the master at all, so the stack, the last
+# window opened, holds it.  Then a motion on the stack: default and
+# follow focus it, manual does not.  Two asserts a mode.
 echo ""
 echo "--- test 9q: focus_mode in a workspace switch, as spectrwm's ---"
 

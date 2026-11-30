@@ -18,19 +18,18 @@
 #define _FRAME_COPY_H_
 
 /*
- * frame_copy -- copy mode's read that never waits (doc/design-vfio-copyout.md,
- * "The frame's way out", "Never waiting", "Damage", "Two readbacks out"):
- * the damage kept across frames as full-width bands, a ring of two
- * readback slots each holding a sync file or a GL sync object, the copy
- * into the window when a slot's fence has signaled, and the copy line.
- * No GL and no wlroots here: the GL glue is main.c's, called through
- * struct fc_ops, so a test drives this with fakes.
+ * frame_copy -- copy mode's read that never waits: the damage kept
+ * across frames as full-width bands, a ring of two readback slots each
+ * holding a sync file or a GL sync object, the copy into the window
+ * when a slot's fence has signaled, and the copy line.  No GL and no
+ * wlroots here: the GL glue is main.c's, called through struct fc_ops,
+ * so a test drives this with fakes.
  */
 
 #include <stddef.h>
 #include <stdint.h>
 
-#define FC_SLOTS	2		/* readbacks out at once (decision 6) */
+#define FC_SLOTS	2		/* readbacks out at once */
 #define FC_BANDS	16		/* lib/libbus BUS_BUF_DAMAGE */
 #define FC_POLL_MS	2		/* a GL sync object's poll */
 #define FC_LATE_US	1000000ULL	/* a read this late is said */
@@ -119,9 +118,9 @@ struct frame_copy {
 	int			 whole;		/* the next read is whole */
 	uint32_t		 w, h;		/* the slots' frame size */
 	/*
-	 * Two frames in the target (doc/design-vfio-copyout.md, decision
-	 * 16): the half the next copy writes, and the rows the other half
-	 * holds newer than it, the last copy's bands, or all of them.
+	 * Two frames in the target: the half the next copy writes, and
+	 * the rows the other half holds newer than it, the last copy's
+	 * bands, or all of them.
 	 */
 	unsigned		 half;
 	struct fc_band		 prev[FC_BANDS];

@@ -29,14 +29,14 @@
  * serial port as PNP0501 — without that the 8250 driver has no line
  * for ttyS0, polls, and the guest's own console writes stall.
  *
- * The PCI bus (doc/design-vm-pci.md) is declared here and nowhere
- * else: an MCFG (PCI Firmware Specification 3.3, 4.1.2) naming bus
- * 0's ECAM, a PCIe root bridge PCI0 whose _CRS names bus 0 and the
- * windows BARs go in (the 64-bit one when the guest's address width
- * leaves room for it), and a PNP0C02 motherboard resource reserving
- * the ECAM, as that spec asks.  No _OSC, so the guest keeps PCIe
- * hot-plug, AER, PME, LTR and DPC to the firmware, which is to say
- * off; a _PRT naming each INTx line a function of the bus has.
+ * The PCI bus is declared here and nowhere else: an MCFG (PCI Firmware
+ * Specification 3.3, 4.1.2) naming bus 0's ECAM, a PCIe root bridge PCI0
+ * whose _CRS names bus 0 and the windows BARs go in (the 64-bit one when
+ * the guest's address width leaves room for it), and a PNP0C02
+ * motherboard resource reserving the ECAM, as that spec asks.  No _OSC,
+ * so the guest keeps PCIe hot-plug, AER, PME, LTR and DPC to the
+ * firmware, which is to say off; a _PRT naming each INTx line a function
+ * of the bus has.
  *
  * The one thing the guest may do to the host through these tables
  * is power itself off: _S5_ names the sleep type and the FADT names

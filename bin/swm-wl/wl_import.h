@@ -15,11 +15,10 @@
  */
 
 /*
- * wl_import -- dom0's end of the screen's import channel
- * (doc/design-gfx-all-vm.md, decision 5; vmm/vgpu_frame.h): IMPORT gives
- * the screen's vmm-gfx a dma-buf dom0 checked, by an id dom0 gives once
- * in that screen's life; IMPORT_REPLY says whether it is held; DROP
- * takes it back, unanswered.  vmm-gfx answers in order, so the replies
+ * wl_import -- dom0's end of the screen's import channel (vmm/vgpu_frame.h):
+ * IMPORT gives the screen's vmm-gfx a dma-buf dom0 checked, by an id dom0
+ * gives once in that screen's life; IMPORT_REPLY says whether it is held;
+ * DROP takes it back, unanswered.  vmm-gfx answers in order, so the replies
  * are matched to the IMPORTs out, oldest first.  No wlroots and no event
  * loop: the caller watches the descriptor, so a test drives both ends.
  */

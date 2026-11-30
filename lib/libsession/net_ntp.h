@@ -36,12 +36,12 @@ struct net_dhcp;
 struct stat;
 
 /*
- * net_ntp as the config gives it, decided for the monitor as
- * net_dns_conf decides net_dns: found is conf_early's result for the key,
- * v its value and st the file it read; uplink and upst as net_dns_conf's.
- * 0: none.  1: a (host order) and *n -- 1..NET_DHCP_NTP_MAX addresses,
- * "," between, no space, none twice, each passing net_dns_ok.  -1:
- * anything else (the monitor starts no trunk).
+ * net_ntp as the config gives it, decided for the monitor as net_dns_conf
+ * decides net_dns: found is conf_early's result for the key, v its value
+ * and st the file it read; uplink and upst as net_dns_conf's.  0: none.
+ * 1: a (host order) and *n -- 1..NET_DHCP_NTP_MAX addresses, "," between,
+ * no space, none twice, each passing net_dns_ok.  -1: anything else (the
+ * monitor starts no trunk).
  */
 int	net_ntp_conf(int found, const char *v, const struct stat *st,
 	    int uplink, const struct stat *upst, uint32_t *a, int *n);

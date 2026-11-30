@@ -18,7 +18,7 @@
  * test_vgfx_i915 -- virglrenderer's i915 backend, i915_ccmd.c as
  * virglrenderer.patch leaves it (the host source fuzz_vkr_cs builds
  * from), on a fake: drmIoctl records what would reach i915, and the drm
- * context's calls are stubs (doc/design-gpu-blame.md).  A guest's
+ * context's calls are stubs.  A guest's
  * execbuffer whose buffers carry EXEC_OBJECT_CAPTURE reaches the kernel
  * without it, each other flag of the buffer kept; one buffer without it
  * unchanged; and the guest's request in its shared page not written.

@@ -62,35 +62,32 @@
  */
 #define NET_TRUNK_NAME		"net.trunk"
 /*
- * A NIC measure's scratch VM's (doc/design-nic-measure.md): outside the
- * grammar as the trunk's, and not the trunk's, so the trunk runs beside
- * it, its cgroup apart.
+ * A NIC measure's scratch VM's: outside the grammar as the trunk's, and
+ * not the trunk's, so the trunk runs beside it, its cgroup apart.
  */
 #define NET_NICM_NAME		"net.nicm"
 /*
- * ttvm (doc/design-timemachine-place.md, D20): its name, outside
- * the wire's grammar as the trunk's, its RAM, its VMM's own over it, and
- * its weight: a copy waits on the worlds.
+ * ttvm's: its name, outside the wire's grammar as the trunk's, its RAM,
+ * its VMM's own over it, and its weight: a copy waits on the worlds.
  */
 #define TTVM_NAME		"tt.vm"
 #define TTVM_RAM		(512ULL << 20)
 #define TTVM_VMM_MEM		(64ULL << 20)
 #define TTVM_CPU_WEIGHT	50
 /*
- * The gfx VM's (doc/design-gfx-vm.md, "The monitor"): its VMM's name,
- * outside the wire's grammar as the trunk's; and its slots' vmm-gfx,
- * "gfxvm-slot1" to "gfxvm-slot4", inside it, as vmm-gfx's -n takes only
- * a session's name, and refused to any session (session_config_validate).
- * Each a cgroup of the role's own parent.
+ * The gfx VM's: its VMM's name, outside the wire's grammar as the
+ * trunk's; and its slots' vmm-gfx, "gfxvm-slot1" to "gfxvm-slot4", inside
+ * it, as vmm-gfx's -n takes only a session's name, and refused to any
+ * session (session_config_validate).  Each a cgroup of the role's own
+ * parent.
  */
 #define GFXVM_NAME		"gfx.vm"
 #define GFXVM_SLOT_NAME		"gfxvm-slot"
 /*
- * The screen VM's (doc/design-gfx-all-vm.md, "The screen VM"): its VMM's
- * name, outside the wire's grammar as the trunk's; and its vmm-gfx's,
- * inside it, as vmm-gfx's -n takes only a session's name, and refused to
- * any session (session_config_validate).  Each a cgroup of its kind's
- * root, as a VM's and its vmm-gfx's are.
+ * The screen VM's: its VMM's name, outside the wire's grammar as the
+ * trunk's; and its vmm-gfx's, inside it, as vmm-gfx's -n takes only a
+ * session's name, and refused to any session (session_config_validate).
+ * Each a cgroup of its kind's root, as a VM's and its vmm-gfx's are.
  */
 #define SCREEN_NAME		"screen.vm"
 #define SCREEN_GFX_NAME		"screen-gfx"
@@ -180,10 +177,10 @@ session_reach_net(int reach)
 #define SESSION_KIND_VM		1
 #define SESSION_KIND_CONTAINER	2
 /*
- * A VM's vmm-gfx (doc/design-vmm-gfx.md): the monitor's alone, never a
- * config's or the wire's.  A VM's jail -- its namespaces, no PID 1 --
- * with the display GPU's render node and a sysfs subset in its empty
- * root (setup_gfx_root), its own uid below the floor, an empty
+ * A VM's vmm-gfx: the monitor's alone, never a config's or the
+ * wire's.  A VM's jail -- its namespaces, no PID 1 -- with the
+ * display GPU's render node and a sysfs subset in its empty root
+ * (setup_gfx_root), its own uid below the floor, an empty
  * environment, and its cgroup under SESSION_CGROUP_GFX_ROOT.
  */
 #define SESSION_KIND_GFX	3
@@ -199,7 +196,7 @@ session_reach_net(int reach)
 
 /*
  * What a VM takes a held GPU for (session_gpu): none, its desktop, or
- * that and computing (uvm and its nodes, doc/design-gpu-compute.md).
+ * that and computing (uvm and its nodes).
  */
 #define SESSION_GPU_NONE	0
 #define SESSION_GPU_GRAPHICS	1
@@ -268,16 +265,16 @@ session_name_valid(const char *name)
 /*
  * Where a rescue session sees dom0's tree, read-only (setup_rescue): its
  * swm-vmm and the signed blobs, which swmtool's place commands boot the
- * ttvm from (doc/design-timemachine-place.md, "Reading back").
+ * ttvm from.
  */
 #define SESSION_TREE_ROOT	"/scrotwmos"
 #define SESSION_IMAGE_STORE	"images"
 #define SESSION_IMAGE_ROOT	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE
 /*
- * byol's store (doc/design-byol-timetravel.md): its swmdata at
- * SESSION_SWMDATA_ROOT, the root an image in its SESSION_IMAGE_STORE,
- * mapped as SESSION_STORE_ROOTDEV (installer/install.h plan_store_script,
- * libtt's byol host, swm-exchange).
+ * byol's store: its swmdata at SESSION_SWMDATA_ROOT, the root an image in
+ * its SESSION_IMAGE_STORE, mapped as SESSION_STORE_ROOTDEV
+ * (installer/install.h plan_store_script, libtt's byol host,
+ * swm-exchange).
  */
 #define SESSION_STORE_ROOT_IMG	"root.img"
 /*
@@ -318,10 +315,9 @@ session_name_valid(const char *name)
 /*
  * Inside a container world's root image with a home: a tmpfs of root's
  * the launcher mounts, read-only, where the monitor mounts each point
- * F11's m asks for at /points/<hour>, the share's at /points/share/<hour>
- * (doc/design-timemachine.md, "F11: disaster recovery").  Its inodes:
- * itself, share/, and a directory for every point of the home's and of
- * the share's (POINTS_MAX each).
+ * F11's m asks for at /points/<hour>, the share's at /points/share/<hour>.
+ * Its inodes: itself, share/, and a directory for every point of the
+ * home's and of the share's (POINTS_MAX each).
  */
 #define SESSION_POINTS_ROOT	"/points"
 #define SESSION_POINTS_INODES	1026
@@ -483,17 +479,15 @@ int	session_store_stamp(int dirfd);
 /*
  * dom0's own: the monitor and what it starts but the VMs and vmm-gfx,
  * which each go to their own.  Its memory.min SESSION_DOM0_MEM_MIN: twice
- * dom0's measured peak, 197 MiB on a Rocket Lake desktop at a 4K output under eight
- * Chromium tabs in a VM, rounded up to 64 MiB (doc/design-vmm-gfx.md,
- * "Bounds").
+ * dom0's measured peak, about 197 MiB at a 4K output under eight Chromium
+ * tabs in a VM, rounded up to 64 MiB.
  */
 #define SESSION_CGROUP_DOM0_NAME	"scrotwm-dom0"
 #define SESSION_DOM0_MEM_MIN	(448ULL << 20)
 /*
  * The gfx VM's role: its VMM's and its slots' vmm-gfx's, under one parent
  * that lives from the monitor's start to its end, so pages a client
- * still maps after a gfx VM's end stay counted (doc/design-gfx-vm.md,
- * decision 8).
+ * still maps after a gfx VM's end stay counted.
  */
 #define SESSION_CGROUP_GFXVM_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm-gfxvm"
 #define SESSION_CPU_WEIGHT_MAX	10000
@@ -543,8 +537,8 @@ struct session_config {
 	const char		*name;		/* "work", "banking", etc. */
 	const char		*rootfs;	/* path to rootfs directory */
 	/*
-	 * A per-world ENCRYPTED session image (M7 double-FDE).  When set, the
-	 * root monitor opens it as a dm-crypt device (lib/libsession/dmcrypt.c,
+	 * A per-world ENCRYPTED session image.  When set, the root monitor
+	 * opens it as a dm-crypt device (lib/libsession/dmcrypt.c,
 	 * ioctl-only) and the container mounts / the VM boots from the resulting
 	 * block device -- instead of a plaintext rootfs directory.  The key is
 	 * NOT here and NEVER crosses the wire: the monitor supplies the per-world
@@ -589,12 +583,12 @@ struct session_config {
 	 */
 	char			 image_node[SESSION_PATH_MAX];
 	/*
-	 * The world's home image (M7, /home sliced off): a second encrypted
-	 * image, mounted read-write at the session's HOME inside the
-	 * read-only root.  A container on an image only.  Its key is not the
-	 * root's: 64 random bytes sealed on the ESP under each world that may
-	 * open it (the A/B world and rescue), handed to the monitor in the
-	 * boot handoff.  home_node is its mapper node, filled like image_node.
+	 * The world's home image: a second encrypted image, mounted
+	 * read-write at the session's HOME inside the read-only root.  A
+	 * container on an image only.  Its key is not the root's: 64 random
+	 * bytes sealed on the ESP under each world that may open it (the A/B
+	 * world and rescue), handed to the monitor in the boot handoff.
+	 * home_node is its mapper node, filled like image_node.
 	 */
 	const char		*home;		/* the home image path */
 	char			 home_node[SESSION_PATH_MAX];
@@ -621,73 +615,70 @@ struct session_config {
 	 */
 	const char		*vm_gpu;
 	/*
-	 * A 3D path's (doc/design-vmm-gfx.md), the monitor's: the socket
-	 * between a VM and its vmm-gfx, a VM's end or vmm-gfx's own (-R);
-	 * a VM's end pipe, its write end (-E).  0 none.
+	 * A 3D path's, the monitor's: the socket between a VM and its
+	 * vmm-gfx, a VM's end or vmm-gfx's own (-R); a VM's end pipe, its
+	 * write end (-E).  0 none.
 	 */
 	int			 gfx_fd;
 	int			 gfx_end;
 	/*
-	 * A 3D path's frame channel (doc/design-vm-frames.md), the
-	 * monitor's pair: vmm-gfx's end (-F), taking no descriptor; or, in
-	 * a VM's config once its VMM is launched, the compositor's end,
-	 * which the CREATE answer carries after the bus.  0 none.
+	 * A 3D path's frame channel, the monitor's pair: vmm-gfx's end
+	 * (-F), taking no descriptor; or, in a VM's config once its VMM is
+	 * launched, the compositor's end, which the CREATE answer carries
+	 * after the bus.  0 none.
 	 */
 	int			 gfx_frame;
 	/*
-	 * Whole devices (doc/design-vm-vfio.md): the VFIO container, the
-	 * devices' groups, 0 past the last, opened by root, and their
-	 * functions, "0000:bb:dd.f[,...]" (-C, -V, -A), all or none: a
-	 * plain VM's GPU, one group, or the net VM's NICs.  0 and NULL
-	 * none.  No config file, command line or bus message sets them: the
-	 * monitor, after the gate.
+	 * Whole devices: the VFIO container, the devices' groups, 0 past
+	 * the last, opened by root, and their functions,
+	 * "0000:bb:dd.f[,...]" (-C, -V, -A), all or none: a plain VM's GPU,
+	 * one group, or the net VM's NICs.  0 and NULL none.  No config
+	 * file, command line or bus message sets them: the monitor, after
+	 * the gate.
 	 */
 	int			 vfio_container;
 	int			 vfio_group[SESSION_VFIO_GROUPS];
 	const char		*vfio_fns;
 	/*
-	 * ttvm (doc/design-timemachine-place.md, D20): the
-	 * monitor's own VM, made by session_backup_config alone: the signed
-	 * "ttvm" image, -p, the place's disk (-b; 0 for a network place)
-	 * and the point (-r; 0 for a scrub), both opened by the monitor and
-	 * still its own after the launch, and the idle I/O class.  No config
-	 * file, command line or bus message sets them.
+	 * ttvm: the monitor's own VM, made by session_backup_config alone:
+	 * the signed "ttvm" image, -p, the place's disk (-b; 0 for a
+	 * network place) and the point (-r; 0 for a scrub), both opened by
+	 * the monitor and still its own after the launch, and the idle I/O
+	 * class.  No config file, command line or bus message sets them.
 	 */
 	int			 backup;
 	int			 backup_place;
 	int			 backup_point;
 	/*
-	 * The gfx VM's role (doc/design-gfx-vm.md, "The monitor"), the
-	 * monitor's alone (mon_gfxvm.c): 1 for its VMM and for each slot's
-	 * vmm-gfx, whose cgroups are under SESSION_CGROUP_GFXVM_ROOT.  Its
-	 * VMM's control socket (-W), and slot n's device (-Y n:r:f:e): the
-	 * socket to slot n's vmm-gfx, its frame channel and its end pipe's
-	 * write end.  A slot's vmm-gfx takes -S.  No config file, command
-	 * line or bus message sets them.  0 none.
+	 * The gfx VM's role, the monitor's alone (mon_gfxvm.c): 1 for its
+	 * VMM and for each slot's vmm-gfx, whose cgroups are under
+	 * SESSION_CGROUP_GFXVM_ROOT.  Its VMM's control socket (-W), and
+	 * slot n's device (-Y n:r:f:e): the socket to slot n's vmm-gfx,
+	 * its frame channel and its end pipe's write end.  A slot's
+	 * vmm-gfx takes -S.  No config file, command line or bus message
+	 * sets them.  0 none.
 	 */
 	int			 gfxvm;
 	int			 gfxvm_ctl;
 	int			 gfxvm_y[GFXVM_GFX_UIDS][3];
 	/*
 	 * A session VM's quiesce socket (-Q), the VMM's end; the monitor
-	 * keeps the other (doc/design-points-later.md, A1).  0 none.
+	 * keeps the other.  0 none.
 	 */
 	int			 qz_fd;
 	/*
-	 * The session's start held for its home's point of the hour (doc/
-	 * design-timemachine.md): a container waits with its home mounted,
-	 * before its PID 1 runs anything, a VM before its VMM, for one byte
-	 * or the end on it.  The monitor's alone: it keeps the other end
-	 * (libtt's gate).  0 none.
+	 * The session's start held for its home's point of the hour: a
+	 * container waits with its home mounted, before its PID 1 runs
+	 * anything, a VM before its VMM, for one byte or the end on it.  The
+	 * monitor's alone: it keeps the other end (libtt's gate).  0 none.
 	 */
 	int			 point_gate;
 	/*
-	 * The screen VM's role (doc/design-gfx-all-vm.md, "The screen VM"),
-	 * the monitor's alone (mon_screen.c): 1 for its VMM and for its
-	 * vmm-gfx, which keeps one capability through its exec,
-	 * CAP_SYS_NICE (decision 11).  Its vmm-gfx's import channel's end
-	 * (-I), taking descriptors.  No config file, command line or bus
-	 * message sets them.  0 none.
+	 * The screen VM's role, the monitor's alone (mon_screen.c): 1 for
+	 * its VMM and for its vmm-gfx, which keeps one capability through
+	 * its exec, CAP_SYS_NICE.  Its vmm-gfx's import channel's end (-I),
+	 * taking descriptors.  No config file, command line or bus message
+	 * sets them.  0 none.
 	 */
 	int			 screen;
 	int			 gfx_import;
@@ -956,16 +947,16 @@ int	session_gpufw_open(const char *root, struct session_config *cfg,
 	    char *line, size_t len);
 
 /*
- * ttvm's config (doc/design-timemachine-place.md, D20), fixed in
+ * ttvm's config, fixed in
  * code as the trunk's: TTVM_NAME, a VM, uid and gid TTVM_UID,
  * TTVM_RAM, one vCPU, memory.max TTVM_RAM + TTVM_VMM_MEM,
  * cpu.weight TTVM_CPU_WEIGHT, the idle I/O class, no share, the
  * "ttvm" blob and -p, place its place's disk (0 none) and point its
  * point (0 none), and a bus that takes no descriptor either way.  reach
- * 0: no network (a USB place); else, an NFS or SMB place's, a
- * port on the net VM's switch, tag NET_TAG_BACKUP, of that reach (the
- * booted world's); session_net_open makes it.  0, or -1 with errbuf: the
- * uid is a real user's or group's.
+ * 0: no network (a USB place); else, an NFS or SMB place's, a port on
+ * the net VM's switch, tag NET_TAG_BACKUP, of that reach (the booted
+ * world's); session_net_open makes it.  0, or -1 with errbuf: the uid is
+ * a real user's or group's.
  */
 int	session_backup_config(struct session_config *cfg, const char *daemon,
 	    int place, int point, int reach, char *errbuf, size_t errlen);
@@ -1303,11 +1294,11 @@ int	session_gfxvm_parent(uint64_t bytes);
 int	session_cgroup_mem_max(const char *root, const char *name,
 	    uint64_t bytes);
 /*
- * dom0's floor (doc/design-vmm-gfx.md, "Bounds"), under the cgroup v2
- * root: its cgroup, SESSION_CGROUP_DOM0_NAME, made with memory.min
- * SESSION_DOM0_MEM_MIN and pid moved into it, and SESSION_CGROUP_GFX_NAME
- * made with memory.max host, the host's memory in bytes, less that.  0, or
- * -1 when host is not above the floor or a step fails.
+ * dom0's floor, under the cgroup v2 root: its cgroup,
+ * SESSION_CGROUP_DOM0_NAME, made with memory.min SESSION_DOM0_MEM_MIN and
+ * pid moved into it, and SESSION_CGROUP_GFX_NAME made with memory.max
+ * host, the host's memory in bytes, less that.  0, or -1 when host is not
+ * above the floor or a step fails.
  */
 int	session_dom0_floor(const char *root, uint64_t host, pid_t pid);
 

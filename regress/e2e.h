@@ -329,9 +329,6 @@ int	e2e_connect(uint32_t, uint16_t, int);
 int	e2e_syn_open(const char *);
 int	e2e_syn_count(int, uint32_t, uint32_t, uint16_t);
 
-/* An address, host order, as dotted quad into buf. */
-const char	*e2e_ntoa(uint32_t, char *, size_t);
-
 /*
  * The supervisor.  It holds the lock, sets itself the subreaper, and
  * runs fn in a child, whose output it relays to its own and, out not

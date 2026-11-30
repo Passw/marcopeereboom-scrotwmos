@@ -64,15 +64,14 @@
 
 /*
  * One conntrack table for every client, and a cap and a rate a source:
- * a client's new flows past NET_NAT_CAP live
- * ones are dropped (Firefox opens up to 900 connections, Chrome 256),
- * and past NET_NAT_RATE a second after a burst of NET_NAT_BURST -- the
- * cap counts no flow in TIME_WAIT or CLOSE, and the rate bounds those:
- * with TIME_WAIT at NET_NAT_TIME_WAIT seconds, a source holds at most
- * NET_NAT_BURST + NET_NAT_RATE * NET_NAT_TIME_WAIT of them.  The table
- * holds both for each of NET_NAT_CLIENTS (MONITOR_MAX_SESSIONS) and
- * NET_NAT_RESERVE of the router's own; the net VM's hash has
- * NET_NAT_BUCKETS buckets.
+ * a client's new flows past NET_NAT_CAP live ones are dropped (Firefox
+ * opens up to 900 connections, Chrome 256), and past NET_NAT_RATE a
+ * second after a burst of NET_NAT_BURST -- the cap counts no flow in
+ * TIME_WAIT or CLOSE, and the rate bounds those: with TIME_WAIT at
+ * NET_NAT_TIME_WAIT seconds, a source holds at most NET_NAT_BURST +
+ * NET_NAT_RATE * NET_NAT_TIME_WAIT of them.  The table holds both for
+ * each of NET_NAT_CLIENTS (MONITOR_MAX_SESSIONS) and NET_NAT_RESERVE
+ * of the router's own; the net VM's hash has NET_NAT_BUCKETS buckets.
  */
 #define NET_NAT_CAP		1024
 #define NET_NAT_RATE		16
@@ -95,20 +94,19 @@
 int	net_nat_ensure(const char *ports, const char *oif);
 
 /*
- * The lease's rules, masq and lease rebuilt in one
- * transaction, net_nat_ensure having made them: the masquerade out oif
- * (its whole name), or out any device (NULL: a monitor not PID 1, byol's,
- * which holds no lease; each subnet the host has an
- * address on, outside the ranges, then dropped and accepted as a
- * lease's, read at the call), or out none (""); a port's packet out any
- * device but oif dropped (all of them for ""); and with mask, a port's
- * packet to net/mask, the lease's on-link subnet, dropped from a source
- * not in lan, and accepted in nowan-lease -- and to onet/omask dropped
- * the same, never accepted, the one in force till now, whose route lives
- * until the new address replaces it (it only blocks too much, and goes at
- * the next change).
- * Host order.  Before each lease is applied (net_dhcp's apply); ""
- * before the first.  0, or -1.
+ * The lease's rules, masq and lease rebuilt in one transaction,
+ * net_nat_ensure having made them: the masquerade out oif (its whole
+ * name), or out any device (NULL: a monitor not PID 1, byol's, which
+ * holds no lease; each subnet the host has an address on, outside the
+ * ranges, then dropped and accepted as a lease's, read at the call), or
+ * out none (""); a port's packet out any device but oif dropped (all of
+ * them for ""); and with mask, a port's packet to net/mask, the lease's
+ * on-link subnet, dropped from a source not in lan, and accepted in
+ * nowan-lease -- and to onet/omask dropped the same, never accepted, the
+ * one in force till now, whose route lives until the new address replaces
+ * it (it only blocks too much, and goes at the next change).  Host order.
+ * Before each lease is applied (net_dhcp's apply); "" before the first.
+ * 0, or -1.
  */
 /*
  * Multihome's second uplink (also, NULL none), beside a lease out oif:

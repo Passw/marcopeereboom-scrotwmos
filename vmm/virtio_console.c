@@ -48,8 +48,7 @@
  * once port 1 is up (kernel/patches/0003: the driver lost them without
  * it); a panic before then prints nothing.  A panic prints on hvc0
  * even when another vcpu was stopped inside the driver's send
- * (kernel/patches/0004), and panic=-1 ends the VM
- * (doc/design-vm-pci.md, decision 14).
+ * (kernel/patches/0004), and panic=-1 ends the VM.
  *
  * Threading: the vcpu thread owns the register block and drives tx
  * from the QueueNotify exit, because the console driver spins on the
@@ -176,9 +175,8 @@ static struct {
 	struct vrx		rx;
 
 	/*
-	 * A session VM's quiesce, port 2 (-Q; doc/design-points-later.md,
-	 * A1): the monitor's socket and the guest PID 1's PORT_OPEN, its
-	 * bytes relayed as the bus's are.
+	 * A session VM's quiesce, port 2 (-Q): the monitor's socket and the
+	 * guest PID 1's PORT_OPEN, its bytes relayed as the bus's are.
 	 */
 	int			qz;
 	int			qz_fd;		/* -1 once the monitor left */
@@ -663,8 +661,7 @@ ctl_flush(struct vm *vm)
  * it: the gate on everything the peer sends.  On the console port it
  * is hvc saying it is up, and gates nothing.  The gfx VM's trunk, port
  * 2, is added last, opened as the bus is and never the console; its
- * PORT_OPEN gates the records to the gfx VM (doc/design-gfx-vm.md,
- * decision 17).
+ * PORT_OPEN gates the records to the gfx VM.
  */
 static void
 ctl_input(struct vm *vm, const struct vcon_ctl *c)
@@ -1292,7 +1289,7 @@ io_thread(void *arg)
 			vgt_frame(&trk, pfd + 3 + GFXVM_SLOTS, vmm_now_ns());
 			/* A strike here that ended the trunk: halted now. */
 			trk_halt(vm);
-			/* An EXPORT owed the agent goes now. */
+			/* An EXPORT owed to the agent goes now. */
 			if (vgt_pending(&trk))
 				trk_fill(vm, NULL);
 			trk_said(strikes);

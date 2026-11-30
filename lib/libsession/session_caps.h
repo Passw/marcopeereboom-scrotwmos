@@ -62,8 +62,7 @@ int	session_caps_drop_phase2(uint64_t keep);
  * inheritable.  In place of phase 2, with PR_SET_KEEPCAPS set before
  * the identity change, so permitted still holds keep: phase 2's sets
  * with inheritable set to keep too, then each kept one raised in the
- * ambient set.  The screen's
- * vmm-gfx and its CAP_SYS_NICE (doc/design-gfx-all-vm.md, decision 11).
+ * ambient set, as the screen's vmm-gfx keeps its CAP_SYS_NICE.
  * 0, or -1 with errno set.
  */
 int	session_caps_ambient(uint64_t keep);

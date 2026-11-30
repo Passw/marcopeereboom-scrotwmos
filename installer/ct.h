@@ -27,11 +27,11 @@
 #include <time.h>
 
 /*
- * byol's containers (swmtool ct, doc/design-byol-containers.md): a Void
- * root, CT_DIR/<name>/, run headless as a runit service, its root uid 0
- * of a user namespace over a range of its own: CT_RANGE_IDS subordinate
- * ids, the ct user's line ct:<start>:CT_RANGE_IDS in /etc/subuid and
- * /etc/subgid.  The root's owner is its range's first uid and gid.
+ * byol's containers (swmtool ct): a Void root, CT_DIR/<name>/, run
+ * headless as a runit service, its root uid 0 of a user namespace over a
+ * range of its own: CT_RANGE_IDS subordinate ids, the ct user's line
+ * ct:<start>:CT_RANGE_IDS in /etc/subuid and /etc/subgid.  The root's
+ * owner is its range's first uid and gid.
  */
 #define CT_DIR		"/var/lib/scrotwmos/ct"	/* <name>.yaml, <name>/ */
 /*
@@ -43,13 +43,12 @@
  */
 #define CT_ROOT		"root"
 /*
- * Rootless (doc/design-byol-containers.md, "Rootless"): a user root
- * allowed (ct allow) has a record, CT_USERS/<user>.yaml, root's, 0644,
- * and a place, CT_USERS/<user>/, root's, 0711: its roots/ root's, 0711,
- * each <name> a wrapper, root's, its group the range's, CT_WRAP_MODE,
- * CT_ROOT in it the range's; its ct/ the user's, 0700 (YAMLs, seeds,
- * passwords, the services).  Their runs, sockets and cgroups apart from
- * root's containers' and keyed by uid.
+ * Rootless: a user root allowed (ct allow) has a record,
+ * CT_USERS/<user>.yaml, root's, 0644, and a place, CT_USERS/<user>/,
+ * root's, 0711: its roots/ root's, 0711, each <name> a wrapper, root's,
+ * its group the range's, CT_WRAP_MODE, CT_ROOT in it the range's; its ct/
+ * the user's, 0700 (YAMLs, seeds, passwords, the services).  Their runs,
+ * sockets and cgroups apart from root's containers' and keyed by uid.
  */
 #define CT_USERS	"/var/lib/scrotwmos/ct-users"
 #define CT_USERS_RUN	"/run/ct-users"		/* <user>/, the user's */
@@ -395,12 +394,11 @@ void	ct_conf_free(struct ct_conf *c);
 int	ct_size(const char *v, int64_t *out);
 
 /*
- * A root's disk limit (ct_quota.c; doc/design-byol-containers.md,
- * "Disk"): an XFS project id, ct_prj_of its range's start, with
- * PROJINHERIT on the directory its copy goes into; hard block and inode
- * limits on the id.  Its bytes in the wrapper's CT_DISK, root's.  A
- * user's place takes ct_prj_place, another space (CT_PRJ_PLACE up), its
- * limit CT_PLACE_DISK.
+ * A root's disk limit (ct_quota.c): an XFS project id, ct_prj_of its
+ * range's start, with PROJINHERIT on the directory its copy goes into;
+ * hard block and inode limits on the id.  Its bytes in the wrapper's
+ * CT_DISK, root's.  A user's place takes ct_prj_place, another space
+ * (CT_PRJ_PLACE up), its limit CT_PLACE_DISK.
  */
 #define CT_DISK		"disk"		/* a size's key; the wrapper's file */
 #define CT_DISK_INODE	4096		/* a limit's bytes per inode */
@@ -730,8 +728,7 @@ int	ct_hostnics_is(const char *name);
 /*
  * Where a command's containers are (ct.c, set once at its start): root's,
  * CT_DIR and its run, cgroup and services; or a user's, rootless, their
- * place (CT_USERS/<user>/, doc/design-byol-containers.md, "Rootless").
- * ct_kind's directories are these.
+ * place (CT_USERS/<user>/).  ct_kind's directories are these.
  */
 #define CT_PLACE_PATH	80	/* a place's directories */
 struct ct_place {

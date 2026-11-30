@@ -270,12 +270,11 @@ read_passphrase(const char *file)
 }
 
 /*
- * A restore's place secret (doc/design-byol-timetravel.md, decision
- * 10), the store restore step's stdin: the place's password, a line;
- * from file (--place-passwords: its first line), or asked at a terminal.
- * The place, a directory, is parsed whole first (place_dir_parse),
- * before a disk is touched.  The line, locked, the caller's to wipe; or
- * NULL said.
+ * A restore's place secret, the store restore step's stdin: the place's
+ * password, a line; from file (--place-passwords: its first line), or
+ * asked at a terminal.  The place, a directory, is parsed whole first
+ * (place_dir_parse), before a disk is touched.  The line, locked, the
+ * caller's to wipe; or NULL said.
  */
 static char *
 restore_secrets(const struct install_answer *ans, const char *file,

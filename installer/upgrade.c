@@ -865,8 +865,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	/*
 	 * A torn A -- its config names another boot image -- is a crash
 	 * inside A's pair: its boot image is not the one it booted, and is
-	 * no fallback for B.  A human fix: refused, said,
-	 * nothing written; no resume.
+	 * no fallback for B.  A human fix: refused, said, nothing written;
+	 * no resume.
 	 */
 	if (keys_image_hdr_digest(aboot.pt, aboot.ptlen, dg) != 0 ||
 	    timingsafe_bcmp(c[UPGRADE_A].f[KEYS_CONFIG_BOOT], dg,
@@ -1702,10 +1702,8 @@ run_exit(int r)
 
 /*
  * The repo, asked as install asks it, when no --repo and the password is
- * asked, not read; Enter is the default mirror ("an enter should pick the
- * default or whatever the user typed takes over").  A bad one asked
- * again.  The answer, for the caller to free; NULL at the end of
- * input.
+ * asked, not read; Enter is the default mirror.  A bad one asked again.
+ * The answer, for the caller to free; NULL at the end of input.
  */
 static char *
 repo_ask(void)
@@ -1861,14 +1859,13 @@ creds_ask_on(int espfd, void *arg)
 }
 
 /*
- * byol's update (doc/design-byol-update.md): swmtool update finds byol's
- * ESP by KEYS_BYOL_DIR's keys.wrap on it, where a dom0's has its own at
- * the top.  upgrade_mounted's fn: into arg, a struct byol_look, byol,
- * the TPM on, and the root's uuid, the ESP's command line's
- * rd.luks.uuid (the one install pinned).  0; -1 said when byol's
- * keys.wrap does not read: whether the TPM is on is not known, and a
- * stub laid over a keys.wrap it cannot read would not boot; or when the
- * command line names no root.
+ * byol's update: swmtool update finds byol's ESP by KEYS_BYOL_DIR's
+ * keys.wrap on it, where a dom0's has its own at the top.
+ * upgrade_mounted's fn: into arg, a struct byol_look, byol, the TPM on,
+ * and the root's uuid, the ESP's command line's rd.luks.uuid (the one
+ * install pinned).  0; -1 said when byol's keys.wrap does not read:
+ * whether the TPM is on is not known, and a stub laid over a keys.wrap it
+ * cannot read would not boot; or when the command line names no root.
  */
 struct byol_look {
 	int	byol;
@@ -2502,7 +2499,7 @@ recover_root(const char *key, int (*fn)(const char *, void *),
 	}
 	if (byol_stale(map, dm) != 0)
 		goto out;
-	/* recover's key is the disk key, the root's too (decision 6). */
+	/* recover's key is the disk key, the root's too. */
 	(void)plan_byol_open(r->root, map, r->target, NULL, key, key, &plan);
 	if (plan_execute(&plan) == 0)
 		rc = fn(r->target, fnarg);
@@ -2834,17 +2831,16 @@ newpass_bad(const char *pass, const char *kbd)
 }
 
 /*
- * The world's places under its new password, in rescue (D19 overturned,
- * and the header's lag closed): each session's record in the store's
- * tt/ that opens under master (another world's opens not), and the
- * share's, given new keys (keys_place_rotate), a new header under pass
- * keeping the home key and label of the one it holds (the record keeps
- * neither; that header opens under the record's master),
- * and the screen hash of pass, pending (tm_rec_rotate).  The place's next
- * job pins the copies before and writes the headers, whatever its kind;
- * the lock screen's re-wrap finds the hash its own and does nothing.
- * The store's times one after.  0, or -1 said (the places left as they
- * were wait for the lock screen's re-wrap).
+ * The world's places under its new password, in rescue: each session's
+ * record in the store's tt/ that opens under master (another world's
+ * opens not), and the share's, given new keys (keys_place_rotate), a new
+ * header under pass keeping the home key and label of the one it holds
+ * (the record keeps neither; that header opens under the record's
+ * master), and the screen hash of pass, pending (tm_rec_rotate).  The
+ * place's next job pins the copies before and writes the headers,
+ * whatever its kind; the lock screen's re-wrap finds the hash its own and
+ * does nothing.  The store's times one after.  0, or -1 said (the places
+ * left as they were wait for the lock screen's re-wrap).
  */
 static int
 passwd_places(const char *store, const uint8_t *master, const char *pass)
@@ -3821,10 +3817,10 @@ esp_restore_check(int tfd, const char *esp, struct timespec *t)
 }
 
 /*
- * swmtool esp restore [--esp PART] (doc/design-points-later.md, F): the
- * ESP made again from its twin, in rescue from the stick, with no
- * password (esp_restore_find, esp_restore_check): its file system made
- * again and the twin copied onto it, its one time kept.  0, or 1 said.
+ * swmtool esp restore [--esp PART]: the ESP made again from its twin, in
+ * rescue from the stick, with no password (esp_restore_find,
+ * esp_restore_check): its file system made again and the twin copied onto
+ * it, its one time kept.  0, or 1 said.
  */
 int
 cmd_esp(int argc, char **argv)
@@ -5060,8 +5056,8 @@ unlink_said(int dirfd, const char *name, const char *what)
 }
 
 /*
- * swmdata's gpu (doc/design-gpu-handoff.md, "The record") opened: its
- * fd; -1 none (no gpu there, or swmdata not open); -2 said.
+ * swmdata's gpu opened: its fd; -1 none (no gpu there, or swmdata not
+ * open); -2 said.
  */
 static int
 gpu_dir_open(const char *swmdata, const char *unlock)
@@ -5222,11 +5218,10 @@ world_tt_del(int sfd, const char *dir)
 }
 
 /*
- * The points of session sess's home label under master
- * (doc/design-libtt.md), removed: its session's directory, and what the
- * flat store of parts 1 and 2 still holds of it (each hour's name made
- * from the store's one time on, as the monitor made it; its anchor and
- * <anchor>.new).  0, or -1 said.
+ * The points of session sess's home label under master, removed: its
+ * session's directory, and what the old flat store still holds of it
+ * (each hour's name made from the store's one time on, as the monitor
+ * made it; its anchor and <anchor>.new).  0, or -1 said.
  */
 static int
 world_points_del(int sfd, const uint8_t *master, const char *sess,
@@ -6023,10 +6018,9 @@ add_kernels_on(struct add_in *in, const uint8_t *master)
 }
 
 /*
- * The world's home's session directory in the store (doc/design-libtt.md),
- * made when it is not there, its name into in->ttdir; the flat store of
- * parts 1 and 2 moved into it first, as the monitor moves it at the
- * home's add.  Its fd, or -1 said.
+ * The world's home's session directory in the store, made when it is
+ * not there, its name into in->ttdir; the old flat store moved into it
+ * first, as the monitor moves it at the home's add.  Its fd, or -1 said.
  */
 static int
 add_tt_dir(struct add_in *in, const uint8_t *master, const char *what)
@@ -6112,8 +6106,8 @@ add_point_when(time_t hour, char *buf, size_t len)
 /*
  * swmtool points: the world's home's points, newest first, numbered as
  * open --point takes them, each in local time and its age; a VM
- * session's point its quiesce's word, "clean" or "crash-consistent"
- * (doc/design-points-later.md, A1).  0, or -1.
+ * session's point its quiesce's word, "clean" or "crash-consistent".
+ * 0, or -1.
  */
 static int
 add_points(struct add_in *in, const uint8_t *master)
@@ -7060,10 +7054,10 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 		(void)snprintf(n, sizeof(n), "%s/.%s", top, add_part[k]);
 		/*
 		 * A point: a reflink clone of it mapped read-write, mounted
-		 * read-only with its log replayed, the replay in
-		 * the clone's blocks alone, the point never written; the
-		 * clone unlinked once open, so the mapping holds the last of
-		 * it and nothing stays after a crash.
+		 * read-only with its log replayed, the replay in the clone's
+		 * blocks alone, the point never written; the clone unlinked
+		 * once open, so the mapping holds the last of it and nothing
+		 * stays after a crash.
 		 */
 		fd = pt ? points_clone(in->sfd, img) : openat(in->sfd, img,
 		    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
@@ -7191,10 +7185,10 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 
 /*
  * swmtool share join U S, part U S: session S of U's world in its share,
- * or out of it (no world shares with another;
- * each session in it only as asked, and no share's data is
- * ever deleted).  join makes the world's share when it has none; part
- * leaves the share and its data as they are.  verb its first letter.
+ * or out of it (no world shares with another; each session in it only as
+ * asked, and no share's data is ever deleted).  join makes the world's
+ * share when it has none; part leaves the share and its data as they are.
+ * verb its first letter.
  */
 struct share_in {
 	const char	*store, *sess;
@@ -7771,10 +7765,10 @@ byol_roots(const char *esp, const char *target, const char *own)
 }
 
 /*
- * swmtool session on byol (doc/design-byol-sessions.md): the sessions'
- * lines of the root's BYOL_CONF changed in place, every other kept, and
- * a new session's root built as the install builds it (plan_byol_sessions).
- * The pure halves first, the tests'.
+ * swmtool session on byol: the sessions' lines of the root's BYOL_CONF
+ * changed in place, every other kept, and a new session's root built as the
+ * install builds it (plan_byol_sessions).  The pure halves first, the
+ * tests'.
  */
 
 /* A menu's words a session name would shadow. */
@@ -8667,20 +8661,18 @@ add_stack(const char *esp, const char *efi, const struct sess_in *si,
 }
 
 /*
- * swmtool place (doc/design-timemachine-place.md, "Making a place" and
- * "Reading back"): a world's backup place made on a USB disk's file
- * system, or adopted when it holds this home's header already; the
- * world's record of it shown; and, with the place and the password alone
- * (no ESP: a box that has never seen the world), its copies listed and
- * one restored into the store, every chunk checked against its manifest,
- * and mounted read-only at /mnt/<user>/place.  The disk is read only by
- * ttvm, booted from dom0's tree (rescue's SESSION_TREE_ROOT);
- * dom0 parses nothing of it.
+ * swmtool place: a world's backup place made on a USB disk's file system,
+ * or adopted when it holds this home's header already; the world's record
+ * of it shown; and, with the place and the password alone (no ESP: a box
+ * that has never seen the world), its copies listed and one restored into
+ * the store, every chunk checked against its manifest, and mounted
+ * read-only at /mnt/<user>/place.  The disk is read only by ttvm, booted
+ * from dom0's tree (rescue's SESSION_TREE_ROOT); dom0 parses nothing of
+ * it.
  */
 /*
- * The world's home's session's place record (doc/design-libtt.md) from
- * its directory tfd, named in->ttdir, under master into r: 1 one there,
- * 0 none, -1 said.
+ * The world's home's session's place record from its directory tfd, named
+ * in->ttdir, under master into r: 1 one there, 0 none, -1 said.
  */
 static int
 place_rec_read(struct add_in *in, int tfd, const uint8_t *master,
@@ -9681,11 +9673,11 @@ out:
 }
 
 /*
- * swmtool place world (doc/design-points-later.md, F): the world just
- * installed under in->user (slot A, k->master[0] its master, slot idx0)
- * made the dead box's again: restore_install, restore_open, world_rekey.
- * By the password it runs on a terminal alone (the phrase's words are
- * shown there).  0, 1 refused (said), or -1.
+ * swmtool place world: the world just installed under in->user (slot A,
+ * k->master[0] its master, slot idx0) made the dead box's again:
+ * restore_install, restore_open, world_rekey.  By the password it runs on a
+ * terminal alone (the phrase's words are shown there).  0, 1 refused (said),
+ * or -1.
  */
 static int
 world_restore(struct world_in *in, int espfd, int sfd, struct world_keys *k,
@@ -9737,10 +9729,10 @@ world_restore(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 }
 
 /*
- * The first nwords of the world's recovery phrase (doc/design-points-
- * later.md, F), from its master, numbered, four words a line, after head,
- * to the terminal alone (tty_write), never stdout: a stdout that is a
- * log (the stick's update's tee) never holds it.  0, or -1 said.
+ * The first nwords of the world's recovery phrase, from its master,
+ * numbered, four words a line, after head, to the terminal alone
+ * (tty_write), never stdout: a stdout that is a log (the stick's
+ * update's tee) never holds it.  0, or -1 said.
  */
 int
 upgrade_phrase_say(const uint8_t *master, int nwords, const char *head)
@@ -9849,7 +9841,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	memset(&p, 0, sizeof(p));
 	memset(sk, 0, sizeof(sk));
 	vm.pid = vm.bus = -1;
-	/* --share: the world's share in place of its home (decision 33). */
+	/* --share: the world's share in place of its home. */
 	if (in->share && add_share_home(in, master) != 0)
 		return (-1);
 	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -10349,13 +10341,12 @@ home_remake(struct add_in *in, const uint8_t *master, int sfd,
 }
 
 /*
- * byol's restore's root (doc/design-byol-timetravel.md, decision 10):
- * where, a directory the user mounted, read by a place child (child,
- * forked before any secret), its header by the place's password, the
- * copy of hour pulled into the images' directory sfd (place_copy_in,
- * home_opens: dom0's place restore's), named the root's image, and
- * mapped as name's by the header's key, the old box's disk key.  pass
- * wiped by the caller.  0, or -1 said.
+ * byol's restore's root: where, a directory the user mounted, read by a
+ * place child (child, forked before any secret), its header by the
+ * place's password, the copy of hour pulled into the images' directory
+ * sfd (place_copy_in, home_opens: dom0's place restore's), named the
+ * root's image, and mapped as name's by the header's key, the old box's
+ * disk key.  pass wiped by the caller.  0, or -1 said.
  */
 static int
 store_root_pull(const char *mapping, const char *name, const char *mnt,
@@ -10605,9 +10596,9 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	(void)snprintf(n, sizeof(n), "%s/.%s", top, add_part[ADD_PLACE]);
 	/*
 	 * Mapped and mounted as open --point mounts a point: read-only, its
-	 * log replayed, checked whole above, so the replay writes
-	 * into the restored file alone; norecovery would show stale metadata
-	 * over new data.
+	 * log replayed, checked whole above, so the replay writes into the
+	 * restored file alone; norecovery would show stale metadata over new
+	 * data.
 	 */
 	mapped = dmcrypt_open(fd, p.home, KEYS_HOME_KEY_LEN,
 	    DMCRYPT_LUKS2_OFFSET_SECTORS, n, DMCRYPT_OPEN_PREFIX, &dc) == 0;
@@ -10806,7 +10797,7 @@ place_world_run(const char *esp, const char *efi, const struct place_at *at,
  * A session's copies are in its own directory beneath PATH, PATH/S in
  * plain words: init's S the world's own session (its config's); list's
  * and open's --session's, or none given USER's.  The world's share's are
- * in PATH/S/share (decision 33): list's and open's --share.
+ * in PATH/S/share: list's and open's --share.
  * AT: a disk's --uuid U, its file system (none: the disk's one); a
  * network's --tap T --ip V, the user's tap and the VM's ip= on it, and an
  * SMB share's account password from --account F (its line "account
@@ -10900,7 +10891,7 @@ cmd_place(int argc, char **argv)
 	    (newfile != NULL && strcmp(verb, "world") != 0) ||
 	    (share && strcmp(verb, "list") != 0 &&
 	    strcmp(verb, "open") != 0 && !restore) ||
-	    /* A root's copies listed or restored, never opened (design D). */
+	    /* A root's copies listed or restored, never opened. */
 	    (root && (share || (strcmp(verb, "list") != 0 && !restore))) ||
 	    ((strcmp(verb, "show") == 0 || strcmp(verb, "phrase") == 0) &&
 	    (tap != NULL || ip != NULL || acct != NULL || uuid != NULL))) {
@@ -11071,7 +11062,7 @@ cmd_add(int argc, char **argv)
 		argc--;
 		argv++;
 	}
-	/* points --root: the session's root's (design-points-later.md, D). */
+	/* points --root: the session's root's. */
 	if ((in.root = in.points && !in.share && argc > 2 &&
 	    strcmp(argv[1], "--root") == 0)) {
 		argc--;

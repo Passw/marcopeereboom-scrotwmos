@@ -15,16 +15,15 @@
  */
 
 /*
- * test_keys_place -- a backup place's keys (lib/libkeys/keys_place.c,
- * doc/design-timemachine-place.md, "Tests"): the header made, opened by
- * the password and by the record's place master, and refused for a
- * wrong password, a wrong master, a second slot, other rounds and a
- * byte changed; a new place master at a password change, the old header
- * still the old one's; the record in the store, none all zeros, and its
- * refusals; a manifest built, sealed under its copy's name, refused under
- * another, and its parse's refusals; the copies' names and the record's
- * blob name; the recovery phrase written and read back, and its
- * refusals; a world's file opened by the home key and by the phrase,
+ * test_keys_place -- a backup place's keys (lib/libkeys/keys_place.c): the
+ * header made, opened by the password and by the record's place master,
+ * and refused for a wrong password, a wrong master, a second slot, other
+ * rounds and a byte changed; a new place master at a password change, the
+ * old header still the old one's; the record in the store, none all zeros,
+ * and its refusals; a manifest built, sealed under its copy's name,
+ * refused under another, and its parse's refusals; the copies' names and
+ * the record's blob name; the recovery phrase written and read back, and
+ * its refusals; a world's file opened by the home key and by the phrase,
  * one size whatever it holds, and its refusals.  Links libkeys.
  */
 
@@ -221,9 +220,9 @@ test_header(void)
 }
 
 /*
- * Pins (D19 overturned): sealed under a manifest key, opened by it alone;
- * a pinned copy's era key found by its name and manifest hash, never by
- * another hash or name; a rotation changes the manifest and names keys.
+ * Pins: sealed under a manifest key, opened by it alone; a pinned
+ * copy's era key found by its name and manifest hash, never by another
+ * hash or name; a rotation changes the manifest and names keys.
  */
 static void
 test_pins(void)
@@ -439,7 +438,7 @@ test_record(void)
 	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: a scrub time with its sign bit set, refused");
 
-	/* The anchor's fields (D21). */
+	/* The anchor's fields. */
 	(void)snprintf(r.addr, sizeof(r.addr), "usb:1234/backups");
 	memset(r.anchor.copy, 'a', KEYS_COPY_NAME_LEN);
 	r.anchor.copy[KEYS_COPY_NAME_LEN] = '\0';
@@ -799,7 +798,7 @@ test_wifi(void)
 	explicit_bzero(&s, sizeof(s));
 }
 
-/* F12's settings (doc/design-settings.md): the record's last block. */
+/* F12's settings: the record's last block. */
 static void
 test_settings(void)
 {

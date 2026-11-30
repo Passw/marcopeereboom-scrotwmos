@@ -15,13 +15,12 @@
  */
 
 /*
- * wl_fbuf -- a session's frame buffers as dom0 holds them
- * (doc/design-containers-gpu.md): the checks a BUF_ADD passes before
- * dom0 imports its dma-buf, the rate a session may add buffers at, and
- * the state of each serial dom0 holds, with the damage of the frames
- * since the last one shown.  No wlroots here: what is locked, freed,
- * watched or shown is the caller's, through fbuf_ops, so a test can
- * count it.
+ * wl_fbuf -- a session's frame buffers as dom0 holds them: the checks a
+ * BUF_ADD passes before dom0 imports its dma-buf, the rate a session may
+ * add buffers at, and the state of each serial dom0 holds, with the
+ * damage of the frames since the last one shown.  No wlroots here: what
+ * is locked, freed, watched or shown is the caller's, through fbuf_ops,
+ * so a test can count it.
  */
 
 #ifndef WL_FBUF_H
@@ -57,12 +56,12 @@ struct fbuf_bucket {
 };
 
 /*
- * dom0's own layout of an XRGB8888 buffer w by h for modifier m into l
- * (decision 16): the stride, the width's bytes rounded up to the tile
- * width; the size, the stride times the height rounded up to the tile
- * height, then to the page.  The same as iris's: LINEAR 256 bytes by a
- * row, X 512 by 8, Y and Tile4 128 by 32.  0, or -1: a modifier this
- * does not know, or a size of 0 or past FBUF_SIDE.
+ * dom0's own layout of an XRGB8888 buffer w by h for modifier m into l:
+ * the stride, the width's bytes rounded up to the tile width; the size,
+ * the stride times the height rounded up to the tile height, then to
+ * the page.  The same as iris's: LINEAR 256 bytes by a row, X 512 by 8,
+ * Y and Tile4 128 by 32.  0, or -1: a modifier this does not know, or a
+ * size of 0 or past FBUF_SIDE.
  */
 #define FBUF_SIDE	16384	/* the widest and tallest buffer */
 int	fbuf_layout_of(uint64_t w, uint64_t h, uint64_t m,
@@ -118,8 +117,7 @@ struct fbuf_slot {
  * buffer on the session's windows with the damage (n 0: whole).  freed:
  * the buffer goes, its fd closed; it holds no lock then.  busy: the
  * buffer is still held by anything of the caller's (a plane the display
- * reads till its next flip, doc/design-dom0-scanout.md): its release
- * stays owed till it is not.
+ * reads till its next flip): its release stays owed till it is not.
  */
 struct fbuf_ops {
 	void	(*lock)(void *h);
@@ -132,8 +130,8 @@ struct fbuf_ops {
 };
 
 /*
- * The buffers dom0 gave a session and has not forgotten (minor 7,
- * doc/design-dom0-buffers.md, bound 3): at most two epochs' worth.
+ * The buffers dom0 gave a session and has not forgotten (minor 7):
+ * at most two epochs' worth.
  */
 #define FBUF_GIVEN	(2 * BUS_BUF_LIVE)
 

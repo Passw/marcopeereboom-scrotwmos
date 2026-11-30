@@ -172,10 +172,10 @@ $(B)/test_chromium_lock: ../bin/scrotwmd/chromium_flags.c \
     ../bin/scrotwmd/chromium_flags.h
 $(B)/test_chromium_lock: private CFLAGS += $(UBSAN)
 
-# A held GPU's ROM record and note (doc/design-gpu-handoff.md).
+# A held GPU's ROM record and note.
 $(B)/test_gpu_rom: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
 
-# The monitor's hand-off of a held GPU (doc/design-gpu-handoff.md): its
+# The monitor's hand-off of a held GPU: its
 # cycle on a fake sysroot, clock and children.
 $(B)/test_mon_scrub: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
 
@@ -190,9 +190,9 @@ $(B)/test_mon_hang: ../lib/libsession/mon_hang.c \
     ../lib/libsession/session.h ../lib/libsession/mon_hang.h
 $(B)/test_mon_hang: private CFLAGS += -DREGRESS_DIR=\"$(CURDIR)\" $(UBSAN)
 
-# dom0's frame buffers: the checks on real descriptors, the
-# rate, the state table; dom0's layout and its make, against
-# iris's through GBM on this box's i915; under UBSan, trapping.
+# dom0's frame buffers: the checks on real descriptors, the rate, the
+# state table; dom0's layout and its make, against iris's through GBM
+# on this box's i915; under UBSan, trapping.
 $(B)/test_fbuf: ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h
 $(B)/test_fbuf: private CFLAGS += -D_GNU_SOURCE $$(pkg-config --cflags \
     libdrm gbm) $(UBSAN)
@@ -453,8 +453,8 @@ $(B)/test_bus_msg: $(LIBBUS) $(LIBCOMPAT)
 WLR_PC = $(call once,WLR_PC,pkg-config --cflags wlroots-0.20 2>/dev/null)
 WLR_CFLAGS = $(WLR_PC) -D_GNU_SOURCE -DWLR_USE_UNSTABLE
 WLR_LIBS = $(call once,WLR_LIBS,pkg-config --libs wlroots-0.20 2>/dev/null)
-# The screen itself, run on this box's render node as dom0
-# drives it; GBM for its dma-buf source.
+# The screen itself, run on this box's render node as dom0 drives it;
+# GBM for its dma-buf source.
 $(B)/test_screen: $(LIBBUS) $(LIBCOMPAT) $(BUILDDIR)/bin/scrotwmd/swm-screen
 $(B)/test_screen: private CFLAGS += -D_GNU_SOURCE $$(pkg-config --cflags gbm)
 $(B)/test_screen: private LDLIBS += $$(pkg-config --libs gbm)
@@ -659,7 +659,7 @@ $(B)/test_libtt: libtt_host.c mem_holds.c $(LIBTT) $(LIBSESSION) $(LIBKEYS) \
 $(B)/test_libtt: private CFLAGS += -D_GNU_SOURCE
 
 # Two homes' real points on a loop XFS, each mounted in its session's
-# namespace (check-root; doc/design-libtt.md, decision 2).
+# namespace (check-root).
 $(B)/test_libtt_root: libtt_host.c $(RO)/e2e.o $(LIBTT) $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT) libtt_host.h ../lib/libtt/tt.h
 $(B)/test_libtt_root: private CFLAGS += -D_GNU_SOURCE
@@ -911,10 +911,11 @@ $(B)/dhcp_serve: dhcp_serve.c $(MKDEPS) | $(B)
 # apart from test_net_dhcp, the parse and lease check (no root).
 $(B)/test_net_dhcp_wire: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 
-# 4c-2 on a wire, in C (root): the engine told the link came up again,
-# dhcp_serve its server; the monitor side built in, as test_net_dhcp.
-# CLOCK_BOOTTIME wrapped: the engine reads it near boot, as in the net VM.
-# NET_DHCP_TRACE: the engine says in each packet what it decided it on.
+# The DHCP link edge on a wire, in C (root): the engine told the link
+# came up again, dhcp_serve its server; the monitor side built in, as
+# test_net_dhcp.  CLOCK_BOOTTIME wrapped: the engine reads it near boot,
+# as in the net VM.  NET_DHCP_TRACE: the engine says in each packet what
+# it decided it on.
 $(B)/test_dhcp_link: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP -DNET_DHCP_TRACE $(LDFLAGS) -Wl,--wrap=clock_gettime -o $@ test_dhcp_link.c e2e.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 $(B)/test_dhcp_link: test_dhcp_link.c e2e.c e2e.h ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
 	$(cmd_cc)
@@ -963,7 +964,7 @@ $(B)/bulk_serve: bulk_serve.c $(MKDEPS) | $(B)
 # A template's own end clears its mark, as root.
 $(B)/test_template_end: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 
-# The switch, live, end to end (5b-5d, 3a-3d, stage 4), as root.
+# The switch, live, end to end, as root.
 $(B)/test_vm_switch: $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) vmsw_re.h
 
 $(B)/test_shm_alloc: $(LIBCOMPAT)
@@ -1023,8 +1024,8 @@ $(B)/test_vgfx_trunk: ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c \
     ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h \
     ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h
 
-# The GEM leg of the gfx VM's trunk, on fakes (doc/design-gfx-vm.md,
-# decisions 37 to 45), its good path under the gfx VM's filter.
+# The GEM leg of the gfx VM's trunk, on fakes, its good path under the
+# gfx VM's filter.
 $(B)/test_gfxvm_map: ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c \
     ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c \
     ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h \
@@ -1033,8 +1034,8 @@ $(B)/test_gfxvm_map: ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c \
 $(B)/test_gfxvm_agent: ../lib/libsession/gfxvm_agent.c \
     ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h
 
-# The gfx VM's jail of a vmm-gfx (doc/design-gfx-vm.md, decision 26), run
-# as root by check-root on jail_probe, static: the jail's root is empty.
+# The gfx VM's jail of a vmm-gfx, run as root by check-root on jail_probe,
+# static: the jail's root is empty.
 $(B)/test_gfxvm_jail: ../lib/libsession/gfxvm_jail.c \
     ../lib/libsession/session_caps.c ../lib/libsession/sysfs.c \
     ../lib/libsession/beneath.c ../lib/libsession/session_rw.c \
@@ -1045,9 +1046,9 @@ $(B)/jail_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ jail_
 $(B)/jail_probe: jail_probe.c $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# The gfx VM's /init for check-gfx-fuzz's gfx VM leg (test_gfxvm_fuzz.sh;
-# doc/design-gfx-vm.md), static: alone in an initramfs with the
-# fuzzer, its loader and libraries.
+# The gfx VM's /init for check-gfx-fuzz's gfx VM leg (test_gfxvm_fuzz.sh),
+# static: alone in an initramfs with the fuzzer, its loader and
+# libraries.
 $(B)/gfxvm_fuzz: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gfxvm_fuzz.c
 $(B)/gfxvm_fuzz: gfxvm_fuzz.c $(MKDEPS) | $(B)
 	$(cmd_cc)
@@ -1207,7 +1208,7 @@ $(B)/test_vmm_brk: $(BRK_SRCS) $(VMM_BRK) ../vmm/brk_malloc.h ../vmm/fuse_srv.h 
 # The keyboard F2's and F11's asked acts take (bin/swm-wl/wl_gate.h).
 $(B)/test_panel_gate: ../bin/swm-wl/wl_gate.h
 
-# F11's screen in every state (doc/design-timemachine.md, "The screen").
+# F11's screen in every state.
 $(B)/test_f11_screen: ../bin/swm-wl/wl_f11.c ../bin/swm-wl/wl_answer.c \
     ../bin/swm-wl/wl_fscreen.c ../lib/libswm/safe_text.c $(LIBSESSION) \
     $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-wl/wl_f11.h ../bin/swm-wl/wl_answer.h \
@@ -1457,7 +1458,7 @@ $(B)/fuzz_%: fuzz_%.c $(MKDEPS) | $(B)
 # corpus, and fuzz-check replays it from then on.
 $(B)/fuzz_bus_msg: ../lib/libbus/bus_msg.c ../lib/libbus/bus_msg.h
 
-# The GPU device the same way (doc/design-vm-gpu.md):
+# The GPU device the same way:
 # virtio_gpu.c and virtqueue.c built in from source, on guest RAM and a
 # pixel window between guard pages, the 3D paths' peer the fake vmm-gfx;
 # its corpus one good chain of each command.  An input may hold the
@@ -1475,7 +1476,7 @@ $(B)/fuzz_vgfx: vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
     ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
     ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h
 
-# vmm-gfx's reader (doc/design-vmm-gfx.md): the VMM's bytes to
+# vmm-gfx's reader: the VMM's bytes to
 # bin/vmm-gfx/gfx.c on the fake virglrenderer of test_vgfx.  Its corpus
 # one good run of each message and the refusals the fake gives.
 $(B)/fuzz_vgfx_wire: vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
@@ -1484,7 +1485,7 @@ $(B)/fuzz_vgfx_wire: vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
     ../vmm/virtio_mmio.h
 $(B)/fuzz_vgfx_wire: private FUZZ_CFLAGS += -D_GNU_SOURCE -Ivirgl
 
-# vmm-gfx's frame channel (doc/design-vm-frames.md): vgf_check and
+# vmm-gfx's frame channel: vgf_check and
 # the compositor's bytes to the export, between the VMM's creates and
 # unrefs, on the same fakes.  Its corpus one good EXPORT of each answer,
 # on both paths, and one message of each kind the channel closes on.
@@ -1494,7 +1495,7 @@ $(B)/fuzz_vgfx_frame: vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
     ../vmm/virtio_mmio.h
 $(B)/fuzz_vgfx_frame: private FUZZ_CFLAGS += -D_GNU_SOURCE -Ivirgl
 
-# The screen's import channel (doc/design-gfx-all-vm.md): swm-wl's
+# The screen's import channel: swm-wl's
 # IMPORT and DROP and raw bytes with descriptors, between the guest's
 # blobs of the import half, on the same fakes.  Its corpus one good
 # IMPORT, blob, EXPORT and DROP, and one message of each kind the
@@ -1505,7 +1506,7 @@ $(B)/fuzz_vgfx_import: vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
     ../vmm/virtio_mmio.h
 $(B)/fuzz_vgfx_import: private FUZZ_CFLAGS += -D_GNU_SOURCE -Ivirgl
 
-# The PCI bus's config space and BARs (doc/design-vm-pci.md):
+# The PCI bus's config space and BARs:
 # pci.c built in from source, on two fake functions and the virtio-pci
 # transport (virtio_pci.c, with virtqueue.c, from source too), against
 # the harness's model of config space and the decode table it builds
@@ -1518,7 +1519,7 @@ $(B)/fuzz_vgfx_import: private FUZZ_CFLAGS += -D_GNU_SOURCE -Ivirgl
 # width and place, and a table moved over another BAR and fired at; and
 # the virtio function: a driver's bring-up, a chain answered, and one
 # held while Bus Master Enable is clear and served when it is set.  A
-# function passed through (doc/design-vm-vfio.md), vfio.c
+# function passed through, vfio.c
 # built in from source on the harness's fake VFIO, takes the same
 # records, its MSI and MSI-X with them.
 $(B)/fuzz_pci: ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
@@ -1527,7 +1528,7 @@ $(B)/fuzz_pci: ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
     ../vmm/virtqueue.h ../vmm/virtio_mmio.h
 $(B)/fuzz_pci: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
-# The gfx VM's trunk on the VMM's side (doc/design-gfx-vm.md): the
+# The gfx VM's trunk on the VMM's side: the
 # gfx VM's stream down, or clients' messages up, to four real ports;
 # or the GEM leg's stream and the slots' frame channels' replies.
 $(B)/fuzz_vgfx_trunk: ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c \
@@ -1535,7 +1536,7 @@ $(B)/fuzz_vgfx_trunk: ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c \
     ../vmm/vgpu_frame.h
 $(B)/fuzz_vgfx_trunk: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
-# The gfx VM's reader of its trunk (doc/design-gfx-vm.md): the
+# The gfx VM's reader of its trunk: the
 # trunk as read, in chunks.
 $(B)/fuzz_gfxvm_agent: ../lib/libsession/gfxvm_agent.c \
     ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h
@@ -1548,7 +1549,7 @@ $(B)/fuzz_vq_chain: ../vmm/virtqueue.c ../vmm/virtqueue.h \
     ../vmm/virtio_mmio.h ../vmm/vmm.h
 $(B)/fuzz_vq_chain: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
-# GPU hang blame's parser and join (doc/design-gpu-blame.md): records
+# GPU hang blame's parser and join: records
 # split at NUL bytes, each parsed and joined; its corpus the fixture
 # records of mon_hang/.
 $(B)/fuzz_mon_hang: ../lib/libsession/mon_hang.c ../lib/libsession/mon_hang.h
@@ -1566,7 +1567,7 @@ $(B)/fuzz_vm_conf: private FUZZ_CFLAGS += -Wall -Wextra -Werror -D_GNU_SOURCE
 $(B)/fuzz_vm_qmp: ../installer/vm_qmp.c ../installer/vm.h
 $(B)/fuzz_vm_qmp: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
-# vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
+# vkr's decoder, Venus's in virglrenderer:
 # vkr_cs.c and vkr_transport.c from the pinned source as
 # virglrenderer.patch leaves it, which mk/agent.mk fetches, unpacks,
 # patches and checks for the host (its .src target), built in beside the
@@ -1588,7 +1589,7 @@ VKR_INC = -Ivkr -isystem $(VKR_SRC) -isystem $(VKR_SRC)/venus \
 	-isystem $(VKR_SRC)/gallium/auxiliary -isystem $(VKR_SRC)/drm
 $(VKR_STAMP): ../mk/agent.mk ../bin/swm-wl/upstream \
     ../bin/swm-wl/virglrenderer.patch ../bin/swm-wl/virglrenderer.audit \
-    ../doc/design-vmm-gfx.md
+    ../mk/virgl-audit.keys
 	$(MAKE) -f ../mk/agent.mk BUILDDIR=$(AGENT_B) $@
 $(B)/fuzz_vkr_cs_stubs.h: $(VKR_STAMP) | $(B)
 	awk 'BEGIN { print "/* Made by regress/Makefile from" \
@@ -1860,9 +1861,8 @@ $(B)/vgpu_client: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu
 $(B)/vgpu_client: vgpu_client.c vn_cs.h $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# The gfx VM's trunk under KVM (test_vm_trunk.sh; doc/design-gfx-vm.md,
-# decision 19): trunk_echo the test gfx VM's static /init, trunk_bench
-# its monitor and its clients.
+# The gfx VM's trunk under KVM (test_vm_trunk.sh): trunk_echo the test
+# gfx VM's static /init, trunk_bench its monitor and its clients.
 $(B)/trunk_echo: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ trunk_echo.c
 $(B)/trunk_echo: trunk_echo.c trunk_answer.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h $(MKDEPS) | $(B)
 	$(cmd_cc)
@@ -1885,7 +1885,7 @@ $(B)/win_copy: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ win_cop
 $(B)/win_copy: win_copy.c ../kernel/fb_cmdline.c ../kernel/fb_cmdline.h $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# The probe in a VM's root (doc/design-vm-guest-gpu.md): dynamic,
+# The probe in a VM's root: dynamic,
 # glibc, so it draws with the Mesa the root's loader finds.  Built on
 # demand, not by all: it needs the host's EGL and Wayland headers.
 $(B)/gl_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ gl_probe.c \
@@ -1894,7 +1894,7 @@ $(B)/gl_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ gl_probe.c \
 $(B)/gl_probe: gl_probe.c $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# Hang blame's guest program (doc/design-gpu-blame.md): dynamic,
+# Hang blame's guest program: dynamic,
 # against the root's glibc, so it draws with the Mesa the root's loader
 # finds.  Built on demand, not by all: it needs the host's EGL headers.
 $(B)/gpu_hang: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_hang.c \
@@ -1908,23 +1908,22 @@ $(B)/pci_client: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ pci_c
 $(B)/pci_client: pci_client.c $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# M6 of VFIO on a Meteor Lake laptop's Ada: swm-vmm's start with a whole
-# GPU, as root on the host (regress/vfio_start.sh).
+# swm-vmm's start with a whole GPU through VFIO, as root on the host
+# (regress/vfio_start.sh).
 $(B)/vfio_start: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ vfio_start.c
 $(B)/vfio_start: vfio_start.c $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# M0 of the GPU hand-off on a Meteor Lake laptop's Ada: the probe's steps
-# 3 to 11 as root on the host (regress/gpu_rom_probe.sh).
+# The GPU hand-off probe, as root on the host (regress/gpu_rom_probe.sh).
 $(B)/gpu_rom_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_rom_probe.c ../lib/libdigest/sha256.c
 $(B)/gpu_rom_probe: gpu_rom_probe.c ../lib/libdigest/sha256.c \
     ../lib/libdigest/sha256.h $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# The stand-in for dom0 in the measure (doc/design-vfio-copyout.md,
-# "The measure", decision 11): vm_wire_test's hold mode with vm_d0.c,
-# which shows the window on the host's Intel GPU.  Built on demand, not
-# by all: it needs the host's EGL, GLES2 and GBM.
+# The stand-in for dom0 in the copy-out measure (a VM with a whole GPU
+# copies its frames into the window): vm_wire_test's hold mode
+# with vm_d0.c, which shows the window on the host's Intel GPU.  Built on
+# demand, not by all: it needs the host's EGL, GLES2 and GBM.
 $(B)/vm_d0: private cmd_cc = $(CC) $(CFLAGS) -DVM_D0 $(LDFLAGS) -o $@ vm_wire_test.c vm_d0.c \
 		vm_d0_strip.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
@@ -1934,13 +1933,13 @@ $(B)/vm_d0: vm_wire_test.c vm_d0.c vm_d0_strip.c vm_d0.h $(LIBBUS) \
     $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# The gfx VM's rows (doc/design-gfx-vm.md, decision 56), one client:
-# vfio_start.sh's gfxvm and ref modes in turn, each cell three times,
-# the first of each pair alternating, MEASURE=browsers at 1080p and 4K,
-# into OUTDIR/<mode>-<size>-r<n>; GFX dom0's vmm-gfx, REF the reference
-# build, DISK a measure volume (measure-volume).  Before each run the box
-# must be quiet: its load under LOAD_MAX, waited for up to ten minutes,
-# else the matrix stops.  As a user with sudo.
+# The gfx VM's rows, one client: vfio_start.sh's gfxvm and ref modes in
+# turn, each cell three times, the first of each pair alternating,
+# MEASURE=browsers at 1080p and 4K, into OUTDIR/<mode>-<size>-r<n>; GFX
+# dom0's vmm-gfx, REF the reference build, DISK a measure volume
+# (measure-volume).  Before each run the box must be quiet: its load
+# under LOAD_MAX, waited for up to ten minutes, else the matrix stops.
+# As a user with sudo.
 LOAD_MAX ?= 1.0
 measure-gfxvm: $(B)/vm_d0 $(B)/trunk_bench $(B)/vgfx_fake
 	@[ -x "$(GFX)" ] && [ -x "$(REF)" ] && [ -f "$(DISK)" ] && \
@@ -1963,7 +1962,7 @@ measure-gfxvm: $(B)/vm_d0 $(B)/trunk_bench $(B)/vgfx_fake
 	    done; done; done
 
 # The measure's page and settings for a session on the host
-# (regress/vfio_start.sh none, M5), as the guest volume has them.
+# (regress/vfio_start.sh none), as the guest volume has them.
 measure-files:
 	install -D -m 0644 vm_d0.html $(B)/vm_d0.files/vm_d0.html
 	install -D -m 0644 vm_d0.user.js $(B)/vm_d0.files/ff/user.js
@@ -2013,15 +2012,14 @@ $(B)/vgfx_fake: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -DVGFX_FAKE_MAIN -o 
 $(B)/vgfx_fake: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# The same, static: the gfx VM's test /vmm-gfx (test_vm_gfxvm.sh,
-# doc/design-gfx-vm.md, decision 29), alone in an initramfs appended to the
-# gfxvm blob.
+# The same, static: the gfx VM's test /vmm-gfx (test_vm_gfxvm.sh), alone
+# in an initramfs appended to the gfxvm blob.
 $(B)/vgfx_fake_static: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -DVGFX_FAKE_MAIN -o $@ vgfx_fake.c
 $(B)/vgfx_fake_static: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# Host end of the wire: connects to qemu's chardev, or launches
-# swm-vmm as a session through the none driver.
+# Host end of the wire: connects to qemu's chardev, or launches swm-vmm
+# as a session through the none driver.
 # With the screen's dom0 (-S, screen_d0.c): dom0's own import and frame
 # channel ends (wl_import.c, wl_fchan.c), and a buffer of the host's GPU.
 $(B)/vm_wire_test: private cmd_cc = $(CC) $(CFLAGS) -DSCREEN_D0 $$(pkg-config --cflags gbm libdrm) \
@@ -2203,13 +2201,15 @@ $(B):
 OK = $(B)/ok
 $(OK):
 	mkdir -p $@
-# The build's files, and the tracked tree with its changes: stamps
-# rewritten only when they change.
+# The build's files, and the tracked tree with its changes, its docs
+# aside (no test reads one): stamps rewritten only when they change.
 BUILD_TREE = $(OK)/.build-tree
 SRC_TREE = $(OK)/.src-tree
 TREE_FILES = find $(BUILDDIR) -type f ! -path '$(OK)/*' ! -path '$(B)/cover/*' \
 	! -path '$(B)/fuzz_check/*' -printf '%P %T@\n' | sort
-SRC_FILES = { git -C .. ls-files -s; git -C .. diff --no-ext-diff HEAD; }
+SRC_FILES = { git -C .. ls-files -s -- $(NO_DOCS); \
+	git -C .. diff --no-ext-diff HEAD -- $(NO_DOCS); }
+NO_DOCS = ':!*.md' ':!doc/*.html'
 $(BUILD_TREE): suite-trees | $(OK)
 	@$(TREE_FILES) | sha256sum | cmp -s - $@ 2>/dev/null || \
 	    { $(TREE_FILES) | sha256sum > $@; }
@@ -2237,7 +2237,6 @@ SUITES = test_tally \
 	test_kconfig \
 	test_live_firmware \
 	test_conf_man \
-	test_doc_cite \
 	test_libswm \
 	test_safe_text \
 	test_alert \
@@ -2441,13 +2440,6 @@ $(OK)/test_conf_man: test_conf_man.sh ../lib/libswm/config.c \
     ../lib/libswm/scrotwmos.conf.5 $(B)/conf_check | $(OK)
 	@echo "=== Running scrotwmos.conf(5) keyword tests ==="
 	@BUILDDIR=$(BUILDDIR) sh test_conf_man.sh
-	@echo ""
-	@touch $@
-
-# Each citation of a doc heading or numbered item names one there.
-$(OK)/test_doc_cite: test_doc_cite.sh doc_cite.sh tally.sh $(SRC_TREE) | $(OK)
-	@echo "=== Running doc citation tests ==="
-	@sh test_doc_cite.sh
 	@echo ""
 	@touch $@
 
@@ -2887,7 +2879,7 @@ $(OK)/test_kernel_key: test_kernel_key.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 
 # The TPM's commands: all of them against an swtpm of the test's own
 # (tpm2_swtpm.sh), or TPM2_DEV's (/dev/tpmrm0, as root); with neither,
-# their offline half alone (doc/testing.md).
+# their offline half alone.
 $(OK)/test_tpm2: $(B)/test_tpm2 tpm2_swtpm.sh | $(OK)
 	@echo "=== Running TPM 2.0 command tests ==="
 	@sh tpm2_swtpm.sh $(B)/test_tpm2
@@ -2970,8 +2962,8 @@ $(OK)/test_vmm_args: test_vmm_args.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-# check-vfio's inner kernel named by check-vfio alone, never signed
-# (decision 20); no kernel needed.
+# check-vfio's inner kernel named by check-vfio alone, never signed; no
+# kernel needed.
 $(OK)/test_vfio_l2: test_vfio_l2.sh $(SRC_TREE) | $(OK)
 	@echo "=== Running check-vfio's inner kernel, never shipped ==="
 	@sh test_vfio_l2.sh
@@ -3032,7 +3024,7 @@ $(OK)/test_driver: $(B)/test_driver $(BUILD_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_helper_wire: $(B)/test_helper_wire $(BUILD_TREE) ../doc/gpu.md ../installer/swmtool.c ../installer/appliance.c | swmtool-test swmtool-nokey $(OK)
+$(OK)/test_helper_wire: $(B)/test_helper_wire $(BUILD_TREE) ../installer/swmtool.c ../installer/appliance.c | swmtool-test swmtool-nokey $(OK)
 	@echo "=== Running helper wire tests ==="
 	@$(B)/test_helper_wire
 	@echo ""
@@ -3532,7 +3524,7 @@ check-clean:
 # The kernel targets' own properties (test_build.sh): a rebuild is
 # byte-identical, a fragment line that does not take stops the build.  It
 # runs make kernel, so it is not part of check; check-build runs it after
-# the kernels are built (check-all, the nightly).
+# the kernels are built (check-all).
 check-build:
 	@echo "=== Running build tool tests (make kernel) ==="
 	@MUSLROOT="$(MUSLROOT)" sh test_build.sh
@@ -3656,9 +3648,8 @@ check-container: $(B)/runbox $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp
 # that is missing.
 # The rootfs the VM's volume is made from: the one check-container uses.
 ROOTFS ?= $(HOME)/scrotwmos-root
-# The monitor under a container that floods its standard error for 60 s
-# (doc/design-gpu-blame.md): needs passwordless sudo, wtype and
-# the rootfs.
+# The monitor under a container that floods its standard error for 60 s:
+# needs passwordless sudo, wtype and the rootfs.
 check-mon-flood: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@ROOTFS=$(ROOTFS) $(BOXU) sh test_mon_flood.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
 	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
@@ -3670,9 +3661,9 @@ check-mon-flood: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrot
 MUSL_ROOTDIR = $(abspath $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev))
 MUSLTREE = $(MUSL_ROOTDIR)/muslbuild/tree$(abspath $(CURDIR)/..)
 
-# fuzz_vgfx_race through the gfx VM (test_gfxvm_fuzz.sh; doc/design-gfx-
-# vm.md): the top Makefile's check-gfx-fuzz, after dom0's, its
-# fuzzer and dom0's vmm-gfx built in the musl root.  A test box's.
+# fuzz_vgfx_race through the gfx VM (test_gfxvm_fuzz.sh): the top
+# Makefile's check-gfx-fuzz, after dom0's, its fuzzer and dom0's vmm-gfx
+# built in the musl root.  Needs root and /dev/kvm.
 check-gfxvm-fuzz: $(B)/gfxvm_fuzz $(B)/trunk_bench
 	@FAIL_ON_SKIP=1 sh test_gfxvm_fuzz.sh $(MUSL_ROOTDIR) \
 	    $(MUSLTREE)/bin/vmm-gfx $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
@@ -3697,7 +3688,7 @@ check-vm-switch-nics: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 	    $(ROOTFS)
 
 # ttvm booted on its signed image, and the corners that can
-# lose or corrupt a copy (doc/design-timemachine-place.md, "Tests"):
+# lose or corrupt a copy:
 # KVM, mkfs.xfs and device-mapper, as root (sudo -n: the place mounted
 # and put under dm-error).  The top Makefile's check-backup-vm builds the
 # VMM, swm-tt and the image.
@@ -3824,7 +3815,7 @@ check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_se
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 	@echo ""
 
-# A VM's frames as dma-bufs (doc/design-vm-frames.md), on the
+# A VM's frames as dma-bufs, on the
 # measure's test build.  The monitor gives a VM a GPU only once it has
 # read the box's GPUs, which it does only as PID 1 on a kernel with
 # pci-stub (lib/libsession/gpu.h, GPU_BOX_READ): from a checkout the VM
@@ -3842,8 +3833,7 @@ check-vm-dmabuf: $(B)/runbox $(B)/ppm_region
 
 # swmtool install, end to end against a loop-mounted image.  Needs root,
 # the Void install tools and a reachable xbps repo; it skips cleanly when
-# any is absent, so it is safe to leave in the ladder on a plain box but
-# only really runs on the test box.
+# any is absent, so it is safe to leave in the ladder on a plain box.
 check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo "=== Running swmtool install integration test ==="
 	@$(HOST) sh test_install.sh
@@ -3859,7 +3849,7 @@ $(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c ../lib/libkeys/keys_layo
 	$(cmd_cc)
 
 # Boots the installed image under qemu/OVMF and reads the serial console.
-# Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
+# Needs root, kvm, edk2 and a repo; skips cleanly otherwise.
 check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/qemu_console $(B)/tpm_unseal
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
@@ -3880,7 +3870,7 @@ appliance-tools: $(B)/qemu_console $(B)/qmp $(B)/handoff_scan \
     $(B)/keys_open_disk $(B)/ppm_region $(B)/test_travel swmtool-test
 
 # Time travel on the installed box, through its points and a USB backup
-# place (doc/design-timemachine-place.md, "Tests"): ten boots of a copy
+# place: ten boots of a copy
 # of the disk the install proof laid down, run by mk/proof.mk
 # (make check-appliance) as root.
 $(B)/test_travel: netplace.c $(RO)/e2e.o $(LIBCOMPAT) netplace.h \
@@ -3954,7 +3944,7 @@ check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_releas
 	@echo "=== Running media-init questions test (menus, erase, layout) ==="
 	@sh test_media_ask.sh
 
-# Boots the M6 EFI stub under qemu/OVMF and drives its console.
+# Boots the EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
 # TEST_STUB: the top Makefile's, the stubs on the TEST key.
 check-stub: $(TEST_STUB)/swmstub.efi $(TEST_STUB)/swminstall.efi \
@@ -3962,7 +3952,7 @@ check-stub: $(TEST_STUB)/swmstub.efi $(TEST_STUB)/swminstall.efi \
 	@echo "=== Running swmstub boot test (qemu/OVMF) ==="
 	@sh test_stub.sh $(TEST_STUB)
 
-# Boots the real M6 `host` EFISTUB kernel through the stub under qemu/OVMF.
+# Boots the real `host` EFISTUB kernel through the stub under qemu/OVMF.
 # Skips cleanly when the host kernel is not built (check-kernel builds
 # guest-std; this needs `make kernel-host`).
 check-hostboot: $(TEST_STUB)/swmstub.efi $(B)/qemu_console $(B)/mkkeys \
@@ -4046,7 +4036,7 @@ $(ROOT_OK)/test_mon_gfxvm: $(B)/runbox $(B)/test_mon_gfxvm | $(ROOT_OK)
 
 $(ROOT_OK)/test_gfxvm_jail: $(B)/runbox $(B)/test_gfxvm_jail $(B)/jail_probe \
     | $(ROOT_OK)
-	@echo "=== Running the gfx VM's jail of a vmm-gfx as root (decision 26) ==="
+	@echo "=== Running the gfx VM's jail of a vmm-gfx as root ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_gfxvm_jail $(B)/jail_probe
 	@echo ""
 	@touch $@
@@ -4191,7 +4181,7 @@ $(ROOT_OK)/test_dom0_totp: $(B)/runbox test_dom0_totp.sh tally.sh \
 	@touch $@
 
 # ttd, byol's time travel, on a store swmtool store make makes, its root
-# mapped as a byol's (doc/design-byol-timetravel.md); ttd and the bare
+# mapped as a byol's; ttd and the bare
 # tt beside it are made by the top make (check-root.needs).
 $(ROOT_OK)/test_ttd: $(B)/runbox test_ttd.sh ttd_place.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \

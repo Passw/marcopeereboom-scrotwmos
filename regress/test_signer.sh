@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The signer (doc/building.md, "A signer"): release/signer.sh as
+# The signer: release/signer.sh as
 # SCROTWMOS_SIGNER, through the top Makefile's sign_signify and
 # sign_image, made with --eval on scratch files.  Signed by it, checked
 # here: a kernel's signify signature, the media's embedded one, a dom0

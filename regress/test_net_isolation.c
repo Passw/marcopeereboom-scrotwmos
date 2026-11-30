@@ -82,7 +82,7 @@
 /* The internet: hosts past I and past J, never on R's own links. */
 #define PEER		A4(192, 0, 2, 1)
 #define PEER_J		A4(198, 18, 0, 1)
-#define DG_SPORT	4444		/* net_udp spoof's */
+#define DG_SPORT	4444
 #define DG_PORT		4445
 #define V6_PORT		4446
 
@@ -195,7 +195,7 @@ at(int ns, uint32_t src, uint32_t dst, uint16_t dport, uint16_t sport,
 	return (r);
 }
 
-/* A datagram as net_udp spoof sent one, to dst in rns: as at(). */
+/* A datagram from src to dst in rns: as at(). */
 static int
 dg(int ns, uint32_t src, uint32_t dst, int rns)
 {
@@ -214,7 +214,7 @@ route(int ns, uint32_t dst, uint32_t mask, uint32_t gw, int add)
 	return (rv);
 }
 
-/* The rules in R as a launch sets them (net_apply's): 0, or -1. */
+/* The rules in R as a launch sets them: 0, or -1. */
 static int
 ensure(const char *ports, const char *oif)
 {

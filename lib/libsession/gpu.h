@@ -17,9 +17,9 @@
 /*
  * gpu -- the PCI functions and the GPUs among them, as sysfs shows them
  * under a sysroot (/sys, or a test's fake tree): the scan, the display
- * GPU, and a hold read back (doc/gpu.md).  Plain attributes only, which
- * any user can read, so any caller, unprivileged too, can use it.  Reads
- * only; the writes (hold, release) are privsep.c's.
+ * GPU, and a hold read back.  Plain attributes only, which any user can
+ * read, so any caller, unprivileged too, can use it.  Reads only; the
+ * writes (hold, release) are privsep.c's.
  */
 
 #ifndef _GPU_H_
@@ -117,9 +117,9 @@ int	gpu_is_held(const char *sysroot, const struct gpu_fn *f);
 #define GPU_GFXVM		0x10	/* Venus through the gfx VM */
 #define GPU_PATHS		5	/* a GPU's rows, one per path */
 
-/* A row's state (doc/gpu.md, "The GPU table"). */
+/* A row's state. */
 #define GPU_ALLOWED		1	/* measured, and on */
-#define GPU_EXCLUDED		2	/* measured or ruled, and refused */
+#define GPU_EXCLUDED		2	/* measured or by policy, refused */
 #define GPU_IMPOSSIBLE		3	/* the kernel cannot do it */
 #define GPU_UNMEASURED		4	/* "none": not measured, so off */
 #define GPU_DEFERRED		5	/* out of scope for now */
@@ -129,7 +129,7 @@ extern const char *const	gpu_drv_held[];
 #define GPU_DRV_HELD		gpu_drv_held
 
 /*
- * One row of doc/gpu.md's table.  It matches a GPU by where it sits,
+ * One row of the GPU table.  It matches a GPU by where it sits,
  * its vendor, its device id (ids, nids of them, no sentinel; else lo to
  * hi) and the driver bound (drv, NULL-terminated; every row has one).
  */
@@ -146,10 +146,10 @@ struct gpu_row {
 	const char		*why;		/* the doc's measured column */
 	/*
 	 * NVIDIA's GSP firmware family the card's driver loads, the
-	 * gpu-fw-<fw> archive's (doc/design-gpu-compute.md, decision 7):
-	 * "ga10x" (Ampere, Ada, Hopper, Blackwell) or "tu10x" (Turing,
-	 * GA100), as kernel-open/common/inc/nv-firmware.h says; NULL for a
-	 * row no VM is given whole.
+	 * gpu-fw-<fw> archive's: "ga10x" (Ampere, Ada, Hopper,
+	 * Blackwell) or "tu10x" (Turing, GA100), as
+	 * kernel-open/common/inc/nv-firmware.h says; NULL for a row no
+	 * VM is given whole.
 	 */
 	const char		*fw;
 };
@@ -197,7 +197,7 @@ struct dev_box;
 #define GPU_FAIL		1
 #define GPU_UNPROVEN		2
 
-/* The checks (doc/gpu.md, the gate): bit N of fails and unproven. */
+/* The checks: bit N of fails and unproven. */
 #define GPU_GATE_HELD		1
 #define GPU_GATE_TRANSLATE	2
 #define GPU_GATE_IRQ		3
@@ -209,9 +209,7 @@ struct dev_box;
 
 /*
  * The driver the gate reads back on a held GPU's card (checks 1 and 7):
- * pci-stub's in every state of the cycle but "ready", vfio-pci's there
- * (doc/design-gpu-handoff.md, "The gate again at every hand-off,
- * and the topology").
+ * pci-stub's in every state of the cycle but "ready", vfio-pci's there.
  */
 #define GPU_EXPECT_STUB		0	/* override pci-stub, no driver */
 #define GPU_EXPECT_VFIO		1	/* override and driver vfio-pci */
@@ -341,8 +339,7 @@ int	gpu_status_check(struct helper_gpu_status *s);
 struct helper_gpu;
 
 /*
- * F9's and the log's words for a GPU's hand-off cycle into buf
- * (doc/design-gpu-handoff.md, "What F4, F9 and the log show"): "ready",
+ * F9's and the log's words for a GPU's hand-off cycle into buf: "ready",
  * "checking" (to check, taking, probing, holding), "in use by <guest>",
  * or "held: <reason>".
  */
@@ -408,9 +405,9 @@ struct gpu_attach {
 };
 
 /*
- * A held GPU's hand-off cycle (doc/design-gpu-handoff.md, "The cycle of
- * one held GPU"): every boot starts at "to check"; the take, the probe,
- * "ready"; or held for the boot with a reason.  3 and 4 are not used.
+ * A held GPU's hand-off cycle: every boot starts at "to check"; the take,
+ * the probe, "ready"; or held for the boot with a reason.  3 and 4 are
+ * not used.
  */
 #define GPU_HAND_CHECK		0	/* to check */
 #define GPU_HAND_TAKING		1
@@ -525,10 +522,10 @@ void	dev_box_rows(struct dev_box *box);
  */
 void	dev_box_rows_by_id(struct dev_box *box);
 /*
- * A NIC measured on this box (doc/design-nic-measure.md): on, its VFIO
- * row becomes gpu_row_here, allowed -- only a network function whose
- * release row is "none" or "deferred": the release's row wins over any
- * other, -1.  Off, its release row back.  0, or -1.
+ * A NIC measured on this box: on, its VFIO row becomes gpu_row_here,
+ * allowed -- only a network function whose release row is "none" or
+ * "deferred": the release's row wins over any other, -1.  Off, its
+ * release row back.  0, or -1.
  */
 int	dev_box_here(struct dev_box *box, size_t g, int on);
 /* Whether g's VFIO row is gpu_row_here.  1 or 0. */
@@ -540,12 +537,11 @@ int	dev_box_is_here(const struct dev_box *box, size_t g);
  */
 int	dev_box_measurable(const struct dev_box *box, size_t g);
 /*
- * Whether NIC g may be allowed at install (doc/design-nic-measure.md, "At
- * install"): the box read on the stick, its facts (dev_box_facts) and
- * its rows by id (dev_box_rows_by_id); a network function on no
- * Thunderbolt, its box usable for it, its release row "none" or
- * "deferred"; its IOMMU group read whole, each member but a port a
- * network function of its own card (its slot).  1 or 0.
+ * Whether NIC g may be allowed at install: the box read on the stick, its
+ * facts (dev_box_facts) and its rows by id (dev_box_rows_by_id); a
+ * network function on no Thunderbolt, its box usable for it, its release
+ * row "none" or "deferred"; its IOMMU group read whole, each member but a
+ * port a network function of its own card (its slot).  1 or 0.
  */
 int	dev_box_installable(const struct dev_box *box, size_t g);
 /*
@@ -642,9 +638,9 @@ int	gpu_path_slot(uint8_t path);
  * NULL: no allowed VFIO row, or one that names none.
  */
 const char	*gpu_fw_family(const struct dev_box *box, size_t g);
-/* A row slot's path in doc/gpu.md's words: "native context", ... */
+/* A row slot's path in the GPU table's words: "native context", ... */
 const char	*gpu_path_words(size_t slot);
-/* A state in doc/gpu.md's words: "allowed", ..., "none". */
+/* A state in the GPU table's words: "allowed", ..., "none". */
 const char	*gpu_state_words(uint8_t state);
 
 /* Why a named GPU was not given (gpu_pick's fell). */
@@ -663,7 +659,7 @@ struct gpu_vm {
 	int		 nctx;		/* its image has native-context Mesa */
 	/*
 	 * The monitor's, never the config's: a gfx VM runs and a slot of it
-	 * is free (doc/design-gfx-vm.md, "The monitor").
+	 * is free.
 	 */
 	int		 gfxvm;
 };
@@ -674,21 +670,19 @@ struct gpu_pick {
 	const char		*gpu;	/* GPU_VFIO's: its address */
 };
 /*
- * doc/gpu.md's tree for one VM: the whole GPU, native context, the gfx
+ * The GPU tree for one VM: the whole GPU, native context, the gfx
  * VM (Venus), none.  The gfx VM when the display GPU's row for it is
  * allowed and vm->gfxvm; with that row allowed and no slot, none and
- * pick->fell GPU_FELL_GFXVM (doc/design-gfx-vm.md, decision 7).  Never
- * the gfx VM on byol's shared box (GPU_BOX_SHARED), where none starts.
- * No I/O.
+ * pick->fell GPU_FELL_GFXVM.  Never the gfx VM on byol's shared box
+ * (GPU_BOX_SHARED), where none starts.  No I/O.
  */
 void	gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
 	    const struct gpu_attach *at, struct gpu_pick *pick);
 /*
  * The GPU the monitor names for a VM of role (GPU_ROLE_*), the one place
- * a VM is named a whole GPU (doc/design-gpu-handoff.md, "Which VM gets
- * the GPU"): for a guest the first "ready" GPU by its place in the box;
- * for the net VM the first "ready" network function; for any other role
- * none.  Its index, or -1.  No I/O.
+ * a VM is named a whole GPU: for a guest the first "ready" GPU by its
+ * place in the box; for the net VM the first "ready" network function;
+ * for any other role none.  Its index, or -1.  No I/O.
  */
 int	gpu_name(const struct dev_box *box, int role);
 
@@ -715,8 +709,7 @@ int	gpu_gfxvm_allowed(const struct dev_box *box);
 
 /*
  * Whether a VM's shared pick (native context, Venus, the gfx VM) is
- * given: the run-time gate passed and no trip (doc/design-gpu-blame.md,
- * "Turning the shared paths on").
+ * given: the run-time gate passed and no trip.
  */
 int	gpu_shared(int gate, int tripped);
 /*

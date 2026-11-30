@@ -287,7 +287,7 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 * disk: name = SHA-512(master || label)[:8] -- one per master, so
 	 * both slots of an A/B world share it.  boot: name = SHA-512(master ||
 	 * label || le64(ulen) || user)[:8] -- the typed username picks the
-	 * slot's image (D2).  config: the same, under its own label -- each
+	 * slot's image.  config: the same, under its own label -- each
 	 * slot has its own config.  gpu and its note: the same, the GPU's
 	 * identity as the user, so a record names one GPU in one world; a
 	 * NIC's measurement the same, under its own label.  The le64
@@ -623,8 +623,8 @@ keys_screen_hash(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
 	int	rv;
 
 	/*
-	 * The screen-unlock verifier (M7 Design A): a salted bcrypt password
-	 * hash, the same slow KDF as the slot KEK.  The salt is derived
+	 * The screen-unlock verifier: a salted bcrypt password hash, the
+	 * same slow KDF as the slot KEK.  The salt is derived
 	 * deterministically from the master under a distinct label
 	 * (SHA-512(master || "swm-screen-salt")[:KEYS_SALT_LEN]) -- so no RNG is
 	 * needed (the stub has none), no salt travels (dom0 re-derives it from
@@ -755,7 +755,7 @@ keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	uint8_t	*p;
 
 	/*
-	 * The Design A handoff as an initrd: one regular file, 0400 root, then
+	 * The handoff as an initrd: one regular file, 0400 root, then
 	 * the trailer.  The payload is built in place, so the master exists
 	 * only in out.  The kernel unpacks it into the rootfs root.
 	 */
@@ -1318,8 +1318,8 @@ keys_handoff_parse(const uint8_t *buf, size_t len,
 	uint32_t	 flags;
 
 	/*
-	 * Parse the stub->dom0 boot handoff (Design A).  Explicit byte layout,
-	 * not a struct cast: magic(4 LE) || version(4 LE) || flags(4 LE) ||
+	 * Parse the stub->dom0 boot handoff.  Explicit byte layout, not a
+	 * struct cast: magic(4 LE) || version(4 LE) || flags(4 LE) ||
 	 * master(32) || screen_hash(32) || disk_key(64) || home_key(64) ==
 	 * KEYS_HANDOFF_LEN.  The caller owns buf and wipes it after this
 	 * returns (it is the secret firmware region).  Every output is zeroed

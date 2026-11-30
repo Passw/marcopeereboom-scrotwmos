@@ -16,11 +16,10 @@
 #
 #
 # test_mon_flood.sh -- a container that floods its standard error, for
-# 60 s, against the monitor that reads it (doc/design-gpu-blame.md,
-# the flood leg).  swm-wl headless as root (sudo -n), one container
-# session; a program spawned in it writes lines as fast as it can, which
-# the session's scrotwmd logs on its standard error, the launch's pipe
-# to the monitor (lib/libsession/mon_log.c).
+# 60 s, against the monitor that reads it.  swm-wl headless as root (sudo -n),
+# one container session; a program spawned in it writes lines as fast as it
+# can, which the session's scrotwmd logs on its standard error, the launch's
+# pipe to the monitor (lib/libsession/mon_log.c).
 #
 #   1. The container's session launched.
 #   2. The flood reached the monitor: its budget line for the session,

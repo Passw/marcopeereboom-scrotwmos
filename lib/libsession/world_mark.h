@@ -18,13 +18,13 @@
 #define _WORLD_MARK_H_
 
 /*
- * world_mark -- the world's mark (doc/design-gfx-all-vm.md, "The trusted
- * path", decision 8): two words of a fixed list of 256 and one color of
- * eight, which the monitor derives from the world's key when the world
- * opens (monitor_keys_mark) and gives the compositor (MON_SYNC_MARK).
- * dom0 draws it on the lock and every prompt for a secret, in dom0's frame
- * alone: never a source, never the bar, never a SCENE.  It is not chosen,
- * so it is no setting; a false prompt the screen draws cannot show it.
+ * world_mark -- the world's mark, a trusted path: two words of a fixed
+ * list of 256 and one color of eight, which the monitor derives from
+ * the world's key when the world opens (monitor_keys_mark) and gives the
+ * compositor (MON_SYNC_MARK).  dom0 draws it on the lock and every prompt
+ * for a secret, in dom0's frame alone: never a source, never the bar,
+ * never a SCENE.  It is not chosen, so it is no setting; a false prompt
+ * the screen draws cannot show it.
  */
 
 #include <stdint.h>

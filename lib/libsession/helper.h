@@ -254,8 +254,7 @@ struct helper_req {
  * Response: helper → compositor.
  *
  * On success (status == 0): bus_fd sent as SCM_RIGHTS ancillary; for a VM
- * on a 3D path, the compositor's end of its frame channel after it
- * (doc/design-vm-frames.md, decision 3).
+ * on a 3D path, the compositor's end of its frame channel after it.
  * On failure (status != 0): errlen bytes of error text follow.
  */
 struct helper_resp {
@@ -289,11 +288,11 @@ struct helper_destroy {
 /*
  * Screen-verify request body (follows helper_cmd with op=SCREEN_VERIFY).
  *
- * The compositor holds no unlock secret (M7 Design A): the lock-screen
- * password is shipped to the root monitor, which owns the salted-bcrypt
- * screen hash and answers match/deny.  The password is a secret in transit
- * -- both sides explicit_bzero every buffer that holds it, on every path.
- * The reply is a plain helper_resp (status 0 = match, nonzero = deny), no
+ * The compositor holds no unlock secret: the lock-screen password is
+ * shipped to the root monitor, which owns the salted-bcrypt screen hash
+ * and answers match/deny.  The password is a secret in transit -- both
+ * sides explicit_bzero every buffer that holds it, on every path.  The
+ * reply is a plain helper_resp (status 0 = match, nonzero = deny), no
  * error string and no fd.
  */
 struct helper_screen_verify {
@@ -371,9 +370,8 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_UPLINK_MAX	16
 
 /*
- * A NIC measured on its box (doc/design-nic-measure.md, mon_nicm.h):
- * how far the measurement came, in its order; FAILED with the step it
- * did not reach.
+ * A NIC measured on its box (mon_nicm.h): how far the measurement came,
+ * in its order; FAILED with the step it did not reach.
  */
 #define HELPER_NICM_STEP_NONE	0	/* none this boot */
 #define HELPER_NICM_STEP_START	1	/* started: the take, the probe */
@@ -522,18 +520,17 @@ struct helper_disk_image {
 	char		last[16];	/* its newest copy's hour, "" none */
 };
 /*
- * A session's backup place (doc/design-timemachine-place.md, "What the
- * world sees"): none, a session whose record says none, or with no home;
- * absent, a record whose place no job reached this boot, with the newest
- * copy's hour the record keeps from any boot before; then running, or
- * the last job's code (mon_place.h PLACE_*), the newest copy's hour, the
- * place's free bytes, and whether it cannot reflink (daily whole
- * copies).  kind is the record's KEYS_PLACE_*, 0 none.  addr is the
- * record's address, as swmtool place init made it, the session's
+ * A session's backup place: none, a session whose record says none, or
+ * with no home; absent, a record whose place no job reached this boot,
+ * with the newest copy's hour the record keeps from any boot before; then
+ * running, or the last job's code (mon_place.h PLACE_*), the newest
+ * copy's hour, the place's free bytes, and whether it cannot reflink
+ * (daily whole copies).  kind is the record's KEYS_PLACE_*, 0 none.  addr
+ * is the record's address, as swmtool place init made it, the session's
  * directory last ("usb:<UUID>/<path>/<session>",
- * "nfs:<IP>:/<export>/<session>", "smb://<IP>/<share>/<session>"), cut
- * to the field and NUL-terminated; dev a disk place's block device as
- * the job last found it, while it is there ("" none, or pulled since).
+ * "nfs:<IP>:/<export>/<session>", "smb://<IP>/<share>/<session>"), cut to
+ * the field and NUL-terminated; dev a disk place's block device as the
+ * job last found it, while it is there ("" none, or pulled since).
  */
 #define HELPER_PLACE_ADDR	128
 #define HELPER_PLACE_NONE	0
@@ -542,7 +539,7 @@ struct helper_disk_image {
 #define HELPER_PLACE_ABSENT	3
 #define HELPER_PLACE_F_NOREFLINK 0x1
 #define HELPER_PLACE_F_OLDHDR	0x2	/* its header under an old password */
-#define HELPER_PLACE_F_LATE	0x4	/* copies keep timing out (Q9) */
+#define HELPER_PLACE_F_LATE	0x4	/* copies keep timing out */
 #define HELPER_PLACE_F_NONET	0x8	/* an NFS or SMB place, no network */
 struct helper_disk_place {
 	uint32_t	state;		/* HELPER_PLACE_* */
@@ -711,10 +708,9 @@ _Static_assert(sizeof(struct helper_gpu_top) == 64 + 40 * HELPER_GPU_ENGINES +
 #define HELPER_DEVICE_NAME	32
 
 /*
- * SCREEN_SCENE (doc/design-gfx-all-vm.md, "When the screen ends"): the
- * sessions whose sources the screen's last SCENEs held, by name, sent
- * when they change.  At each end of the screen the monitor counts them
- * (mon_screen_ended).  The reply is a status alone.
+ * SCREEN_SCENE: the sessions whose sources the screen's last SCENEs held,
+ * by name, sent when they change.  At each end of the screen the monitor
+ * counts them (mon_screen_ended).  The reply is a status alone.
  */
 #define HELPER_SCENE_NAMES	32	/* MONITOR_MAX_SESSIONS */
 struct helper_screen_scene {
@@ -727,20 +723,19 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
     "helper_screen_scene is packed");
 
 /*
- * TM_STATUS (doc/design-timemachine.md, "F11"): the body a session's
- * name (helper_tm_ask: NUL-terminated, every byte after it zero, a name
- * session_name_valid takes), the reply a status, then this, of that
- * session's home.  home 0: the session has no home image, and nothing
- * else is filled.  on and its source, the store's size and free
- * bytes and its room (mon_points.h POINTS_ROOM_*), the bytes the home
- * image takes, the free bytes read an hour apart (nfree of them, oldest
- * first, since this boot), the last point child's result (POINTS_* + 1;
- * 0 none this boot), the place as DISK_STATUS has it, the keep set's
- * count after a week (the worst case's K), and the points' hours, newest
- * first, as the monitor last found them.  Then a place made in F11: the
- * job's state and its words; the USB disks the box admitted, each
- * its device number, size and name, which F11 offers when there is no
- * place; and the bytes only the anchor holds (the place's next copy's
+ * TM_STATUS: the body a session's name (helper_tm_ask: NUL-terminated,
+ * every byte after it zero, a name session_name_valid takes), the reply a
+ * status, then this, of that session's home.  home 0: the session has no
+ * home image, and nothing else is filled.  on and its source, the store's
+ * size and free bytes and its room (mon_points.h POINTS_ROOM_*), the
+ * bytes the home image takes, the free bytes read an hour apart (nfree of
+ * them, oldest first, since this boot), the last point child's result
+ * (POINTS_* + 1; 0 none this boot), the place as DISK_STATUS has it, the
+ * keep set's count after a week (the worst case's K), and the points'
+ * hours, newest first, as the monitor last found them.  Then a place made
+ * in F11: the job's state and its words; the USB disks the box admitted,
+ * each its device number, size and name, which F11 offers when there is
+ * no place; and the bytes only the anchor holds (the place's next copy's
  * base, mon_points.h points_unshared), as the hour's look last found
  * them, 0 none.  Then the last mount or unmount (TM_SET's OPEN, CLOSE):
  * under way, done or refused, with its words; and for each of hours,
@@ -748,9 +743,9 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
  * takes on disk.  Then the last n or c (TM_SET's TAKE, CONSOLIDATE):
  * which, under way, done or refused; a take's end (POINTS_* + 1) and its
  * time (taken, or the newest point it matched); a consolidate's count of
- * points deleted.  Then a look for a path's versions (TM_SET's LOOK):
- * its state, the points looked at of how many, its words when refused,
- * and when done the versions, newest first: each point where the path
+ * points deleted.  Then a look for a path's versions (TM_SET's LOOK): its
+ * state, the points looked at of how many, its words when refused, and
+ * when done the versions, newest first: each point where the path
  * changed, its hour, its kind there (HELPER_TM_KIND_*, 0 not there), its
  * size, what came of it from the version before it (HELPER_TM_WHAT_*),
  * and for a directory the names added, gone and changed in it.
@@ -886,18 +881,16 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
     "helper_tm_set is packed");
 
 /*
- * TM_LIST (doc/design-timemachine.md, "Browsing it"): a page of the
- * directory path beneath the point of hour mounted in session's
- * namespace (TM_SET's OPEN).  The body: the session as TM_STATUS's, the
- * page's first row, the point's hour, and the path, relative,
- * NUL-terminated, every byte after it zero, no empty part, no "." or
- * ".."; "" the point's top.  The reply a status, then count (the
- * directory's rows) and n rows from off, directories first, each by
- * name: its kind, size and modify time, the name NUL-terminated; or
- * reading 1 and no rows: the monitor's child reads the page, and F11
- * asks again each tick until it is there.
- * Refused, an error string: that point not mounted, no such directory,
- * the child did not answer.
+ * TM_LIST: a page of the directory path beneath the point of hour mounted
+ * in session's namespace (TM_SET's OPEN).  The body: the session as
+ * TM_STATUS's, the page's first row, the point's hour, and the path,
+ * relative, NUL-terminated, every byte after it zero, no empty part, no
+ * "." or ".."; "" the point's top.  The reply a status, then count (the
+ * directory's rows) and n rows from off, directories first, each by name:
+ * its kind, size and modify time, the name NUL-terminated; or reading 1
+ * and no rows: the monitor's child reads the page, and F11 asks again
+ * each tick until it is there.  Refused, an error string: that point not
+ * mounted, no such directory, the child did not answer.
  */
 #define HELPER_TM_ROWS		32
 #define HELPER_TM_KIND_FILE	1
@@ -933,12 +926,12 @@ _Static_assert(sizeof(struct helper_tm_rows) == 16 + HELPER_TM_ROWS *
     sizeof(struct helper_tm_row), "helper_tm_rows is packed");
 
 /*
- * SETTINGS (doc/design-settings.md): F12's, the world's, in its place
- * record.  GET reads them; SET writes s, checked whole (keys_settings_ok,
- * zero zero), its rename the commit, before the answer.  The reply a
- * status then a helper_settings, mode the request's and s the record's
- * after it; refused, an error string ("the record does not open", "a
- * request F12 does not make").  The monitor logs no value.
+ * SETTINGS: F12's, the world's, in its place record.  GET reads them; SET
+ * writes s, checked whole (keys_settings_ok, zero zero), its rename the
+ * commit, before the answer.  The reply a status then a helper_settings,
+ * mode the request's and s the record's after it; refused, an error
+ * string ("the record does not open", "a request F12 does not make").
+ * The monitor logs no value.
  */
 #define HELPER_SETTINGS_GET	1
 #define HELPER_SETTINGS_SET	2
@@ -1145,11 +1138,11 @@ struct helper_gpu {
 	uint8_t		wifi;
 	uint8_t		pad;		/* 0 */
 	/*
-	 * Its hand-off (doc/design-gpu-handoff.md, "What F4, F9 and the log
-	 * show"): gpu.h GPU_HAND_* and GPU_HELD_*, the check a hold names,
-	 * the ROM's source (gpu_rom.h GPU_ROM_SRC_*), the last probe's
-	 * proven and refused checks, the ROM's watched length and its
-	 * region's size in KiB, and the guest it was last given to, NUL'd.
+	 * Its hand-off: gpu.h GPU_HAND_* and GPU_HELD_*, the check a hold
+	 * names, the ROM's source (gpu_rom.h GPU_ROM_SRC_*), the last
+	 * probe's proven and refused checks, the ROM's watched length and
+	 * its region's size in KiB, and the guest it was last given to,
+	 * NUL'd.
 	 */
 	uint8_t		hand;
 	uint8_t		hand_why;
@@ -1162,9 +1155,9 @@ struct helper_gpu {
 	char		user[HELPER_GPU_USER];
 };
 /*
- * This boot's GPU hangs, for F9 (doc/design-gpu-blame.md, "F9"): the
- * counts by owner, the records lost, the full resets, the last
- * HELPER_HANGS_LAST hangs, and the shared paths' state with its reason.
+ * This boot's GPU hangs, for F9: the counts by owner, the records lost,
+ * the full resets, the last HELPER_HANGS_LAST hangs, and the shared
+ * paths' state with its reason.
  */
 #define HELPER_HANGS_LAST	8
 #define HELPER_HANG_NAME	64	/* session.h SESSION_NAME_MAX */
@@ -1203,13 +1196,13 @@ _Static_assert(sizeof(struct helper_gpu_hangs) ==
     "helper_gpu_hangs is packed");
 
 /*
- * GPU_APPROVE (F9, doc/design-gpu-approval.md): the held GPU at addr, its
- * ROM as its last probe read it, recorded as approved.  vendor and device
- * are the card F9 showed: another card at addr is refused (OTHER).  pass
- * the screen's password, NUL-terminated, checked last under the lock
- * screen's backoff (PASS, WAIT); both sides wipe it.  The reply is a
- * helper_resp whose status is 0, approved, or the refusal, one of
- * HELPER_APPROVE_*; gpu.c has their words.
+ * GPU_APPROVE (F9): the held GPU at addr, its ROM as its last probe read
+ * it, recorded as approved.  vendor and device are the card F9 showed:
+ * another card at addr is refused (OTHER).  pass the screen's password,
+ * NUL-terminated, checked last under the lock screen's backoff (PASS,
+ * WAIT); both sides wipe it.  The reply is a helper_resp whose status is
+ * 0, approved, or the refusal, one of HELPER_APPROVE_*; gpu.c has their
+ * words.
  */
 struct helper_gpu_approve {
 	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
@@ -1283,11 +1276,10 @@ _Static_assert(sizeof(struct helper_gpu_revoke) == HELPER_GPU_ADDR + 20,
     "helper_gpu_revoke is packed");
 
 /*
- * NIC_MEASURE (F5, doc/design-nic-measure.md): START measures the NIC at
- * addr on this box (mon_nicm_start); APPROVE records the one that
- * passed, vendor:device as F5 showed it (mon_nicm_approve).  The reply
- * is a helper_resp whose status is HELPER_NICM_*; its progress is
- * NET_STATUS's.
+ * NIC_MEASURE (F5): START measures the NIC at addr on this box
+ * (mon_nicm_start); APPROVE records the one that passed, vendor:device as
+ * F5 showed it (mon_nicm_approve).  The reply is a helper_resp whose
+ * status is HELPER_NICM_*; its progress is NET_STATUS's.
  */
 #define HELPER_NICM_START	1
 #define HELPER_NICM_APPROVE	2

@@ -23,10 +23,9 @@
  * The disk's passphrase on stdin, its first line.  A new master; the
  * disk key, the root image's volume key, read from the root's mapping
  * over the store <luks-device> holds (root_map_of; swmtool store make
- * made it: doc/design-byol-timetravel.md, decision 6), added to the
- * LUKS device as a keyslot (by
- * cryptsetup, the key in a locked memfd, never in a file); then on the
- * ESP, in <esp>/KEYS_BYOL_DIR: keys.wrap, two slots of the master, (user,
+ * made it), added to the LUKS device as a keyslot (by cryptsetup, the
+ * key in a locked memfd, never in a file); then on the ESP, in
+ * <esp>/KEYS_BYOL_DIR: keys.wrap, two slots of the master, (user,
  * passphrase) and (rescue, passphrase), and the disk key sealed under
  * the master (KEYS_BLOB_DISK); keys.wrap names <layout>, which the stub
  * reads the passphrase in.  The keyslot first: a failed one leaves the

@@ -28,7 +28,7 @@
 
 
 /*
- * M7 appliance provisioning (installer/provision.c): the one provisioner.
+ * Appliance provisioning (installer/provision.c): the one provisioner.
  * One call lays a whole install and cleans up after itself.
  *
  * provision(in): check everything first -- refused before anything is
@@ -51,26 +51,24 @@
  * holds a keys.wrap, a swmdata that is not a block device or regular file
  * by an absolute path (or is a link).
  *
- * Then, in this ONE process, make the swmdata disk key (D1), a master per
- * world and a home key per world that has a home, in locked memory; write
- * to the ESP every blob the stub opens -- per slot the sealed boot image
- * ([sig || header || image], already release-signed: the installer never
- * holds that key) and the sealed world config; per world the sealed disk
- * key, and the sealed home key if it has one; with a swmdata, LUKS2-format
- * it under the disk key (labelled PROVISION_SWMDATA_LABEL, xfs inside, the
- * same label), mount it, and make SESSION_IMAGE_STORE in it; make each image
- * there and LUKS2-format it the way the daemonless dom0 opens it
- * (aes-xts-plain64, 512-bit key, data at 32768 512-byte sectors,
- * 4096-byte sector, xfs inside) under its key: keys_data_key(master,
- * label) for a root and keys_data_key(master, its name) for a world's
- * kernel store (KEYS_BLOB_KERNELS), the world's home key for a home, a
- * random key for
- * a share, sealed with its label under its own world's master alone as
- * a KEYS_BLOB_SHARE blob in the store (every other world's blob there
- * says "none", or its own share, one size); mount it, run its fill on
- * it, and close it;
- * give every image one access and modify time; close swmdata; and last
- * write keys.wrap, each slot wrapping its world's master under its
+ * Then, in this ONE process, make the swmdata disk key, a master per world
+ * and a home key per world that has a home, in locked memory; write to the
+ * ESP every blob the stub opens -- per slot the sealed boot image ([sig ||
+ * header || image], already release-signed: the installer never holds that
+ * key) and the sealed world config; per world the sealed disk key, and the
+ * sealed home key if it has one; with a swmdata, LUKS2-format it under the
+ * disk key (labelled PROVISION_SWMDATA_LABEL, xfs inside, the same label),
+ * mount it, and make SESSION_IMAGE_STORE in it; make each image there and
+ * LUKS2-format it the way the daemonless dom0 opens it (aes-xts-plain64,
+ * 512-bit key, data at 32768 512-byte sectors, 4096-byte sector, xfs inside)
+ * under its key: keys_data_key(master, label) for a root and
+ * keys_data_key(master, its name) for a world's kernel store
+ * (KEYS_BLOB_KERNELS), the world's home key for a home, a random key for a
+ * share, sealed with its label under its own world's master alone as a
+ * KEYS_BLOB_SHARE blob in the store (every other world's blob there says
+ * "none", or its own share, one size); mount it, run its fill on it, and
+ * close it; give every image one access and modify time; close swmdata; and
+ * last write keys.wrap, each slot wrapping its world's master under its
  * (user, pass).  An ESP with a
  * keys.wrap is a whole install: any failure removes every blob the call
  * wrote and closes what it opened, detached and deferred, so no mount or
@@ -231,17 +229,16 @@ struct prov_install {
 };
 int	provision(const struct prov_install *in);
 /*
- * A world's backup place made as F11's p and swmtool place init make one
- * (doc/design-timemachine-place.md), with no ttvm: the install made
- * its file system.  provision_place_make: new place keys for the home
- * (its key home, its image label), its header under pass (slot A's), into
- * r with the address usb:<uuid>/<session> and the screen hash of pass
- * under master.  provision_place_put: the session's directory made on
- * the place's file system placefd, h1 then h0 there holding r's header,
- * each synced; then r sealed as the session's record in the store
- * storefd (tt/<keys_tt_dir>/record under keys_tt_master), so the first
- * boot's monitor finds the place made; every file and directory made
- * given ts.  0, or -1 said.
+ * A world's backup place made as F11's p and swmtool place init make one,
+ * with no ttvm: the install made its file system.  provision_place_make:
+ * new place keys for the home (its key home, its image label), its header
+ * under pass (slot A's), into r with the address usb:<uuid>/<session> and
+ * the screen hash of pass under master.  provision_place_put: the
+ * session's directory made on the place's file system placefd, h1 then h0
+ * there holding r's header, each synced; then r sealed as the session's
+ * record in the store storefd (tt/<keys_tt_dir>/record under
+ * keys_tt_master), so the first boot's monitor finds the place made;
+ * every file and directory made given ts.  0, or -1 said.
  */
 int	provision_place_make(const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
@@ -433,25 +430,25 @@ int	provision_wrap_read(int dirfd, const char *who,
  * (last: its children's are set without touching its own; a FAT root has
  * no directory entry and keeps no time, and takes the call).  The ESP is
  * anyone's to read, and its times would say which world's files were
- * written when (all its files one time; the store gets
- * the same from provision).  A creation time is one too: vfat keeps one,
- * set when a file is made and by no call after, and a file renamed over
- * another brings its own.  Each file born again in this one pass, in
- * name order, none says which world's were written before.  An entry
- * that fails is said and the rest still done: a failed update's ESP is
- * given its one time all the same.  Nothing there is a link.  0, or -1.
+ * written when (all its files one time; the store gets the same from
+ * provision).  A creation time is one too: vfat keeps one, set when a
+ * file is made and by no call after, and a file renamed over another
+ * brings its own.  Each file born again in this one pass, in name order,
+ * none says which world's were written before.  An entry that fails is
+ * said and the rest still done: a failed update's ESP is given its one
+ * time all the same.  Nothing there is a link.  0, or -1.
  */
 int	provision_stamp_tree(int dirfd, const struct timespec ts[2]);
 /*
  * The tree under srcfd written into dstfd as provision_stamp_tree writes
  * it again (the stamp is a copy of a tree onto itself): each directory
  * made, each regular file written with the source's bytes, each given
- * ts, an entry of the other kind there removed first.  A directory
- * whose every entry was done, and only then, loses what it holds and
- * the source's does not, a directory with all beneath it: a source that
- * failed a read, or a directory that did not read whole, never thins
- * its copy.  The ESP's twin (doc/design-points-
- * later.md, F) is written and read back with it.  0, or -1 said.
+ * ts, an entry of the other kind there removed first.  A directory whose
+ * every entry was done, and only then, loses what it holds and the
+ * source's does not, a directory with all beneath it: a source that
+ * failed a read, or a directory that did not read whole, never thins its
+ * copy.  The ESP's twin is written and read back with it.  0, or -1
+ * said.
  */
 int	provision_tree_copy(int srcfd, int dstfd, const struct timespec ts[2]);
 /*

@@ -41,7 +41,7 @@ scan_of(struct bus_net_wifi_scan *s, int n)
 }
 
 /*
- * M2: CHOOSE's answer acted on only when it still holds -- the radio
+ * CHOOSE's answer acted on only when it still holds -- the radio
  * off since, a newer scan, F5's save or forget, a second ask while one
  * is out: AGAIN, the join never sent; the net VM gone: DROP.
  */
@@ -75,7 +75,7 @@ test_wifi(void)
 	    "wifi: the net VM gone: dropped");
 }
 
-/* M2: F11's state and acts answered for what F11 shows now only. */
+/* F11's state and acts answered for what F11 shows now only. */
 static void
 test_f11(void)
 {
@@ -97,7 +97,7 @@ test_f11(void)
 }
 
 /*
- * M1: a session's CREATE: one at a time, UP once; ended meanwhile, its
+ * A session's CREATE: one at a time, UP once; ended meanwhile, its
  * session destroyed on the answer (DESTROY), or nothing left (GONE).
  */
 static void
@@ -181,7 +181,7 @@ test_owed(void)
 	    "owed: ended during create: each dropped, counted, never run");
 }
 
-/* M1: a hotplugged device: unwired till its answer; gone first, dropped. */
+/* A hotplugged device: unwired till its answer; gone first, dropped. */
 static void
 test_dev(void)
 {
@@ -220,7 +220,7 @@ wiped(const char *pass, size_t len)
 }
 
 /*
- * L3: the lock's password sent once, the buffer wiped; CHECKING... and
+ * The lock's password sent once, the buffer wiped; CHECKING... and
  * no key while the verdict is out; a verdict for an older lock never
  * clears a newer one's.
  */
@@ -269,7 +269,7 @@ test_lock(void)
 }
 
 /*
- * L4: F9's y acts on a sample sent after the key, never one out before
+ * F9's y acts on a sample sent after the key, never one out before
  * it; its answer labelled with the card acted on.
  */
 static void

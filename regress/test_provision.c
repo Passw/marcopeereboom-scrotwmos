@@ -42,7 +42,7 @@
  *   - each slot's boot blob holds its signed image, the signature good;
  *     each config blob parses to its slot's hostname and names the digest
  *     of its boot image's header;
- *   - every world's disk blob holds one non-zero disk key (D1); the homes
+ *   - every world's disk blob holds one non-zero disk key; the homes
  *     hold two different keys, the decoy has none;
  *   - the edges are accepted: eight slots as four A/B worlds, eight worlds
  *     with homes (the most blobs), the longest username and password, an
@@ -1101,10 +1101,10 @@ file_is(int dfd, const char *name, int c, size_t len, time_t t)
 }
 
 /*
- * The ESP's twin (doc/design-points-later.md, F): a tree copied whole
- * (provision_tree_copy), its files and a directory, one time, and what
- * the twin had and the ESP has not gone; a copy onto itself (the stamp)
- * removes nothing; a source that fails a read leaves the twin's own.
+ * The ESP's twin: a tree copied whole (provision_tree_copy), its files and
+ * a directory, one time, and what the twin had and the ESP has not gone; a
+ * copy onto itself (the stamp) removes nothing; a source that fails a read
+ * leaves the twin's own.
  */
 static void
 tree_copy(void)
@@ -2041,7 +2041,7 @@ main(void)
 		FAILM("a config blob is wrong");
 
 	/* Slot 1 is A/B's slot B: its master is slot A's. */
-	TEST("every world's disk blob holds one non-zero disk key (D1)");
+	TEST("every world's disk blob holds one non-zero disk key");
 	ok = open_blob(esp, master[0], KEYS_BLOB_DISK, NULL, disk,
 	    sizeof(disk)) == KEYS_DISK_KEY_LEN;
 	for (i = 2; ok && i < NSLOT; i++)

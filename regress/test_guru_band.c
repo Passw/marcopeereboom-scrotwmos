@@ -590,11 +590,11 @@ user_legs(void)
 	    any(p, AMBER, STRIP), "the second output has its band too");
 
 	/*
-	 * The band is dom0's frame (doc/design-gfx-all-vm.md, decision
-	 * 7): below its strip the output is black, the window under it not
-	 * drawn, and a click there is the band's.  wlrctl's round trip
-	 * fences the click: the shot is after it.  What reached the window
-	 * is read once its CLOSED fences it, below.
+	 * The band is dom0's frame, so no window can fake it: below its
+	 * strip the output is black, the window under it not drawn, and a
+	 * click there is the band's.  wlrctl's round trip fences the click:
+	 * the shot is after it.  What reached the window is read once its
+	 * CLOSED fences it, below.
 	 */
 	b = lines(win, "^PTR button ");
 	c = lines(win, "^CONFIGURED ");
@@ -1221,14 +1221,13 @@ sensor_row_len(void)
 /*
  * The length, in cells, of F7's USB row row (0 the first) on this host,
  * 0 for none: its device in the directory's order, not an interface,
- * not a hub (the test boxes' are authorized: none waiting; six at
- * most).  36 cells to the class: the drill mark and a space, the port
- * in 12, a space, the id in 9 and the state in 8, two spaces after
- * each (wl_f7.c's f7_usb_row); then the class in f7_class's words
- * ("unknown" for a class it has none for), or for class 00 or ef its
- * interfaces' classes, every configuration's, each once, four at most,
- * joined by ", ", then ", more" past four; "unknown" when none is
- * read.
+ * not a hub (assumed authorized: none waiting; six at most).  36
+ * cells to the class: the drill mark and a space, the port in 12, a
+ * space, the id in 9 and the state in 8, two spaces after each
+ * (wl_f7.c's f7_usb_row); then the class in f7_class's words ("unknown"
+ * for a class it has none for), or for class 00 or ef its interfaces'
+ * classes, every configuration's, each once, four at most, joined by
+ * ", ", then ", more" past four; "unknown" when none is read.
  */
 static int
 usb_line_len(int row)
@@ -1324,7 +1323,7 @@ usb_rows(void)
  * F7, one row apart: its status, two lines; a blank; the inputs' head
  * and, headless, "no input devices"; a blank; the USB head, and its
  * first device, line 8, row 12: y 242..258, selected on open, drawn
- * inverse (the test boxes have one); a blank, the outputs' head, and
+ * inverse (the host needs one); a blank, the outputs' head, and
  * the first output, a headless one here, under it.
  */
 #define F7_USB		242, 258

@@ -17,7 +17,7 @@
 /*
  * test_vgfx_vkr -- vkr's bound of VkInstances and VkDevices, vkr_instance.c,
  * vkr_device.c and vkr_physical_device.c as virglrenderer.patch leaves
- * them (doc/design-vmm-gfx.md, "Bounds"), dispatched on a fake driver:
+ * them, dispatched on a fake driver:
  * its create and destroy calls counted, every other call of vkr's a
  * stub here, vkr_context.c's object table a fake that holds nothing.  The
  * 5th VkInstance in the process refused, the 5th VkDevice of a context

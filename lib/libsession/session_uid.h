@@ -22,14 +22,13 @@
 #include <stdio.h>
 
 /*
- * The identity configured for a session -- a vm's guest runs as it
- * now; a container's run_uid flip lands with the share.  It is set in
- * the config -- session_uid[name] = N -- not derived: a fold of the
- * name would put two names on one number and give one session
- * another's files, which is the boundary this exists to hold.  The
- * operator says the number; the monitor validates it in session_uid_ok
- * (floor, unique among sessions, absent from passwd) and refuses to
- * start on any failure.
+ * The identity configured for a session -- a vm's guest runs as it.
+ * It is set in the config -- session_uid[name] = N -- not derived: a
+ * fold of the name would put two names on one number and give one
+ * session another's files, which is the boundary this exists to hold.
+ * The operator says the number; the monitor validates it in
+ * session_uid_ok (floor, unique among sessions, absent from passwd)
+ * and refuses to start on any failure.
  *
  * The floor is chosen to be readable and to collide with nothing:
  * above human users (UID_MAX 60000), above the default subuid ranges
@@ -77,17 +76,17 @@ session_id_range_check(const char *what, const char *kind, unsigned long id,
 #define NET_TRUNK_UID		(SESSION_UID_FLOOR - 2U)
 
 /*
- * A NIC measure's scratch VMs' (doc/design-nic-measure.md): the net VM's
- * config and kernel under a uid of their own, the monitor's alone, so a
- * measure runs beside the trunk and shares nothing of its identity.
+ * A NIC measure's scratch VMs': the net VM's config and kernel under a
+ * uid of their own, the monitor's alone, so a measure runs beside the
+ * trunk and shares nothing of its identity.
  */
 #define NET_NICM_UID		(SESSION_UID_FLOOR - 3U)
 
 /*
- * The uids of the VMs' vmm-gfx processes (doc/design-vmm-gfx.md, decision
- * 16): one for each of the monitor's slots, below the floor and the
- * trunk's and the DHCP engine's, so no session's config can name one and
- * no VM's vmm-gfx shares one with its VMM or with another VM's.
+ * The uids of the VMs' vmm-gfx processes: one for each of the monitor's
+ * slots, below the floor and the trunk's and the DHCP engine's, so no
+ * session's config can name one and no VM's vmm-gfx shares one with its
+ * VMM or with another VM's.
  */
 #define SESSION_GFX_UID_BASE	(SESSION_UID_FLOOR - 64U)
 #define SESSION_GFX_UIDS	32U
@@ -96,12 +95,11 @@ _Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS < NET_TRUNK_UID - 1U,
     "vmm-gfx's uids are below the trunk's and the DHCP engine's");
 
 /*
- * The gfx VM's (doc/design-gfx-vm.md, "The monitor"): its VMM's uid, the
- * monitor's alone as the trunk's is; and one uid for
- * each of its slots' vmm-gfx in dom0, below the VMs' vmm-gfx uids, so no
- * session's config names one and no slot shares one with a VM's vmm-gfx
- * or with another slot's.  Slot 1 to GFXVM_GFX_UIDS (vmm/vgpu_trunk.h
- * GFXVM_SLOTS, held equal in mon_gfxvm.c).
+ * The gfx VM's: its VMM's uid, the monitor's alone as the trunk's is;
+ * and one uid for each of its slots' vmm-gfx in dom0, below the VMs'
+ * vmm-gfx uids, so no session's config names one and no slot shares one
+ * with a VM's vmm-gfx or with another slot's.  Slot 1 to GFXVM_GFX_UIDS
+ * (vmm/vgpu_trunk.h GFXVM_SLOTS, held equal in mon_gfxvm.c).
  */
 #define GFXVM_VMM_UID		(SESSION_UID_FLOOR - 4U)
 #define GFXVM_GFX_UIDS		4U
@@ -112,10 +110,10 @@ _Static_assert(GFXVM_VMM_UID < NET_TRUNK_UID - 1U &&
     "the gfx VM's uid is its own");
 
 /*
- * The screen VM's (doc/design-gfx-all-vm.md, "The screen VM"): its VMM's
- * uid, and its vmm-gfx's in dom0, outside SESSION_GFX_UID(slot), each the
- * monitor's alone as the gfx VM's are, so no session's config names one
- * and the screen shares no uid with a VM, a slot or the gfx VM.
+ * The screen VM's: its VMM's uid, and its vmm-gfx's in dom0, outside
+ * SESSION_GFX_UID(slot), each the monitor's alone as the gfx VM's are,
+ * so no session's config names one and the screen shares no uid with a
+ * VM, a slot or the gfx VM.
  */
 #define SCREEN_UID		(SESSION_UID_FLOOR - 5U)
 #define SCREEN_GFX_UID		(SESSION_UID_FLOOR - 6U)
@@ -124,10 +122,9 @@ _Static_assert(SCREEN_GFX_UID < SCREEN_UID && SCREEN_UID < GFXVM_VMM_UID &&
     "the screen's uids are their own");
 
 /*
- * ttvm's (doc/design-timemachine-place.md, "ttvm",
- * D20): its VMM's uid, the monitor's alone as the scrub's, so no
- * session's config names one and a VM a hostile place took over owns
- * nothing of any world's.
+ * ttvm's, the time travel VM's: its VMM's uid, the monitor's alone as
+ * the scrub's, so no session's config names one and a VM a hostile
+ * place took over owns nothing of any world's.
  */
 #define TTVM_UID		(SESSION_UID_FLOOR - 7U)
 _Static_assert(TTVM_UID < SCREEN_GFX_UID &&

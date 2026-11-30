@@ -15,13 +15,12 @@
  */
 
 /*
- * The quiesce of a VM session's disk before its point
- * (doc/design-points-later.md, A1): the monitor and the guest's PID 1
- * on port 2 of the VM's console, one message a packet (the monitor's
- * SOCK_SEQPACKET; the guest reads its port QZ_MSG_LEN bytes at a time).
- * The guest's rules are here so a host test drives them: it freezes on
- * the monitor's word and thaws on its word, QZ_HOLD_MS after it froze,
- * or when the monitor is gone.
+ * The quiesce of a VM session's disk before its point: the monitor and
+ * the guest's PID 1 on port 2 of the VM's console, one message a packet
+ * (the monitor's SOCK_SEQPACKET; the guest reads its port QZ_MSG_LEN
+ * bytes at a time).  The guest's rules are here so a host test drives
+ * them: it freezes on the monitor's word and thaws on its word,
+ * QZ_HOLD_MS after it froze, or when the monitor is gone.
  */
 #ifndef LIBSESSION_QZ_H
 #define LIBSESSION_QZ_H

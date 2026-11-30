@@ -265,8 +265,7 @@ test_none_kill_escalation(void)
  * The compositor blocks TERM, HUP, INT and CHLD for its signalfd
  * sources, and a blocked mask outlives fork and execve.  The daemon
  * must start with none blocked, or none_destroy's TERM never lands
- * and the compositor's event loop sits out the whole timeout (the
- * compositor e2e's junk session: nineteen seconds frozen).
+ * and the compositor's event loop sits out the whole timeout.
  */
 static void
 test_none_daemon_mask_clear(void)
@@ -715,12 +714,11 @@ privsep_close(struct session_config *cfg)
 }
 
 /*
- * recv_resp and privsep_create (doc/design-vm-frames.md, decision 3):
- * the bus and a VM's frame channel taken, the second kept only for a VM
- * and only when it is a connected SOCK_SEQPACKET end that takes
- * descriptors; one descriptor, none; a third, its answer refused for
- * MSG_CTRUNC and nothing left open; a container's answer with two leaves
- * no extra descriptor.
+ * recv_resp and privsep_create: the bus and a VM's frame channel taken,
+ * the second kept only for a VM and only when it is a connected
+ * SOCK_SEQPACKET end that takes descriptors; one descriptor, none; a
+ * third, its answer refused for MSG_CTRUNC and nothing left open; a
+ * container's answer with two leaves no extra descriptor.
  */
 static void
 test_privsep_answer(void)

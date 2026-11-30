@@ -19,16 +19,16 @@
  *
  * Stands in for the compositor: takes the launcher's end of a
  * socketpair, runs swm-vmm against it, and interrogates what arrives.
- * The properties asserted here are the ones a reviewer asked for and
- * that nothing else can check — that the descriptor is a capability
- * cut down to reading, that it is sealed at a fixed size, and that it
- * arrives before the guest says anything, since the VMM and the guest
- * must not share a sequence space.  Then the guest's side of the
- * window: its compositor announces no region of its own (the VMM's is
- * the only one) and ships no frame before a client maps, so the first
- * thing it says after OUTPUT_SIZE is the answer to a PING; and a
- * SHUTDOWN is answered by the guest's own power-off, which is what
- * ends the VMM — not the deadline, which exits 0 too.
+ * The properties asserted here are the ones nothing else can check —
+ * that the descriptor is a capability cut down to reading, that it is
+ * sealed at a fixed size, and that it arrives before the guest says
+ * anything, since the VMM and the guest must not share a sequence
+ * space.  Then the guest's side of the window: its compositor
+ * announces no region of its own (the VMM's is the only one) and
+ * ships no frame before a client maps, so the first thing it says
+ * after OUTPUT_SIZE is the answer to a PING; and a SHUTDOWN is
+ * answered by the guest's own power-off, which is what ends the VMM —
+ * not the deadline, which exits 0 too.
  */
 
 #ifndef _GNU_SOURCE
@@ -85,13 +85,6 @@ take_prologue(int fd, struct bus_shm_create *body, int *passed)
 }
 
 /*
- * One VMM, its bus on sv[0] and everything it says — the guest's
- * serial on stdout and the VMM's own record on stderr — on ep[0].
- * Both ends of every pair the child does not keep are closed here, so
- * a later failure path cannot close a number that has since become
- * someone else's.
- */
-/*
  * Everything the VMM said, or its last half when it said more than
  * fits: enough to find a line in, and a short read from a signal is
  * not the end of it.
@@ -117,6 +110,13 @@ drain(int fd, char *buf, size_t len)
 	return (got);
 }
 
+/*
+ * One VMM, its bus on sv[0] and everything it says — the guest's
+ * serial on stdout and the VMM's own record on stderr — on ep[0].
+ * Both ends of every pair the child does not keep are closed here, so
+ * a later failure path cannot close a number that has since become
+ * someone else's.
+ */
 static pid_t
 start_vmm(const char *vmm, const char *blobdir, int *sv, int *ep)
 {

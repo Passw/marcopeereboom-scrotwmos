@@ -4,12 +4,11 @@
 # net VM's overlay (netvm.fragment) states each line here off again.
 #
 # NVIDIA's open driver (kernel/patches/0011, grafted by the Makefile):
-# a guest given a whole NVIDIA GPU runs NVIDIA's own driver
-# (doc/design-vfio-copyout.md, decision 1).  A session VM's kernel
-# carries it as its modules, nvidia, nvidia-modeset and nvidia-drm in
-# the initramfs, inserted by PID 1 when the VMM gave the gpu-fw archive
-# (doc/design-gpu-compute.md, decision 2); the other VM kernels state it
-# off.  x86_64 only: the graft is made there alone.
+# a guest given a whole NVIDIA GPU runs NVIDIA's own driver.  A session
+# VM's kernel carries it as its modules, nvidia, nvidia-modeset and
+# nvidia-drm in the initramfs, inserted by PID 1 when the VMM gave the
+# gpu-fw archive; the other VM kernels state it off.  x86_64 only: the
+# graft is made there alone.
 CONFIG_DRM_NVIDIA_OPEN=m
 #
 # nouveau, behind it for a root without NVIDIA's stack: PID 1 moves the
@@ -21,7 +20,7 @@ CONFIG_DRM_NVIDIA_OPEN=m
 # (about 0.18 s on an RTX 2000 Ada), and failed.
 CONFIG_DRM_NOUVEAU=m
 # Its encoder chips' modules (a TV out, a DVI out), on cards before the
-# GeForce 8: none goes whole to a VM (doc/gpu.md, before Turing).
+# GeForce 8: none goes whole to a VM (none before Turing does).
 # CONFIG_DRM_NOUVEAU_CH7006 is not set
 # CONFIG_DRM_NOUVEAU_SIL164 is not set
 CONFIG_FW_LOADER_COMPRESS=y

@@ -15,12 +15,11 @@
  */
 
 /*
- * wl_screen.c -- dom0's link to the screen VM (doc/design-gfx-all-vm.md,
- * "The screen VM" and decision 4).  Its three ends come from the monitor,
- * each a SCREEN record of one start's gen: its bus, its vmm-gfx's frame
- * channel, its import channel; then the bus's handshake, minor 9 at
- * least.  An end of a new start replaces the old ones whole; a hang-up,
- * or anything the screen may not send, closes all three.
+ * wl_screen.c -- dom0's link to the screen VM.  Its three ends come from
+ * the monitor, each a SCREEN record of one start's gen: its bus, its
+ * vmm-gfx's frame channel, its import channel; then the bus's handshake,
+ * minor 9 at least.  An end of a new start replaces the old ones whole; a
+ * hang-up, or anything the screen may not send, closes all three.
  *
  * Once up, each output has an epoch (SCREEN_OUTPUT: its mode, scale,
  * transform and the modifiers dom0 shows), and each of its frames is a
@@ -38,11 +37,11 @@
  * SCREEN_IMPORT_MS ends the screen, as an EXPORT does.  Every send is
  * queued (bus_conn_queue): dom0 never waits on the screen.
  *
- * What the screen draws is shown as a session's frames are (decision
- * 10): each output's composited frames are an fbuf_sess of their own
- * (wl_fbuf.c), its epoch the output's; a BUF_ADD by resource id is
- * EXPORTed by the screen's vmm-gfx (wl_fchan.c), and either way passes
- * fbuf_check; a BUF_FRAME is polled, and shown when its writer is done.
+ * What the screen draws is shown as a session's frames are: each
+ * output's composited frames are an fbuf_sess of their own (wl_fbuf.c),
+ * its epoch the output's; a BUF_ADD by resource id is EXPORTed by the
+ * screen's vmm-gfx (wl_fchan.c), and either way passes fbuf_check; a
+ * BUF_FRAME is polled, and shown when its writer is done.
  * Shown here is latched: dom0 commits it itself, with a point of a
  * timeline of its own signaled from the CPU as its wait, no fence taken
  * from the buffer, at once when no flip is pending, else at the
@@ -55,30 +54,30 @@
  * committed again after.
  *
  * Before any modeset of an output the screen's frame is on, dom0's
- * frame goes first (decision 7): on a modeset i915 waits for the old
- * buffer's write fences.  screen_hold_modeset holds the modeset while
- * the scene draws the output and its flip lands.  An epoch whose mode,
- * scale or transform changed drops the frames of the one before, and
- * the scene draws the output till the new epoch's first frame; none in
+ * frame goes first: on a modeset i915 waits for the old buffer's write
+ * fences.  screen_hold_modeset holds the modeset while the scene draws
+ * the output and its flip lands.  An epoch whose mode, scale or
+ * transform changed drops the frames of the one before, and the scene
+ * draws the output till the new epoch's first frame; none in
  * SCREEN_FIRST_MS and the screen has ended for that output.
  *
  * A session's given buffer that covers an output whole, alone, drawn as
- * it is (decision 17): dom0 commits it itself, with the same test and
- * wait as a composited frame, and sends no SCENE for that output while
- * it does; the display's lock keeps its release till the flip past it.
+ * it is: dom0 commits it itself, with the same test and wait as a
+ * composited frame, and sends no SCENE for that output while it does;
+ * the display's lock keeps its release till the flip past it.
  *
  * The sessions whose sources the last SCENEs held are told the monitor
  * when they change (SCREEN_SCENE): at each end of the screen it counts
- * them, and names one at its third end in a row (decision 12).  A
- * modifier the plane refuses is never tried that way again on the
- * output; the screen draws it.
+ * them, and names one at its third end in a row.  A modifier the plane
+ * refuses is never tried that way again on the output; the screen draws
+ * it.
  *
- * dom0 draws with pixman alone (decision 19), which draws no GPU buffer:
- * a session sends its frames as dma-bufs only while the screen draws
- * them.  From the screen's first frame its outputs' modifiers are the
- * sessions' offer (screen_modifiers, decision 20); at its end, or its
- * end for one output, every session is told to copy again
- * (session_bus_offer_changed), and the scene draws their pixels.
+ * dom0 draws with pixman alone, which draws no GPU buffer: a session
+ * sends its frames as dma-bufs only while the screen draws them.  From
+ * the screen's first frame its outputs' modifiers are the sessions'
+ * offer (screen_modifiers); at its end, or its end for one output, every
+ * session is told to copy again (session_bus_offer_changed), and the
+ * scene draws their pixels.
  */
 
 #include "wl_screen.h"
@@ -165,7 +164,7 @@ struct screen_out {
 	uint64_t		 epoch, seq;
 	struct scene_view	 v;
 	int			 sent;		/* a SCENE in this epoch */
-	int			 inflight;	/* its BUF_FRAME owed */
+	int			 inflight;	/* its BUF_FRAME awaited */
 	int			 over_said;
 	size_t			 n;
 	struct bus_scene_item	 item[BUS_SCENE_ITEMS_MAX];
@@ -189,7 +188,7 @@ struct screen_out {
 	/* A modeset held: dom0's frame first, its commit's number. */
 	int			 hold, drew;
 	uint32_t		 drew_seq;
-	/* A given buffer dom0 commits itself (decision 17); its refusals. */
+	/* A given buffer dom0 commits itself; its refusals. */
 	struct wlr_buffer	*direct, *direct_on;
 	uint64_t		 dbad[BUS_BUF_MODIFIERS];
 	size_t			 ndbad;
@@ -784,9 +783,9 @@ mod_failed(struct screen_out *so, uint64_t mod)
 /*
  * fb committed on so's output: the buffer, and the next point of dom0's
  * own timeline signaled from the CPU as its wait, so no fence of the
- * buffer's is taken (decision 10).  Before its modifier's first frame
- * in the epoch, the commit is tested.  A test or a commit that fails is
- * the modifier's (mod_failed).  0 committed; -1 not.
+ * buffer's is taken.  Before its modifier's first frame in the epoch,
+ * the commit is tested.  A test or a commit that fails is the
+ * modifier's (mod_failed).  0 committed; -1 not.
  */
 static int
 out_commit(struct screen_out *so, struct wlr_buffer *b, int given)
@@ -1003,9 +1002,9 @@ out_destroy(struct wl_listener *l, void *data)
 }
 
 /*
- * The modifiers dom0 shows the composited frame with (decision 9): the
- * primary plane's for XRGB8888, those the layout function knows, no
- * CCS, none whose test failed on the output.  Their count.
+ * The modifiers dom0 shows the composited frame with: the primary
+ * plane's for XRGB8888, those the layout function knows, no CCS, none
+ * whose test failed on the output.  Their count.
  */
 static uint64_t
 out_modifiers(struct screen_out *so, uint64_t *mod)
@@ -1184,10 +1183,10 @@ send_scene(struct screen_out *so, const struct bus_scene_item *it, size_t n,
 }
 
 /*
- * Decision 17: the frame's one item a session's given buffer (the
- * allow list, bus_buffer_given) that covers the output whole as it is:
- * not cropped, scaled, turned or blended, a modifier the output has not
- * refused it.  The buffer, or NULL.
+ * The frame's one item a session's given buffer (its allow list,
+ * bus_buffer_given) that covers the output whole as it is: not cropped,
+ * scaled, turned or blended, a modifier the output has not refused it.
+ * The buffer, or NULL.
  */
 static struct wlr_buffer *
 out_direct(struct screen_out *so, const struct bus_scene_item *it,
@@ -1319,7 +1318,7 @@ screen_frame(struct wlr_output *o)
 	size_t				 n;
 	int				 over, nd, out = 0;
 
-	/* None while dom0's frame is up there (I6), nor once it ended. */
+	/* None while dom0's frame is up there, nor once it ended. */
 	if (!screen.up || dom0_frame_up(o) || (so = out_get(o)) == NULL ||
 	    so->inflight || so->ended)
 		return;
@@ -1391,9 +1390,9 @@ screen_modifiers(uint64_t *mod, size_t max)
 }
 
 /*
- * The sessions told when screen_draws changes (decisions 12 and 19):
- * every session's offer made again, modifiers from the screen's first
- * frame on, none -- copy mode -- once it ends, or ends for an output.
+ * The sessions told when screen_draws changes: every session's offer
+ * made again, modifiers from the screen's first frame on, none --
+ * copy mode -- once it ends, or ends for an output.
  */
 static void
 draws_check(void)
@@ -1437,7 +1436,7 @@ out_of_serial(uint64_t serial)
 /*
  * ba's dma-buf fd, from the bus or the EXPORT: fbuf_check's checks
  * against so's epoch, then held.  A frame that fails is the screen's
- * end (decision 12): -1.  fd is taken.
+ * end: -1.  fd is taken.
  */
 static int
 frame_take(struct screen_out *so, const struct bus_buf_add *ba, int fd)
@@ -1653,7 +1652,7 @@ screen_close(const char *why)
 	}
 	/*
 	 * Its last frame stays on each output till the scene draws it
-	 * there, whole, at the output's next frame (decision 12).
+	 * there, whole, at the output's next frame.
 	 */
 	for (i = 0; i < BUS_SCENE_OUTPUTS; i++)
 		if (screen.out[i].o != NULL) {

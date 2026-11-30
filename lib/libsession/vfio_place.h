@@ -15,14 +15,13 @@
  */
 
 /*
- * vfio_place -- where the VMM puts the functions it is given whole (-A,
- * doc/design-vm-vfio.md): each device a slot on the guest's bus 0, from
- * VFIO_SLOT in -A's order, each function at its host function number
- * less its device's lowest in -A: the guest finds a slot's functions
- * through its function 0 alone, so a Wi-Fi card at 00:14.3, given alone,
- * is the guest's 00:02.0.
- * The VMM places them by it, and the monitor names a function in its VM
- * by it (F5's NICs), so the two cannot disagree.
+ * vfio_place -- where the VMM puts the functions it is given whole (-A):
+ * each device a slot on the guest's bus 0, from VFIO_SLOT in -A's order,
+ * each function at its host function number less its device's lowest in
+ * -A: the guest finds a slot's functions through its function 0 alone, so
+ * a Wi-Fi card at 00:14.3, given alone, is the guest's 00:02.0.  The VMM
+ * places them by it, and the monitor names a function in its VM by it
+ * (F5's NICs), so the two cannot disagree.
  */
 
 #ifndef _VFIO_PLACE_H_

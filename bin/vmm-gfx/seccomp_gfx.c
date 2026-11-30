@@ -15,12 +15,11 @@
  */
 
 /*
- * vmm-gfx's seccomp list (doc/design-vmm-gfx.md, "vmm-gfx's seccomp
- * list"), installed with TSYNC at HELLO, after virglrenderer's start and
- * the probe and before CAPSET: a CAPSET at the VMM proves the list is
- * in, on every thread vmm-gfx has.  What comes after HELLO is what the
- * guest steers: a context's DRM file, its commands, its blobs and their
- * fences, and the VMM's messages.
+ * vmm-gfx's seccomp list, installed with TSYNC at HELLO, after
+ * virglrenderer's start and the probe and before CAPSET: a CAPSET at
+ * the VMM proves the list is in, on every thread vmm-gfx has.  What
+ * comes after HELLO is what the guest steers: a context's DRM file, its
+ * commands, its blobs and their fences, and the VMM's messages.
  *
  * There are two lists, one a path, each the calls both share (gfx_rules)
  * and its own: -G picks it.
@@ -310,20 +309,20 @@ static const struct seccomp_rule venus_rules[] = {
 	GFX_IOCTL(DRM_IOCTL_PRIME_HANDLE_TO_FD),
 	GFX_IOCTL(DRM_IOCTL_PRIME_FD_TO_HANDLE),
 	/*
-	 * The gfx VM's (doc/design-gfx-vm.md, decision 49): anv on its
-	 * slot's virtio-gpu node, Intel's native context (Mesa's vdrm,
-	 * intel_virtio): no i915 request reaches this node, each goes
-	 * through EXECBUFFER to dom0's slot vmm-gfx, which holds its own
-	 * list.  CONTEXT_INIT's capset is behind a pointer: the slot device
-	 * offers the native context's alone.  These are what Mesa's vdrm
-	 * (src/virtio/vdrm/vdrm_virtgpu.c) makes for anv's device, its
-	 * memory and its submits; a census on a gfx VM (two Venus clients,
-	 * their contexts, rings and fenced commands) found
-	 * no call past the list.  RESOURCE_INFO is vmm-gfx's own, at a MAP: G,
-	 * the resource of a blob it imported from vkr's dma-buf (decision 52).
-	 * A second census, its clients' maps and vkr's own device and memory
-	 * through them, found one more: RESOURCE_CREATE_BLOB of Mesa's size
-	 * (GFX_VIRTGPU_CREATE_BLOB), which no client of the first made.
+	 * The gfx VM's: anv on its slot's virtio-gpu node, Intel's native
+	 * context (Mesa's vdrm, intel_virtio): no i915 request reaches this
+	 * node, each goes through EXECBUFFER to dom0's slot vmm-gfx, which
+	 * holds its own list.  CONTEXT_INIT's capset is behind a pointer:
+	 * the slot device offers the native context's alone.  These are
+	 * what Mesa's vdrm (src/virtio/vdrm/vdrm_virtgpu.c) makes for anv's
+	 * device, its memory and its submits; a census of a gfx VM's calls
+	 * (two Venus clients, their contexts, rings and fenced commands)
+	 * found no call past the list.  RESOURCE_INFO is vmm-gfx's own, at
+	 * a MAP: G, the resource of a blob it imported from vkr's dma-buf.
+	 * A second census, the clients' maps and vkr's own device and
+	 * memory through them, found one more: RESOURCE_CREATE_BLOB of
+	 * Mesa's size (GFX_VIRTGPU_CREATE_BLOB), which no client of the
+	 * first made.
 	 */
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_GETPARAM),
 	GFX_IOCTL(DRM_IOCTL_VIRTGPU_GET_CAPS),
@@ -354,14 +353,14 @@ static const struct seccomp_rule venus_rules[] = {
 
 #ifndef GFXVM
 /*
- * The screen's vmm-gfx's refusals (doc/design-gfx-all-vm.md, decision
- * 11): it keeps CAP_SYS_NICE for its context's priority, and outside the
- * GPU drivers this kernel tests that capability only in these calls.
- * Each fails EPERM, not a kill: a second filter answers them, stacked on
- * the list, which lets them through to it (screen_rules), and the kernel
- * takes the stricter answer.  No nice below 0, no real-time policy, no
- * other process's priority, memory policy or pages; io_setup and
- * io_uring_setup, whose requests carry an I/O priority; pidfd_open.
+ * The screen's vmm-gfx's refusals: it keeps CAP_SYS_NICE for its
+ * context's priority, and outside the GPU drivers this kernel tests
+ * that capability only in these calls.  Each fails EPERM, not a kill: a
+ * second filter answers them, stacked on the list, which lets them
+ * through to it (screen_rules), and the kernel takes the stricter
+ * answer.  No nice below 0, no real-time policy, no other process's
+ * priority, memory policy or pages; io_setup and io_uring_setup, whose
+ * requests carry an I/O priority; pidfd_open.
  */
 static const int screen_refused[] = {
 	SYS_setpriority,
@@ -390,10 +389,10 @@ static const int screen_refused[] = {
 	(int)(sizeof(screen_refused) / sizeof(screen_refused[0]))
 
 /*
- * The screen's vmm-gfx's more (-I, doc/design-gfx-all-vm.md, decision 5):
- * its import channel read with the descriptor beside it, and each
- * import's check, the dma-buf's filesystem; then screen_refused, let
- * through to the filter that refuses them.
+ * The screen's vmm-gfx's more (-I): its import channel read with the
+ * descriptor beside it, and each import's check, the dma-buf's
+ * filesystem; then screen_refused, let through to the filter that
+ * refuses them.
  */
 static const struct seccomp_rule screen_rules[] = {
 	SECCOMP_ALLOW(SYS_recvmsg),

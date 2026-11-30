@@ -16,17 +16,15 @@
 
 /*
  * test_gfxvm_jail -- a vmm-gfx's jail in the gfx VM
- * (lib/libsession/gfxvm_jail.c; doc/design-gfx-vm.md, decision 26), on
- * a real child, as root (check-root): regress/jail_probe, static, run
- * where vmm-gfx would be, says what it finds itself to be, and each row
- * of gfxvm_jail.h's table is held to it -- the slot's uid and no group,
- * no capability, NO_NEW_PRIVS, its parent-death signal, its limits, no
- * environment, its socket its one descriptor but stdio, stdin and stdout
- * on /dev/null and stderr the log pipe given, whose line the probe
- * says is read here, an
- * empty read-only root, its six namespaces, read from the host's /proc,
- * PID 1 of its own -- and
- * the cgroup's files to what was asked.  Then the slot's end: the
+ * (lib/libsession/gfxvm_jail.c), on a real child, as root (check-root):
+ * regress/jail_probe, static, run where vmm-gfx would be, says what it
+ * finds itself to be, and each row of gfxvm_jail.h's table is held to it
+ * -- the slot's uid and no group, no capability, NO_NEW_PRIVS, its
+ * parent-death signal, its limits, no environment, its socket its one
+ * descriptor but stdio, stdin and stdout on /dev/null and stderr the log
+ * pipe given, whose line the probe says is read here, an empty read-only
+ * root, its six namespaces, read from the host's /proc, PID 1 of its own
+ * -- and the cgroup's files to what was asked.  Then the slot's end: the
  * cgroup killed, emptied and gone, the probe's socket at EOF; a second
  * slot's first process in its cgroup as its start returns, its stop at
  * once taking it.  Each wait has its deadline (reap): a jail that
@@ -334,8 +332,8 @@ main(int argc, char **argv)
 	    "refused: a RAM whose sum with the region overflows, no cgroup");
 
 	/*
-	 * A slot's render node that is not there: the child's
-	 * root cannot be made, and it exits so, never running vmm-gfx.
+	 * A slot's render node that is not there: the child's root
+	 * cannot be made, and it exits so, never running vmm-gfx.
 	 */
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");

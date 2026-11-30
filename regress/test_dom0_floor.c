@@ -16,11 +16,11 @@
 
 /*
  * test_dom0_floor -- dom0's floor (lib/libsession/session.c,
- * session_dom0_floor; doc/design-vmm-gfx.md, "Bounds") on a tree of plain
- * files laid as cgroup v2 lays a root: the memory controller asked at
- * the root, dom0's memory.min SESSION_DOM0_MEM_MIN, scrotwm-gfx's
- * memory.max the host's memory less it, the pid in dom0's cgroup.procs;
- * a host not above the floor refused, nothing written.
+ * session_dom0_floor) on a tree of plain files laid as cgroup v2 lays a
+ * root: the memory controller asked at the root, dom0's memory.min
+ * SESSION_DOM0_MEM_MIN, scrotwm-gfx's memory.max the host's memory less
+ * it, the pid in dom0's cgroup.procs; a host not above the floor
+ * refused, nothing written.
  *
  * test_dom0_floor -r dir, as root in a runbox (check-root): the floor on
  * a cgroup of the box's, host, as the host's root: its memory.max

@@ -15,9 +15,9 @@
  */
 
 /*
- * wl_f11.h -- F11, the time travel panel (doc/design-timemachine.md,
- * "The screen"): its state, its lines and its keys, with no compositor in
- * them.  wl_panel.c draws the lines, asks the monitor and gates the keys.
+ * wl_f11.h -- F11, the time travel panel: its state, its lines and its
+ * keys, with no compositor in them.  wl_panel.c draws the lines, asks
+ * the monitor and gates the keys.
  */
 
 #ifndef SWM_WL_F11_H
@@ -165,10 +165,9 @@ void		f11_listed(struct f11 *, int rc, const char *err);
 void		f11_disks(struct f11 *, const struct helper_disk_status *,
 		    bool ok);
 /*
- * The world can come back on a new box (doc/design-timemachine.md, "F11:
- * disaster recovery"): every image of every session, running or
- * stopped, and the share has a copy on its backup place, and the phrase
- * was shown; *when the oldest of those copies.  false: N/A.
+ * The world can come back on a new box: every image of every session,
+ * running or stopped, and the share has a copy on its backup place,
+ * and the phrase was shown; *when the oldest of those copies.  false: N/A.
  */
 bool		f11_dr_when(const struct helper_disk_status *, time_t *when);
 void		f11_answer(struct f11 *, uint32_t mode, int rc,

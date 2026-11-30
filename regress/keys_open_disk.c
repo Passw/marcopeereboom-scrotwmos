@@ -40,8 +40,8 @@
  * and writes the share image's key and its name: the host can then open
  * the share to put a test's files in it.
  *
- * With -p it lists the points of the session <session> in <imagesdir>
- * (doc/design-libtt.md), as swmtool points does: its directory
+ * With -p it lists the points of the session <session> in <imagesdir>,
+ * as swmtool points does: its directory
  * tt/<keys_tt_dir>, points_list there.  A line each, newest first, its
  * hour and its path beneath <imagesdir>, so a verifier can open one with
  * the home key.

@@ -55,25 +55,23 @@
  * watches rtnetlink's links (tap_sweep) and deletes such a tap; the
  * pins' way out (pin-fwd, pin-out) drops those frames meanwhile.
  *
- * A user's containers (doc/design-byol-containers.md, "Rootless", "The
- * network"): vmnat lays their NICs, on CT_NAT_SOCK, the place helper's
- * socket rules (ct_helper_take: the peer's uid against the records, a
- * child per connection, its deadline, the per-uid limits).  A request
- * asks; vmnat names: the MACs and the bridges' addresses from the pool
- * root's guests share (vm_text_read's third directory, the records in
- * CT_NAT_DIR), lan0 from root's grant (ct allow -l), the forwards on
+ * A user's containers: vmnat lays their NICs, on CT_NAT_SOCK, the place
+ * helper's socket rules (ct_helper_take: the peer's uid against the
+ * records, a child per connection, its deadline, the per-uid limits).  A
+ * request asks; vmnat names: the MACs and the bridges' addresses from the
+ * pool root's guests share (vm_text_read's third directory, the records
+ * in CT_NAT_DIR), lan0 from root's grant (ct allow -l), the forwards on
  * the granted ports alone, never a port a root guest's YAML holds (read
  * first).  The pairs into the namespace whose fd the user's run sends
  * (nat_ns_ok), the ports CT_VETH_USER's, each pinned to its record on
- * every bridge; lan0: dhcp's keeper, ct_run.c's, in its own cgroup.
- * Its lease is learned here, on the host's side (nat_snoop): a DHCPACK
- * the bridge sends out the container's port, never what the user's own
- * namespace hears; pinned while it holds.
- * The snoop's socket is open only while such a port is pinned, and
- * reads VMNAT_SNOOP_MAX frames a wake.
- * A change re-lays the forwards and pins at most once a second.
- * A lay that fails takes the bridges down before the run ends: no
- * guest's frame crosses one without its rules.
+ * every bridge; lan0: dhcp's keeper, ct_run.c's, in its own cgroup.  Its
+ * lease is learned here, on the host's side (nat_snoop): a DHCPACK the
+ * bridge sends out the container's port, never what the user's own
+ * namespace hears; pinned while it holds.  The snoop's socket is open
+ * only while such a port is pinned, and reads VMNAT_SNOOP_MAX frames a
+ * wake.  A change re-lays the forwards and pins at most once a second.  A
+ * lay that fails takes the bridges down before the run ends: no guest's
+ * frame crosses one without its rules.
  */
 
 #include <sys/ioctl.h>

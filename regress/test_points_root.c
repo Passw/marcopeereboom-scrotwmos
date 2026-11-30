@@ -15,8 +15,8 @@
  */
 
 /*
- * test_points_root -- a home's point for real (lib/libsession/mon_points.c,
- * doc/design-timemachine.md, "Tests"): a store on a loop XFS with reflink,
+ * test_points_root -- a home's point for real
+ * (lib/libsession/mon_points.c): a store on a loop XFS with reflink,
  * a home image in it mapped by dmcrypt_open with an XFS mounted, and the
  * point child's work run on it: a point taken; an unchanged hour skipped;
  * an hour that has its point kept as it was; the points mapped read-only

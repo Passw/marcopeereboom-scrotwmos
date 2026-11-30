@@ -77,7 +77,7 @@ round_tests(void)
 	tally_check(tm_round_next(&r, 1000) == PLACE_JOB_SCRUB,
 	    "round: the scrub "
 	    "next");
-	/* The tried list as it was before the fix: the scrub still finds it. */
+	/* The place's disk already tried: the scrub still finds it. */
 	r.tried[0] = DISK;
 	r.ntried = 1;
 	tally_check(tm_round_pick(&r, PLACE_JOB_SCRUB, one, 1) == 0,
@@ -458,7 +458,7 @@ merge_tests(void)
 
 	/*
 	 * A copy's base found damaged is no scrub: its day not moved; but
-	 * the next copy is whole, its anchor dropped (the 92-day run's d15).
+	 * the next copy is whole, its anchor dropped.
 	 */
 	memset(&r, 0, sizeof(r));
 	r.scrubbed = 1000;

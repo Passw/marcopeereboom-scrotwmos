@@ -2,18 +2,14 @@
 # Symbols that exist on one arch only are in host.fragment.<arch>, which
 # make merges it after this one and checks the same way.
 #
-# The dom0's OWN kernel (arch.html: the `host` flavor): monolithic
-# (CONFIG_MODULES=n, everything built in, no module-loading surface), the
-# initramfs compiled IN via CONFIG_INITRAMFS_SOURCE (the kernel targets), emitted as
-# ONE EFISTUB PE that swmstub decrypts, verifies and LoadImage/StartImages.
-# An x86 bzImage built with CONFIG_EFI_STUB is itself that bootable EFI PE.
+# The dom0's OWN kernel (the `host` flavor): monolithic (CONFIG_MODULES=n,
+# everything built in, no module-loading surface), the initramfs compiled IN
+# via CONFIG_INITRAMFS_SOURCE (the kernel targets), emitted as ONE EFISTUB PE
+# that swmstub decrypts, verifies and LoadImage/StartImages.  An x86 bzImage
+# built with CONFIG_EFI_STUB is itself that bootable EFI PE.
 #
-# This is the WHOLE dom0 kernel config, done once: it boots the EFISTUB
-# + swmstub chainload with a smoke /init, and a swap of CONFIG_INITRAMFS_
-# SOURCE to the real dom0 OS (compositor as PID 1) is the only change.
-# It targets qemu/virtio first (the milestone's verify path); real-metal GPU/
-# NVMe/USB-input drivers are a later, additive edit -- not needed to boot the
-# stub->kernel->compositor chain under OVMF.
+# This is the WHOLE dom0 kernel config: the smoke /init and the real dom0
+# OS (compositor as PID 1) differ only in CONFIG_INITRAMFS_SOURCE.
 
 # CONFIG_MODULES is not set
 
@@ -76,7 +72,7 @@ CONFIG_CMDLINE_BOOL=y
 # pci-stub.c pci_stub_init) before a GPU driver can bind it: pci/ links
 # ahead of gpu/ in drivers/Makefile, so its initcall registers first.
 # The monitor then releases the display GPU to its own driver and keeps
-# the rest for VMs (doc/gpu.md, the driver policy; device_gpu_hold).
+# the rest for VMs (device_gpu_hold).
 # A kernel with no pci-stub (aarch64's) ignores the word.  One word for
 # every box: no per-box choice reaches this line.
 CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 panic=10 initramfs_options=mode=0755 sysctl.fs.protected_hardlinks=1 sysctl.net.ipv4.ping_group_range=\"500000 4294967294\" pci-stub.ids=ffffffff:ffffffff:ffffffff:ffffffff:00030000:00ff0000,ffffffff:ffffffff:ffffffff:ffffffff:00120000:00ff0000"
@@ -105,8 +101,8 @@ CONFIG_VIRTIO_INPUT=y
 CONFIG_DRM=y
 CONFIG_DRM_VIRTIO_GPU=y
 # CONFIG_DRM_FBDEV_EMULATION is not set
-# udmabuf: a dma-buf of a memfd's pages.  dom0's compositor makes none
-# (doc/design-gfx-all-vm.md, decision 20).  DRM selects SYNC_FILE.
+# udmabuf: a dma-buf of a memfd's pages.  dom0's compositor makes none.
+# DRM selects SYNC_FILE.
 CONFIG_UDMABUF=y
 
 # Input: libinput reads evdev; the compositor needs keyboard + pointer.
@@ -121,16 +117,16 @@ CONFIG_INPUT_MOUSE=y
 # I2C_HID_CORE).  A precision touchpad reports as a Windows multitouch
 # device: hid-generic sees only a mouse, or nothing, so HID_MULTITOUCH is
 # what drives it.  HID_ALPS takes the Alps U1/T4 touchpads and the U1 dual
-# pointstick that are not precision touchpads (Dell Latitude); without it
-# they fall to hid-generic.  The I2C controller and the GPIO interrupt
-# under these are per platform (host.fragment.<arch>).
+# pointstick that are not precision touchpads; without it they fall to
+# hid-generic.  The I2C controller and the GPIO interrupt under these are
+# per platform (host.fragment.<arch>).
 CONFIG_I2C_HID_ACPI=y
 CONFIG_HID_MULTITOUCH=y
 CONFIG_HID_ALPS=y
 
-# An Apple keyboard has no PgUp, PgDn, Home or End keys: fn plus an arrow
-# is each, and hid-apple makes them; under hid-generic fn sends nothing
-# and the panels cannot page.
+# An Apple keyboard has no PgUp, PgDn, Home or End keys: fn plus an arrow is
+# each, and hid-apple makes them; under hid-generic fn sends nothing and the
+# panels cannot page.
 CONFIG_HID_APPLE=y
 
 # DMA isolation: every device DMA goes through the IOMMU, and an unmap
@@ -159,15 +155,15 @@ CONFIG_IOMMU_DEFAULT_DMA_STRICT=y
 CONFIG_VIRTUALIZATION=y
 CONFIG_KVM=y
 
-# Session tier: the dom0 runs each world's default session as a container or a
-# VM.  Containers (driver_container.c) need the cgroup memory + pids controllers
-# for session_mem_max/session_pids_max.  The VM tier (swm-vmm) needs vhost-net
-# for the guest NIC and, for the guest's routed network, a point-to-point tap
-# (/30 per guest, host addr on the tap) + nftables masquerade -- net_nat.c
-# speaks the nftables netlink API directly and emits a "masq" expression, and
-# ip_forward is a sysctl.  (No veth/bridge/overlay: the datapath is a routed
-# tap, not a bridge, and there is no ro-rootfs overlay -- enable each with its
-# consumer, not ahead of it.)
+# Session tier: the dom0 runs each world's default session as a container or
+# a VM.  Containers (driver_container.c) need the cgroup memory + pids
+# controllers for session_mem_max/session_pids_max.  The VM tier (swm-vmm)
+# needs vhost-net for the guest NIC and, for the guest's routed network, a
+# point-to-point tap (/30 per guest, host addr on the tap) + nftables
+# masquerade -- net_nat.c speaks the nftables netlink API directly and emits
+# a "masq" expression, and ip_forward is a sysctl.  (No veth/bridge/overlay:
+# the datapath is a routed tap, not a bridge, and no ro-rootfs overlay --
+# enable each with its consumer, not ahead of it.)
 CONFIG_MEMCG=y
 CONFIG_CGROUP_PIDS=y
 # cpu.max: session_cpu_max, and each gfx VM slot and its VMM.  Without it the
@@ -192,11 +188,10 @@ CONFIG_NFT_MASQ=y
 # The "ct" expression: net_nat_uplink_close drops what opens a connection
 # in from the uplink (ct state new) and lets replies through.
 CONFIG_NFT_CT=y
-# The source checked before conntrack (fib saddr . iif oif) and a cap on
-# each client source's flows (connlimit in a set) and new flows (limit
-# in a set); ctnetlink
-# for a nat session's flush at its end.  NFT_FIB and NETFILTER_CONNCOUNT,
-# which they select, have no prompt.
+# The source checked before conntrack (fib saddr . iif oif) and a cap on each
+# client source's flows (connlimit in a set) and new flows (limit in a set);
+# ctnetlink for a nat session's flush at its end.  NFT_FIB and
+# NETFILTER_CONNCOUNT, which they select, have no prompt.
 CONFIG_NFT_FIB_IPV4=y
 CONFIG_NFT_CONNLIMIT=y
 CONFIG_NFT_LIMIT=y
@@ -222,20 +217,21 @@ CONFIG_NF_CT_NETLINK=y
 # CONFIG_NETFILTER_NETLINK_LOG is not set
 # CONFIG_XFRM_USER is not set
 
-# Session images (M7 double-FDE): each session's rootfs/disk is a per-world
-# PLAIN dm-crypt image file on the FDE swmdata.  The dom0 opens it with a bare
-# DM_DEV_CREATE/DM_TABLE_LOAD ioctl (crypt aes-xts-plain64, keys_data_key as the
-# raw 512-bit key) over a loop-backed file -- NO cryptsetup/libcryptsetup/
-# libdevmapper in the swm-wl-only dom0.  Needs the loop driver, the
-# device-mapper core + the crypt target, and xts(aes) (CRYPTO_XTS selects the
-# SKCIPHER + ECB it wraps; DM_CRYPT selects CBC/ESSIV itself).  These are the
-# generic, arch-agnostic symbols: the xts template over the "aes" cipher, the
-# fallback that is always there.  The accelerated xts(aes) that dm-crypt
-# actually picks is arch-specific, so it is in the per-arch half:
-# CRYPTO_AES_NI_INTEL in host.fragment.x86_64 (AES-NI/VAES multi-block XTS),
-# CRYPTO_AES_ARM64_CE_BLK in host.fragment.aarch64 (ARMv8 Crypto Extensions).
-# Each registers xts(aes) above the template's priority, runs in constant time
-# with no lookup tables, and is held by the fragment check.
+# Session images: each session's rootfs/disk is a per-world PLAIN dm-crypt
+# image file on the FDE swmdata.  The dom0 opens it with a bare
+# DM_DEV_CREATE/DM_TABLE_LOAD ioctl (crypt aes-xts-plain64, keys_data_key as
+# the raw 512-bit key) over a loop-backed file -- NO
+# cryptsetup/libcryptsetup/libdevmapper in the swm-wl-only dom0.  Needs the
+# loop driver, the device-mapper core + the crypt target, and xts(aes)
+# (CRYPTO_XTS selects the SKCIPHER + ECB it wraps; DM_CRYPT selects
+# CBC/ESSIV itself).  These are the generic, arch-agnostic symbols: the xts
+# template over the "aes" cipher, the fallback that is always there.  The
+# accelerated xts(aes) that dm-crypt actually picks is arch-specific, so it
+# is in the per-arch half: CRYPTO_AES_NI_INTEL in host.fragment.x86_64
+# (AES-NI/VAES multi-block XTS), CRYPTO_AES_ARM64_CE_BLK in
+# host.fragment.aarch64 (ARMv8 Crypto Extensions).  Each registers xts(aes)
+# above the template's priority, runs in constant time with no lookup
+# tables, and is held by the fragment check.
 CONFIG_BLK_DEV_LOOP=y
 CONFIG_BLK_DEV_DM=y
 CONFIG_DM_CRYPT=y
@@ -253,10 +249,10 @@ CONFIG_NLS_ISO8859_1=y
 
 # efivarfs: OFF.  Nothing in the dom0 reads or writes an EFI variable: slot
 # selection uses no EFI boot variables (no efibootmgr / BootNext / BootOrder),
-# and the M7 Design A boot handoff is an appended initrd, not a variable.  (A
-# volatile variable is read-only after ExitBootServices, so dom0 could not
-# delete it, and the master stayed in firmware memory until reset.)  The base
-# has it =m, which CONFIG_MODULES=n would turn into =y, so pin it off.
+# and the boot handoff is an appended initrd, not a variable.  (A volatile
+# variable is read-only after ExitBootServices, so dom0 could not delete it,
+# and the master stayed in firmware memory until reset.)  The base has it =m,
+# which CONFIG_MODULES=n would turn into =y, so pin it off.
 # CONFIG_EFIVAR_FS is not set
 
 # TCG reset attack mitigation (MOR).  The kernel's EFI stub sets the
@@ -367,11 +363,11 @@ CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y
 # at free time, so none holds a secret while it sits free.
 CONFIG_INIT_ON_FREE_DEFAULT_ON=y
 # memblock frees that boot memory in one thread before anything else
-# runs, and init_on_free zeroes it there (0.63 s for 6 GiB in qemu, the
-# console black).  Deferred struct page init hands the highest zone --
-# RAM above 4 GiB -- but its first 128 MiB section to kthreads on every
-# CPU once SMP is up, the zeroing with them; RAM below 4 GiB (ZONE_DMA32)
-# is still zeroed in that one thread.
+# runs, and init_on_free zeroes it there (about 0.63 s for 6 GiB of RAM,
+# the console black).  Deferred struct page init hands the highest zone
+# -- RAM above 4 GiB -- but its first 128 MiB section to kthreads on
+# every CPU once SMP is up, the zeroing with them; RAM below 4 GiB
+# (ZONE_DMA32) is still zeroed in that one thread.
 CONFIG_DEFERRED_STRUCT_PAGE_INIT=y
 CONFIG_SLAB_FREELIST_HARDENED=y
 CONFIG_SLAB_FREELIST_RANDOM=y

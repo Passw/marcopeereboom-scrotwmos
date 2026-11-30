@@ -16,7 +16,7 @@
 
 /*
  * fuzz_vgfx -- libFuzzer harness for the GPU device's reader of vmm-gfx
- * (vmm/virtio_gpu.c, doc/design-vm-gpu.md): the bytes vmm-gfx
+ * (vmm/virtio_gpu.c): the bytes vmm-gfx
  * sends, fed to the VMM on its -R socket, at setup and once chains are
  * held.  fuzz_vgpu fuzzes what the guest writes; this, what the other
  * side of the device writes.
@@ -49,12 +49,11 @@
  * records are then written, each waited for until the VMM has read it.
  *
  * Whatever vmm-gfx sends: the guest never halts (vmm-gfx cannot take the
- * VM down, decision 7); every chain is answered at most once, with a
- * code a REPLY may give -- the MAP, OK_MAP_INFO too, its map info after
- * it -- its fence echoed; ring 0's fence 2 never before
- * its fence 1; and when the device has ended, every held chain answered
- * ERR_UNSPEC.  A hang-up ends the device.  Anything else is a bug, and
- * abort() says so.
+ * VM down); every chain is answered at most once, with a code a REPLY
+ * may give -- the MAP, OK_MAP_INFO too, its map info after it -- its
+ * fence echoed; ring 0's fence 2 never before its fence 1; and when the
+ * device has ended, every held chain answered ERR_UNSPEC.  A hang-up
+ * ends the device.  Anything else is a bug, and abort() says so.
  */
 
 #include "vmm/vmm.h"
@@ -369,7 +368,7 @@ device_up(int venus, const uint8_t *m, size_t n)
 	}
 	if (rv != 0)
 		abort();
-	/* A CAPSET refused: the no-GPU path, -R closed (decision 11). */
+	/* A CAPSET refused: the no-GPU path, -R closed. */
 	if (vgpu_start(&vm, venus ? "venus" : "nctx", sv[0], -1) != 0)
 		abort();
 	if ((vgpu_region(g) == 1) != good)

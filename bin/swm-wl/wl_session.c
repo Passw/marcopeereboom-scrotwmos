@@ -87,7 +87,7 @@
 /*
  * Custom wlr_buffer that wraps a pointer into the shared memory region.
  * pixman reads its pixels via begin_data_ptr_access; the screen VM gets
- * a copy of them (wl_screen.c, decision 6).
+ * a copy of them (wl_screen.c).
  */
 struct bus_pixel_buffer {
 	struct wlr_buffer	base;
@@ -205,7 +205,7 @@ struct bus_session {
 	struct fbuf_sess	 fbuf;
 	struct fbuf_bucket	 buf_rate;
 	int			 buf_refused;	/* never reset */
-	/* Minor 7: dom0 makes them (doc/design-dom0-buffers.md). */
+	/* Minor 7: dom0 makes them. */
 	uint64_t		 buf_picked;	/* the epoch its BUF_PICK named */
 	uint64_t		 buf_pick;	/* the modifier picked */
 	int			 gives_owed;	/* buffers still to give */
@@ -214,8 +214,8 @@ struct bus_session {
 	struct wl_event_source	*releases_idle;	/* a buffer let go */
 
 	/*
-	 * A VM's frame channel to its vmm-gfx (doc/design-vm-frames.md):
-	 * while an EXPORT is out, none of its bus is read.
+	 * A VM's frame channel to its vmm-gfx: while an EXPORT is
+	 * out, none of its bus is read.
 	 */
 	struct fchan		 fchan;		/* fd -1: none */
 	struct wl_event_source	*fchan_source;
@@ -270,7 +270,7 @@ static int	bus_session_hello(struct bus_session *, uint32_t);
  * old blocking send, which waits up to 1 s for the socket; a key queued
  * meanwhile reaches the session before it.  While a VM's EXPORT is out
  * its bus is not read: READABLE leaves the mask, a hang-up and an error
- * stay (doc/design-vm-frames.md, "Order while an export is out").
+ * stay.
  */
 static void
 bus_session_watch_out(struct bus_session *bs)
@@ -1013,7 +1013,7 @@ bus_gpu_coherent(void)
 	return (gpu_coherent);
 }
 
-/* --- a session's frames as dma-bufs (doc/design-containers-gpu.md) -------- */
+/* --- a session's frames as dma-bufs -------------------------------------- */
 
 /*
  * A session's frame buffer, taken at BUF_ADD: the session's own GPU
@@ -1036,8 +1036,6 @@ struct bus_frame_buffer {
 /* A bus handler's answer: its burst ends there, the session goes on. */
 #define BUS_MSG_PAUSE		1
 
-static void	bus_session_send_buf_formats(struct bus_session *);
-static void	bus_session_releases(struct bus_session *);
 static void	bus_fchan_close(struct bus_session *);
 static void	bus_fchan_end(struct bus_session *);
 static void	bus_fchan_paused(struct bus_session *);
@@ -1050,7 +1048,7 @@ static const struct wlr_buffer_impl bus_fb_impl = {
 /*
  * The owed releases, from the loop: a buffer's last lock went (the
  * display's flip past it, or the scene's draw), and its serial may be
- * released now (doc/design-dom0-scanout.md).
+ * released now.
  */
 static void
 bus_fb_releases_idle(void *data)
@@ -1210,8 +1208,8 @@ bus_fb_freed(void *h)
 }
 
 /*
- * Scanout's allow list (doc/design-dom0-scanout.md): a buffer dom0 made
- * and gave a session it still holds, and nothing else.
+ * Scanout's allow list: a buffer dom0 made and gave a session it still
+ * holds, and nothing else.
  */
 const struct bus_session *
 bus_buffer_given(struct wlr_buffer *b)
@@ -1244,8 +1242,7 @@ static const struct fbuf_ops bus_fb_ops = {
  * knows (fbuf_layout_of), each with that layout (check 5), or none and
  * why.  Made once a size and screen, for every session.  Only i915: xe and
  * amdgpu name every dma-buf "drm" (check 2), and dom0 makes its given
- * buffers with i915's own call.  Only the uncompressed modifiers
- * (decision 4).
+ * buffers with i915's own call.  Only the uncompressed modifiers.
  */
 static struct {
 	int			 valid;
@@ -1284,7 +1281,7 @@ bus_buf_offer_make(void)
 		return ("not i915: its dma-bufs do not name their exporter");
 	if (!bus_gpu_coherent() && !BUS_ASYNC_NO_LLC)
 		return ("no LLC, and no kernel to keep its reads async");
-	/* The screen's outputs' modifiers (decision 20), dom0's layouts. */
+	/* The screen's outputs' modifiers, dom0's layouts. */
 	n = screen_modifiers(mod, BUS_BUF_MODIFIERS);
 	for (i = 0; i < n && buf_offer.ep.n < BUS_BUF_MODIFIERS; i++)
 		if (fbuf_layout_of(buf_offer.width, buf_offer.height, mod[i],
@@ -1339,9 +1336,9 @@ bus_screen_extent(uint64_t *wp, uint64_t *hp)
 /*
  * One more refusal: a line naming the check (why NULL: said already), and
  * at the third the session copies for good (BUF_FORMATS n 0), a VM's
- * frame channel is closed, and an alert is raised (decision 5).  A
- * malformed BUF_ADD and one from the wrong source are refused at any
- * epoch; past those, only a BUF_ADD of the current epoch is.
+ * frame channel is closed, and an alert is raised.  A malformed BUF_ADD
+ * and one from the wrong source are refused at any epoch; past those,
+ * only a BUF_ADD of the current epoch is.
  */
 static void
 bus_buf_refuse(struct bus_session *bs, const char *why)
@@ -1386,7 +1383,7 @@ bus_buf_take(struct bus_session *bs, const struct bus_buf_add *ba, int fd)
 		wlr_buffer_drop(&fb->d.base);
 }
 
-/* --- buffers dom0 makes (minor 7, doc/design-dom0-buffers.md) ------------- */
+/* --- buffers dom0 makes (minor 7) ---------------------------------------- */
 
 /*
  * dom0 makes a container session's buffers at minor 7 and gives them
@@ -1402,12 +1399,12 @@ bus_buf_gives(struct bus_session *bs)
 
 /*
  * The given buffers a session may keep live: dom0's fdinfo count of
- * each (fbuf_live), FBUF_GIVEN a session, BUS_GIVEN_ALL across dom0
- * (bound 3).  An epoch that would pass a session's demotes it, as three
- * refusals do: n 0 from now on, and the alert.  One that would pass
- * dom0's demotes the session that holds the most, this one on a tie;
- * when that is another, this epoch goes ahead, and the other's buffers
- * go as it lets them go.  0: bs may be given an epoch's buffers.
+ * each (fbuf_live), FBUF_GIVEN a session, BUS_GIVEN_ALL across dom0.
+ * An epoch that would pass a session's demotes it, as three refusals
+ * do: n 0 from now on, and the alert.  One that would pass dom0's
+ * demotes the session that holds the most, this one on a tie; when
+ * that is another, this epoch goes ahead, and the other's buffers go
+ * as it lets them go.  0: bs may be given an epoch's buffers.
  */
 #define BUS_GIVEN_ALL	64
 static int
@@ -1647,7 +1644,7 @@ handle_buf_add(struct bus_session *bs, struct bus_msg *msg, int fd)
 	return (BUS_MSG_PAUSE);
 }
 
-/* --- a VM's frames, by resource, from its vmm-gfx (doc/design-vm-frames.md) */
+/* --- a VM's frames, by resource, from its vmm-gfx ------------------------ */
 
 /*
  * The pause follows bs->fchan.out: the bus's mask, and the export's
@@ -1685,10 +1682,10 @@ bus_fchan_close(struct bus_session *bs)
 }
 
 /*
- * vmm-gfx's end, the channel's hang-up (decision 11): the VM's frames come
- * by the pixel window, if at all (n 0), and its shown buffer stays, its
- * last good frame: the GPU writes it no more, but the guest's CPU still
- * can, which changes only its own picture.  No refusal: the monitor's
+ * vmm-gfx's end, the channel's hang-up: the VM's frames come by the
+ * pixel window, if at all (n 0), and its shown buffer stays, its last
+ * good frame: the GPU writes it no more, but the guest's CPU still can,
+ * which changes only its own picture.  No refusal: the monitor's
  * ALERT_GPU_LOST says what happened.
  */
 static void
@@ -2416,7 +2413,7 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 	return (0);
 }
 
-/* --- the net VM's bus ------------------------------------------------------- */
+/* --- the net VM's bus ---------------------------------------------------- */
 
 /*
  * The net VM's trunk is not a session: no surface, no workspace, no
@@ -3237,9 +3234,9 @@ session_bus_end(const char *name)
 /*
  * Whether the screen VM draws the sessions' buffers changed (wl_screen.c,
  * screen_draws): every session is offered again, modifiers while it
- * does, n 0 -- copy mode, every buffer freed -- while it does not
- * (doc/design-gfx-all-vm.md, decisions 12 and 19).  A VM whose vmm-gfx
- * ended keeps its shown buffer only while the screen draws it.
+ * does, n 0 -- copy mode, every buffer freed -- while it does not.
+ * A VM whose vmm-gfx ended keeps its shown buffer only while the screen
+ * draws it.
  */
 void
 session_bus_offer_changed(void)
@@ -3739,8 +3736,8 @@ bus_session_up(struct bus_session *bs)
 	struct wl_event_loop	*event_loop;
 
 	/*
-	 * A VM's frame channel to its vmm-gfx (doc/design-vm-frames.md), in
-	 * the CREATE answer of a VM on a 3D path alone (driver_privsep.c).
+	 * A VM's frame channel to its vmm-gfx, in the CREATE answer of a
+	 * VM on a 3D path alone (driver_privsep.c).
 	 */
 	if (bs->cfg.gfx_frame > 0) {
 		fchan_init(&bs->fchan, bs->cfg.gfx_frame);

@@ -407,7 +407,6 @@ driver_up(void)
 
 /* --- requests, as the driver posts them --------------------------------- */
 
-/* Write a header for the driver. */
 static void
 hdr_set(uint64_t at, uint32_t type, uint64_t sector)
 {
@@ -1304,10 +1303,10 @@ release_later(void *arg)
 }
 
 /*
- * A host flush that takes long (a slow place's): the vcpu's
- * QueueNotify exit and its register reads come back while it runs, so a
- * guest with one vcpu still runs; the answer comes when it ends.  On the
- * vcpu, the notify returned only after the flush.
+ * A host flush that takes long (a slow place's): the vcpu's QueueNotify
+ * exit and its register reads come back while it runs, so a guest with
+ * one vcpu still runs; the answer comes when it ends.  On the vcpu, the
+ * notify returned only after the flush.
  */
 static void
 test_flush_async(void)

@@ -15,8 +15,7 @@
  */
 
 /*
- * backup_wire -- the records between dom0 and swm-tt, ttvm's
- * /init (doc/design-timemachine-place.md, "ttvm"), one
+ * backup_wire -- the records between dom0 and swm-tt, ttvm's /init, one
  * header both sides include, as scrub_wire.h is for the scrub.
  *
  * The bus of ttvm, a SOCK_STREAM socket pair whose other end

@@ -18,8 +18,8 @@
 #define _BACKUP_VM_H_
 
 /*
- * backup_vm -- dom0's end of ttvm's bus (vmm/backup_wire.h;
- * doc/design-timemachine-place.md, "ttvm"): its commands, each
+ * backup_vm -- dom0's end of ttvm's bus (vmm/backup_wire.h): its
+ * commands, each
  * one record out and one REPLY back, every byte of a reply held to what
  * the command allows; and, for rescue and the tests, the VM started by
  * swm-vmm in its ttvm mode (-p), standalone, from the tree's signed
@@ -39,9 +39,9 @@
 
 /*
  * ms holds each message whole, out or back (a PROGRESS is one, so each
- * restarts it); by_ms is the job's end on CLOCK_MONOTONIC:
- * past it every call fails, and late says so; a job with none (0) is
- * refused before a word to the VM.
+ * restarts it); by_ms is the job's end on CLOCK_MONOTONIC: past it
+ * every call fails, and late says so; a job with none (0) is refused
+ * before a word to the VM.
  */
 struct backup_vm {
 	pid_t	pid;		/* -1 when not ours to reap */

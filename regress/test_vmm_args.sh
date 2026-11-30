@@ -16,23 +16,19 @@
 #
 
 #
-# test_vmm_args.sh -- swm-vmm's options for whole devices, -C, -V and -A
-# (doc/design-vm-vfio.md), each refusal before the VM exists, with
-# exit 1 and its line: -V without -C or -A, -C without the others, -A
-# alone; -V five times or two on one descriptor; -A with nine functions,
-# or not 0000:bb:dd.f; -V with any -G, none, nctx or venus
-# (doc/design-vfio-copyout.md, decision 4); a descriptor of
-# stdio, two options on one file, a container open read-only; -p, the
-# ttvm (doc/design-timemachine-place.md), without -f or with -G,
+# test_vmm_args.sh -- swm-vmm's options for whole devices, -C, -V and -A,
+# each refusal before the VM exists, with exit 1 and its line: -V without
+# -C or -A, -C without the others, -A alone; -V five times or two on one
+# descriptor; -A with nine functions, or not 0000:bb:dd.f; -V with any
+# -G, none, nctx or venus; a descriptor of stdio, two options on one
+# file, a container open read-only; -p, the ttvm, without -f or with -G,
 # and -r, its read-only disk, without -p (with -W too) or open
-# read-write; -X, not an option; -Y, the gfx VM's slots' devices
-# (doc/design-gfx-vm.md, decision 33), without -W, not n:rfd:ffd:efd, a
-# slot past 4 or twice, three slots of four, an end
-# that is not a pipe; the GPU devices' state in .bss, not the binary
-# (.data under 1 MiB).  And no
-# mlock, mlockall or MAP_LOCKED anywhere in vmm/: the map's pin is the
-# only one, so RLIMIT_MEMLOCK set to guest RAM is exact.  No KVM, no
-# VFIO and no kernel needed.
+# read-write; -X, not an option; -Y, the gfx VM's slots' devices, without
+# -W, not n:rfd:ffd:efd, a slot past 4 or twice, three slots of four, an
+# end that is not a pipe; the GPU devices' state in .bss, not the binary
+# (.data under 1 MiB).  And no mlock, mlockall or MAP_LOCKED anywhere in
+# vmm/: the map's pin is the only one, so RLIMIT_MEMLOCK set to guest RAM
+# is exact.  No KVM, no VFIO and no kernel needed.
 #
 # usage: test_vmm_args.sh swm-vmm
 
@@ -104,7 +100,7 @@ refused "-p without -f" "-p needs -f" -p
 refused "-p with -G" "-p takes no -G" -p -f 9 -G none
 refused "-r open read-write" "-r 8: not read-only" -p -f 9 -r 8
 refused "-W with -r" "$RNO" -W 9 -r 8
-# A session VM's quiesce (design-points-later.md, A1): its disk alone.
+# A session VM's quiesce: its disk alone.
 QNO="-Q needs -b and takes no -p, -T or -W"
 refused "-Q without -b" "$QNO" -Q 9
 refused "-Q with -W" "$QNO" -Q 9 -W 7 -b 8

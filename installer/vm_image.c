@@ -16,8 +16,7 @@
 
 
 /*
- * swmtool vm's base images, and the VMs made from them (design:
- * doc/design-byol-vms.md, "Images and clones").
+ * swmtool vm's base images, and the VMs made from them.
  *
  *   swmtool vm create <name> <image> <size> [-s disk] [-n nics] [-p]
  *   swmtool vm pass <name>

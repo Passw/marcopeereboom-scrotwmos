@@ -16,8 +16,8 @@
 
 /*
  * Dataplane test for lib/libsession/dmcrypt.c -- the bare-ioctl dm-crypt
- * opener (M7 layer-2 session images).  It does the real thing: a loop-backed
- * scratch image, dmcrypt_open, write a pattern through the mapper, and prove
+ * opener (session images).  It does the real thing: a loop-backed scratch
+ * image, dmcrypt_open, write a pattern through the mapper, and prove
  *   (1) the raw backing file is CIPHERTEXT (not the pattern),
  *   (2) reopening with the SAME key round-trips the pattern back,
  *   (3) reopening with a WRONG key yields garbage (not the pattern),
@@ -27,7 +27,7 @@
  *       loop of dmcrypt's own, and round-trips through its own key,
  *   (7) an O_RDONLY fd maps read-only: it reads, it is not written,
  *   (8) a suspend holds a write until the resume, and a resume of a device
- *       not suspended is 0 (a home's point, doc/design-timemachine.md);
+ *       not suspended is 0 (a home's point);
  *       dmcrypt_suspended says which it is,
  *   (9) the monitor's mounted probe, run without pause, never fails the
  *       session's mount of the home, and says mounted, then not.

@@ -16,7 +16,7 @@
 
 /*
  * fuzz_mon_hang -- GPU hang blame's parser and join under libFuzzer
- * (lib/libsession/mon_hang.c; doc/design-gpu-blame.md).  The input
+ * (lib/libsession/mon_hang.c).  The input
  * is records as /dev/kmsg gives them, split at each NUL byte; each is
  * parsed from the display GPU's address and i915, in a buffer of its
  * exact length, and fed to the join in turn.  It must never read out of

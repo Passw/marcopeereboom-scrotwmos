@@ -16,7 +16,7 @@
 
 
 /*
- * ttd -- byol's time travel (doc/design-byol-timetravel.md): libtt's
+ * ttd -- byol's time travel: libtt's
  * byol host (lib/libtt/byol.c) behind a socket for swmtool tt, its
  * hourly jobs, each place job in a place child on the box (its place a
  * directory the user mounted).  A runit service, root's.  What time

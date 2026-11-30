@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# test_home_keys.sh -- who can unseal which home key (/home sliced off).
+# test_home_keys.sh -- who can unseal which home key.
 #
 # Four worlds provisioned as the stick is (mkkeys -m): A/B (marco, marcob)
 # and rescue each with a home of its own, the decoy with none.  Then each
@@ -103,10 +103,10 @@ else
 	pass "the decoy unseals no home key"
 fi
 
-# Every world opens swmdata (D1): the disk key is one.
+# Every world opens swmdata: the disk key is one.
 cmp -s "$WORK/marco.disk" "$WORK/decoy.disk" &&
     cmp -s "$WORK/marco.disk" "$WORK/rescue.disk" &&
-    pass "every world unseals the one disk key (D1)" ||
+    pass "every world unseals the one disk key" ||
     fail "the worlds do not share the disk key"
 
 # -c: a slot's own sealed config, opened the stub's way, is the dom0.conf

@@ -21,11 +21,10 @@
  * The share's FUSE server, transport-agnostic.
  *
  * One function turns one FUSE request into one FUSE reply, rooted on a
- * directory fd.  The VMM's virtio-fs transport will gather a request off
- * the virtqueue and call it (a later slice); the host test harness
- * builds a request in memory and calls it.  Same parser, so the
- * untrusted-input surface -- everything the guest sends -- is exercised
- * without a VM.
+ * directory fd.  The VMM's virtio-fs transport gathers a request off
+ * the virtqueue and calls it; the host test harness builds a request in
+ * memory and calls it.  Same parser, so the untrusted-input surface --
+ * everything the guest sends -- is exercised without a VM.
  *
  * The guest is not trusted.  Every path step is a single component
  * through openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |

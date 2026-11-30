@@ -16,14 +16,13 @@
 
 /*
  * The monitor's book for a VM's vmm-gfx (mon_gfx.h).  The order of a
- * start (doc/design-vmm-gfx.md, decision 2): the socket pair, the end pipe
- * and the frame channel's pair (doc/design-vm-frames.md) first, then
- * vmm-gfx, then the VMM; the monitor keeps the pipe's read end alone, and
- * the compositor's end of the frame channel only until the CREATE answer
- * carries it.  Each launch's child keeps only what its config names
- * (session_bus_fds): vmm-gfx its socket end and its frame channel's end,
- * the VMM its own end and the pipe's write end; every other descriptor
- * here is close-on-exec.  The end (decisions 7, 12): any event on the
+ * start: the socket pair, the end pipe and the frame channel's pair
+ * first, then vmm-gfx, then the VMM; the monitor keeps the pipe's read
+ * end alone, and the compositor's end of the frame channel only until
+ * the CREATE answer carries it.  Each launch's child keeps only what its
+ * config names (session_bus_fds): vmm-gfx its socket end and its frame
+ * channel's end, the VMM its own end and the pipe's write end; every
+ * other descriptor here is close-on-exec.  The end: any event on the
  * pipe kills vmm-gfx; a vmm-gfx that ends while its VM runs takes the
  * VM's GPU, and the user is told once.  It is never started again for
  * that VM.  Its cgroup goes at the later of the two reaps, vmm-gfx's and
@@ -82,8 +81,8 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 		uid = SESSION_GFX_UID(slot);
 	/*
 	 * Its memory: the VM's guest RAM and the virtual GPU's host-visible
-	 * region, the most host GPU memory the guest maps at once (decision
-	 * 6, reopened by the measure).  A sum past 64 bits is no bound.
+	 * region, the most host GPU memory the guest maps at once.  A sum
+	 * past 64 bits is no bound.
 	 */
 	if (mon_gfx_mem(vm->vm_ram, &ram) != 0) {
 		(void)snprintf(errbuf, errlen, "guest RAM %llu and the GPU's "
@@ -182,19 +181,19 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 		    "pipe: %s", strerror(errno));
 	else {
 		/*
-		 * The frame channel (doc/design-vm-frames.md, decision 3), of
-		 * the same kind: end 0 the compositor's, taking descriptors;
-		 * end 1 vmm-gfx's, taking none.  Without it the VM keeps its
-		 * path and its frames are copied: a line, no alert.
+		 * The frame channel, of the same kind: end 0 the
+		 * compositor's, taking descriptors; end 1 vmm-gfx's, taking
+		 * none.  Without it the VM keeps its path and its frames
+		 * are copied: a line, no alert.
 		 */
 		if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_1, fp) != 0)
 			warnx("gpu: %s: vmm-gfx: its frame channel: %s; its "
 			    "frames copied", vm->name, strerror(errno));
 		/*
-		 * The screen's import channel (doc/design-gfx-all-vm.md,
-		 * decision 5): end 0 the compositor's, taking none; end 1
-		 * vmm-gfx's, which alone takes descriptors.  The screen has
-		 * no use without it, nor without its frame channel.
+		 * The screen's import channel: end 0 the compositor's,
+		 * taking none; end 1 vmm-gfx's, which alone takes
+		 * descriptors.  The screen has no use without it, nor
+		 * without its frame channel.
 		 */
 		if (vm->screen && fp[1] >= 0 && net_rights_pair(SOCK_SEQPACKET,
 		    NET_RIGHTS_OFF_0, ip) != 0)
@@ -235,7 +234,7 @@ mon_gfx_launch(struct mon_gfx *g, struct session_config *vm, int slot,
 			*alert = ALERT_GPU_LOST;
 			return (-1);
 		}
-		/* The next path down, with an alert (decision 11). */
+		/* The next path down, with an alert. */
 		warnx("gpu: %s: vmm-gfx: %s; no GPU given", vm->name, errbuf);
 		vm->vm_gpu = "none";
 		*alert = ALERT_GPU_LOST;

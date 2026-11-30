@@ -18,14 +18,13 @@
 #define _FRAME_GIVE_H_
 
 /*
- * The buffers dom0 gives (doc/design-dom0-buffers.md): at minor
- * 7 a container's scrotwmd renders into dma-bufs dom0 made, never its
- * own.  Here is what it keeps of them, with no wlroots: the epoch, the
- * modifier it picked, each buffer's fd and layout, whether a wlr_buffer
- * wraps it now and whether dom0 holds it.  The fds stay here until the
- * next epoch, apart from the wlr_buffers that wrap them, each with a
- * copy of its own: a renderer lost and rebuilt wraps the same buffers
- * again, under the same serials.
+ * The buffers dom0 gives: at minor 7 a container's scrotwmd renders into
+ * dma-bufs dom0 made, never its own.  Here is what it keeps of them,
+ * with no wlroots: the epoch, the modifier it picked, each buffer's fd
+ * and layout, whether a wlr_buffer wraps it now and whether dom0 holds it.
+ * The fds stay here until the next epoch, apart from the wlr_buffers that
+ * wrap them, each with a copy of its own: a renderer lost and rebuilt
+ * wraps the same buffers again, under the same serials.
  */
 
 #include <stddef.h>
