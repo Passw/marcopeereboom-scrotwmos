@@ -38,7 +38,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	14	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	15	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -49,7 +49,8 @@
 					 * NET_UPLINK_MODE, NET_UPLINK's
 					 * standby lease; 12: NET_STATS;
 					 * 13: NET_STATS's NICs;
-					 * 14: MENU, POINTER on surface 0 */
+					 * 14: MENU, POINTER on surface 0;
+					 * 15: DEV_USB, DEV_GONE, DEV_AUTH */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -100,6 +101,8 @@
  * the screen, never to a session.
  */
 #define BUS_MINOR_SCENE		9
+/* The minor dev.vm's USB types need, both ways (see below). */
+#define BUS_MINOR_DEV		15
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -292,6 +295,19 @@
  * keeps the last two and makes the rates.  Never relayed to the monitor.
  */
 #define BUS_MSG_NET_STATS	0x0609	/* net VM -> compositor */
+
+/*
+ * dev.vm's USB devices: its PID 1 alone sends USB, a device present and its
+ * state, for each one at the handshake, at its arrival and after each AUTH,
+ * and GONE, one removed; the compositor alone sends it AUTH, a device's
+ * authorization on or off, as the dom0's policy says.  At minor
+ * BUS_MINOR_DEV or more, both ways.  dev.vm decides nothing: a device binds
+ * no driver until an AUTH turns it on.  Every other session that sends one
+ * loses its bus.
+ */
+#define BUS_MSG_DEV_USB		0x0800	/* dev.vm -> compositor */
+#define BUS_MSG_DEV_GONE	0x0801	/* dev.vm -> compositor */
+#define BUS_MSG_DEV_AUTH	0x0802	/* compositor -> dev.vm */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -899,6 +915,52 @@ _Static_assert(sizeof(struct bus_net_count) == 48 &&
     8 + 56 * BUS_NET_STATS_NICS, "the counters are packed");
 
 /*
+ * BUS_MSG_DEV_USB -- a USB device in dev.vm as its sysfs has it: its
+ * port ("1-2", a hub's "1-2.3"), the attributes of the dom0's stamp in
+ * its order, as sysfs prints them -- idVendor, idProduct and bcdDevice,
+ * four hex digits each, the class triple two each -- then its serial,
+ * manufacturer and product strings, "" when it has none, and whether it
+ * is authorized.  Each NUL-terminated, every byte after it 0.  Whether
+ * the port is a port's name is the receiver's check (sys_usb_port_ok).
+ */
+#define BUS_DEV_PORT		32	/* a port's name: SYS_USB_PORT */
+#define BUS_DEV_ATTR		8
+#define BUS_DEV_ATTRS		6
+#define BUS_DEV_VENDOR		0	/* attr's */
+#define BUS_DEV_PRODUCT		1
+#define BUS_DEV_CLASS		3	/* then the subclass, the protocol */
+#define BUS_DEV_STR		256
+#define BUS_DEV_STRS		3
+#define BUS_DEV_MAKER		1	/* str's: the serial first */
+#define BUS_DEV_NAME		2
+struct bus_dev_usb {
+	char		port[BUS_DEV_PORT];
+	char		attr[BUS_DEV_ATTRS][BUS_DEV_ATTR];
+	char		str[BUS_DEV_STRS][BUS_DEV_STR];
+	uint64_t	authorized;	/* 0 or 1 */
+};
+
+/* BUS_MSG_DEV_GONE -- the device at port removed. */
+struct bus_dev_gone {
+	char		port[BUS_DEV_PORT];
+};
+
+/*
+ * BUS_MSG_DEV_AUTH -- the device at port, while it is id (idVendor << 16
+ * | idProduct, not 0), authorized (on 1) or not (on 0).
+ */
+struct bus_dev_auth {
+	char		port[BUS_DEV_PORT];
+	uint64_t	id;
+	uint64_t	on;
+};
+_Static_assert(sizeof(struct bus_dev_usb) == BUS_DEV_PORT + BUS_DEV_ATTRS *
+    BUS_DEV_ATTR + BUS_DEV_STRS * BUS_DEV_STR + 8 &&
+    sizeof(struct bus_dev_gone) == BUS_DEV_PORT &&
+    sizeof(struct bus_dev_auth) == BUS_DEV_PORT + 16,
+    "the device messages are packed");
+
+/*
  * BUS_MSG_NET_UPLINK_MODE -- which of wired and Wi-Fi, both in the net
  * VM, carries the uplink, wired any of its wired NICs with a cable in:
  * WIRED, wired while a cable has carrier, else Wi-Fi; WIFI, Wi-Fi while
@@ -989,6 +1051,9 @@ struct bus_msg {
 		struct bus_net_uplink		net_uplink;
 		struct bus_net_uplink_mode	net_uplink_mode;
 		struct bus_net_stats		net_stats;
+		struct bus_dev_usb		dev_usb;
+		struct bus_dev_gone		dev_gone;
+		struct bus_dev_auth		dev_auth;
 	} u;
 };
 _Static_assert(sizeof(struct bus_wifi_net) == 40 &&
@@ -1251,11 +1316,24 @@ int		bus_msg_validate_scene(const struct bus_scene *sc,
 int		bus_msg_carries_fd(uint64_t type);
 
 /*
- * Whether type is one only the net VM's agent sends: NET_PORT_DROPPED,
- * NET_TIME, NET_WIFI_SCAN, NET_WIFI_LINK, NET_UPLINK, NET_STATS.  Any
- * other session that sends one loses its bus.  1 or 0.
+ * Which VM alone sends type: the net VM's agent NET_PORT_DROPPED,
+ * NET_TIME, NET_WIFI_SCAN, NET_WIFI_LINK, NET_UPLINK and NET_STATS
+ * (BUS_VM_NET); dev.vm's PID 1 DEV_USB and DEV_GONE (BUS_VM_DEV); 0 for
+ * any other.  Any other session that sends one loses its bus.
  */
-int		bus_msg_net_vm_only(uint64_t type);
+#define BUS_VM_NET	1
+#define BUS_VM_DEV	2
+int		bus_msg_vm_only(uint64_t type);
+
+/*
+ * The device messages: each string NUL-terminated and 0 after it; USB's
+ * attributes 1 to 4 hex digits, lower case, its vendor and product not
+ * both 0 (an id an AUTH can name), authorized 0 or 1; AUTH's id
+ * not 0 and inside 32 bits, on 0 or 1.  0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_dev_usb(const struct bus_dev_usb *u);
+int		bus_msg_validate_dev_gone(const struct bus_dev_gone *g);
+int		bus_msg_validate_dev_auth(const struct bus_dev_auth *a);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

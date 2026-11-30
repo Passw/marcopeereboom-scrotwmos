@@ -427,10 +427,10 @@ monitor_units_n(const struct monitor_units *u)
 }
 
 /*
- * dev.vm: its VMM, -1 none; its bus, the
- * monitor's end, kept for its life; its stderr; and whether it ran this
- * boot.  Once a boot: after it its controllers stay held till power off
- * (the hold after a guest), and nothing starts it again.
+ * dev.vm: its VMM, -1 none; its bus, the compositor's end, until it is
+ * handed on (monitor_devvm_hand); its stderr; and whether it ran this boot.
+ * Once a boot: after it its controllers stay held till power off (the hold
+ * after a guest), and nothing starts it again.
  */
 static pid_t			monitor_devvm_pid = -1;
 static int			monitor_devvm_bus = -1;
@@ -6925,11 +6925,42 @@ monitor_units_end(struct monitor_units *u, const char *tag, int status)
 }
 
 /*
- * dev.vm's start (dev_vm=1), once a boot: when an
- * xHCI is ready and every one that goes round the cycle is at rest, each
- * ready one given whole (monitor_units_give), the tree's swm-vmm as the
- * net VM's (monitor_trunk_vmm), its bus kept.  None given, or a launch
- * that fails: said, and none again this boot.
+ * dev.vm's bus to the compositor (MON_SYNC_DEVVM), the monitor's copy
+ * then closed: no copy.  A channel full now (EAGAIN, ENOBUFS) is tried
+ * again the next pass, as the trunk's ports wait for room; any other
+ * failure ends dev.vm, whose devices are then gone until power off.
+ */
+static void
+monitor_devvm_hand(void)
+{
+	struct mon_sync_rec	r;
+	int			rc = -1;
+
+	if (monitor_devvm_bus < 0)
+		return;
+	memset(&r, 0, sizeof(r));
+	r.op = MON_SYNC_DEVVM;
+	r.gen = MON_SYNC_GEN_NONE;
+	if (monitor_trunk.chan >= 0 && (rc = net_rec_send(monitor_trunk.chan,
+	    &r, sizeof(r), monitor_devvm_bus)) != 0 && (errno == EAGAIN ||
+	    errno == ENOBUFS))
+		return;
+	if (rc != 0) {
+		warnx("dev.vm: pid %d could not be handed its bus, killing it",
+		    (int)monitor_devvm_pid);
+		(void)kill(monitor_devvm_pid, SIGKILL);
+	}
+	(void)close(monitor_devvm_bus);
+	monitor_devvm_bus = -1;
+}
+
+/*
+ * dev.vm's start (dev_vm=1), once a boot: when an xHCI is ready and every
+ * one that goes round the cycle is at rest, each ready one given whole
+ * (monitor_units_give), the tree's swm-vmm as the net VM's
+ * (monitor_trunk_vmm), its bus handed to the compositor (MON_SYNC_DEVVM,
+ * monitor_devvm_hand).  None given, or a launch that fails: said, and none
+ * again this boot.
  */
 static void
 monitor_devvm_tick(void)
@@ -6937,6 +6968,7 @@ monitor_devvm_tick(void)
 	struct session_config	cfg;
 	char			errbuf[256], bad[SESSION_PATH_MAX] = "";
 
+	monitor_devvm_hand();
 	if (!privsep_dev_vm || monitor_devvm_ran ||
 	    !mon_scrub_settled(&devs, GPU_ROLE_DEV) ||
 	    gpu_name(&devs, GPU_ROLE_DEV) < 0)
@@ -6968,16 +7000,17 @@ monitor_devvm_tick(void)
 		warnx("dev.vm: the launch failed");
 		return;
 	}
-	monitor_devvm_bus = cfg.bus_fd;
 	monitor_out_take(&monitor_devvm_out, &monitor_out_main, "dev.vm");
 	warnx("dev.vm: started (pid %d)", (int)monitor_devvm_pid);
+	monitor_devvm_bus = cfg.bus_fd;
+	monitor_devvm_hand();
 }
 
 /*
  * dev.vm reaped, its VMM's raw wait status, or -1 stopped by the
  * monitor's end: said; its controllers to the hold, held till power off;
- * its bus and cgroup gone.  Never again this boot: its devices are gone
- * until power off.
+ * its bus, if not handed on, and its cgroup gone.  Never again this
+ * boot: its devices are gone until power off.
  */
 static void
 monitor_devvm_gone(int status)

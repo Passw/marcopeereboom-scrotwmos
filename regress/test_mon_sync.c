@@ -416,6 +416,20 @@ test_deadend(void)
 		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0x0102, 0,
 		    SESSION_REACH_GUEST },
 		    -1, 0, "mark: a stray reach" },
+		/* dev.vm's bus, once a boot. */
+		{ { MON_SYNC_DEVVM, MON_SYNC_GEN_NONE, 0, 0, 0 },
+		    5, 1, "devvm: its bus" },
+		{ { MON_SYNC_DEVVM, MON_SYNC_GEN_NONE, 0, 0, 0 },
+		    -1, 0, "devvm: no descriptor" },
+		{ { MON_SYNC_DEVVM, 1, 0, 0, 0 },
+		    5, 0, "devvm: a trunk's gen" },
+		{ { MON_SYNC_DEVVM, MON_SYNC_GEN_NONE, 1, 0, 0 },
+		    5, 0, "devvm: a stray tag" },
+		{ { MON_SYNC_DEVVM, MON_SYNC_GEN_NONE, 0, 1, 0 },
+		    5, 0, "devvm: a stray addr" },
+		{ { MON_SYNC_DEVVM, MON_SYNC_GEN_NONE, 0, 0,
+		    SESSION_REACH_GUEST },
+		    5, 0, "devvm: a stray reach" },
 	};
 	static const struct {
 		struct mon_sync_rec	 r;
@@ -438,6 +452,8 @@ test_deadend(void)
 		    "mon: a dead end with a trunk's gen and no code" },
 		{ { MON_SYNC_MARK, MON_SYNC_GEN_NONE, 0x0102, 0, 0 },
 		    "mon: a mark, as sent" },
+		{ { MON_SYNC_DEVVM, MON_SYNC_GEN_NONE, 0, 0, 0 },
+		    "mon: dev.vm's bus, as sent" },
 	};
 	struct mon_sync_rec	r;
 	size_t			i;
@@ -1149,7 +1165,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_plan(174);
+	tally_plan(181);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();

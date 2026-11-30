@@ -29,6 +29,10 @@
 #include <string.h>
 #include "lib/libcompat/strl.h"
 
+/* Whether only the net VM, or only dev.vm, sends t (bus_msg_vm_only). */
+#define net_only(t)	(bus_msg_vm_only(t) == BUS_VM_NET)
+#define dev_only(t)	(bus_msg_vm_only(t) == BUS_VM_DEV)
+
 
 /* --- payload_len tests --------------------------------------------------- */
 
@@ -738,14 +742,111 @@ test_net_time_record(void)
 	tally_check(net_time(0, 0) == -1 && net_time(3, 0) == -1 &&
 	    net_time(UINT64_MAX, 0) == -1, "net time: no other op");
 	tally_check(bus_msg_validate_net_time(NULL) == -1, "net time: NULL");
-	tally_check(bus_msg_net_vm_only(BUS_MSG_NET_TIME) &&
-	    bus_msg_net_vm_only(BUS_MSG_NET_PORT_DROPPED),
+	tally_check(net_only(BUS_MSG_NET_TIME) &&
+	    net_only(BUS_MSG_NET_PORT_DROPPED),
 	    "net vm only: TIME and DROPPED -- a session sending one loses "
 	    "its bus");
-	tally_check(!bus_msg_net_vm_only(BUS_MSG_NET_PORT_ADD) &&
-	    !bus_msg_net_vm_only(BUS_MSG_NET_PORT_DEL) &&
-	    !bus_msg_net_vm_only(BUS_MSG_SURFACE_CREATE) &&
-	    !bus_msg_net_vm_only(0), "net vm only: nothing else");
+	tally_check(!net_only(BUS_MSG_NET_PORT_ADD) &&
+	    !net_only(BUS_MSG_NET_PORT_DEL) &&
+	    !net_only(BUS_MSG_SURFACE_CREATE) &&
+	    !net_only(0), "net vm only: nothing else");
+}
+
+/*
+ * dev.vm's devices: each string ended and 0 after it, USB's attributes
+ * 1 to 4 lower-case hex digits, AUTH's id inside 32 bits and not 0, the
+ * flags 0 or 1; USB and GONE dev.vm's alone, AUTH the compositor's.
+ */
+static void
+test_dev_records(void)
+{
+	struct bus_dev_usb	u, v;
+	struct bus_dev_gone	g;
+	struct bus_dev_auth	a;
+
+	memset(&u, 0, sizeof(u));
+	(void)strlcpy(u.port, "1-2.3", sizeof(u.port));
+	(void)strlcpy(u.attr[0], "0627", sizeof(u.attr[0]));
+	(void)strlcpy(u.attr[1], "1", sizeof(u.attr[1]));
+	(void)strlcpy(u.attr[2], "0111", sizeof(u.attr[2]));
+	(void)strlcpy(u.attr[3], "e0", sizeof(u.attr[3]));
+	(void)strlcpy(u.attr[4], "01", sizeof(u.attr[4]));
+	(void)strlcpy(u.attr[5], "01", sizeof(u.attr[5]));
+	(void)strlcpy(u.str[2], "QEMU USB Keyboard", sizeof(u.str[2]));
+	tally_check(bus_msg_validate_dev_usb(&u) == 0, "dev usb: valid");
+	v = u;
+	v.authorized = 2;
+	tally_check(bus_msg_validate_dev_usb(&v) == -1, "dev usb: authorized 2");
+	v = u;
+	(void)strlcpy(v.attr[0], "06A7", sizeof(v.attr[0]));
+	tally_check(bus_msg_validate_dev_usb(&v) == -1,
+	    "dev usb: upper-case hex, which sysfs never prints");
+	v = u;
+	(void)strlcpy(v.attr[1], "06271", sizeof(v.attr[1]));
+	tally_check(bus_msg_validate_dev_usb(&v) == -1, "dev usb: 5 digits");
+	v = u;
+	v.attr[3][0] = '\0';
+	tally_check(bus_msg_validate_dev_usb(&v) == -1,
+	    "dev usb: a byte past an attribute's end");
+	v = u;
+	memset(v.attr[3], 0, sizeof(v.attr[3]));
+	tally_check(bus_msg_validate_dev_usb(&v) == -1, "dev usb: no class");
+	v = u;
+	memset(v.port, 'a', sizeof(v.port));
+	tally_check(bus_msg_validate_dev_usb(&v) == -1,
+	    "dev usb: a port not ended");
+	v = u;
+	v.str[2][BUS_DEV_STR - 1] = 'x';
+	tally_check(bus_msg_validate_dev_usb(&v) == -1,
+	    "dev usb: a byte past a string's end");
+	v = u;
+	memset(v.attr[0], 0, sizeof(v.attr[0]));
+	v.attr[0][0] = '0';
+	(void)strlcpy(v.attr[1], "0000", sizeof(v.attr[1]));
+	tally_check(bus_msg_validate_dev_usb(&v) == -1,
+	    "dev usb: id 0000:0000, which no AUTH can name");
+	(void)strlcpy(v.attr[1], "0001", sizeof(v.attr[1]));
+	tally_check(bus_msg_validate_dev_usb(&v) == 0,
+	    "dev usb: vendor 0, product 1: an id");
+	tally_check(bus_msg_validate_dev_usb(NULL) == -1, "dev usb: NULL");
+
+	memset(&g, 0, sizeof(g));
+	(void)strlcpy(g.port, "1-2", sizeof(g.port));
+	tally_check(bus_msg_validate_dev_gone(&g) == 0, "dev gone: valid");
+	g.port[BUS_DEV_PORT - 1] = '1';
+	tally_check(bus_msg_validate_dev_gone(&g) == -1,
+	    "dev gone: a byte past its port");
+	tally_check(bus_msg_validate_dev_gone(NULL) == -1, "dev gone: NULL");
+
+	memset(&a, 0, sizeof(a));
+	(void)strlcpy(a.port, "1-2", sizeof(a.port));
+	a.id = 0x06270001;
+	a.on = 1;
+	tally_check(bus_msg_validate_dev_auth(&a) == 0, "dev auth: valid");
+	a.on = 2;
+	tally_check(bus_msg_validate_dev_auth(&a) == -1, "dev auth: on 2");
+	a.on = 0;
+	a.id = 0;
+	tally_check(bus_msg_validate_dev_auth(&a) == -1, "dev auth: id 0");
+	a.id = 1ULL << 32;
+	tally_check(bus_msg_validate_dev_auth(&a) == -1,
+	    "dev auth: an id above 32 bits");
+	a.id = 1;
+	memset(a.port, '1', sizeof(a.port));
+	tally_check(bus_msg_validate_dev_auth(&a) == -1,
+	    "dev auth: a port not ended");
+	tally_check(bus_msg_validate_dev_auth(NULL) == -1, "dev auth: NULL");
+
+	tally_check(dev_only(BUS_MSG_DEV_USB) &&
+	    dev_only(BUS_MSG_DEV_GONE) &&
+	    !dev_only(BUS_MSG_DEV_AUTH) &&
+	    !dev_only(BUS_MSG_NET_TIME) &&
+	    !net_only(BUS_MSG_DEV_USB),
+	    "dev vm only: USB and GONE, nothing else");
+	tally_check(bus_msg_direction(BUS_MSG_DEV_USB) ==
+	    BUS_DIR_TO_COMPOSITOR && bus_msg_direction(BUS_MSG_DEV_GONE) ==
+	    BUS_DIR_TO_COMPOSITOR && bus_msg_direction(BUS_MSG_DEV_AUTH) ==
+	    BUS_DIR_TO_SESSION, "dev: USB and GONE up, AUTH down");
 }
 
 /*
@@ -760,7 +861,7 @@ test_net_stats(void)
 
 	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_STATS &&
 	    bus_msg_direction(BUS_MSG_NET_STATS) == BUS_DIR_TO_COMPOSITOR &&
-	    bus_msg_net_vm_only(BUS_MSG_NET_STATS) &&
+	    net_only(BUS_MSG_NET_STATS) &&
 	    bus_msg_payload_len(BUS_MSG_NET_STATS, NULL) == sizeof(s) &&
 	    strcmp(bus_msg_type_name(BUS_MSG_NET_STATS), "NET_STATS") == 0,
 	    "stats: the net VM's alone, to the compositor, its size and name");
@@ -848,7 +949,7 @@ test_net_uplink(void)
 
 	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_UPLINK &&
 	    bus_msg_direction(BUS_MSG_NET_UPLINK) == BUS_DIR_TO_COMPOSITOR &&
-	    bus_msg_net_vm_only(BUS_MSG_NET_UPLINK) &&
+	    net_only(BUS_MSG_NET_UPLINK) &&
 	    bus_msg_payload_len(BUS_MSG_NET_UPLINK, NULL) == sizeof(u) &&
 	    strcmp(bus_msg_type_name(BUS_MSG_NET_UPLINK), "NET_UPLINK") == 0,
 	    "uplink: the net VM's alone, to the compositor, its size and name");
@@ -950,7 +1051,7 @@ test_net_uplink_mode(void)
 
 	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_MODE &&
 	    bus_msg_direction(BUS_MSG_NET_UPLINK_MODE) == BUS_DIR_TO_SESSION &&
-	    !bus_msg_net_vm_only(BUS_MSG_NET_UPLINK_MODE) &&
+	    !net_only(BUS_MSG_NET_UPLINK_MODE) &&
 	    bus_msg_payload_len(BUS_MSG_NET_UPLINK_MODE, NULL) == sizeof(m) &&
 	    strcmp(bus_msg_type_name(BUS_MSG_NET_UPLINK_MODE),
 	    "NET_UPLINK_MODE") == 0,
@@ -985,9 +1086,9 @@ test_net_wifi_records(void)
 	    bus_msg_direction(BUS_MSG_NET_WIFI_SCAN) == BUS_DIR_TO_COMPOSITOR &&
 	    bus_msg_direction(BUS_MSG_NET_WIFI_LINK) == BUS_DIR_TO_COMPOSITOR &&
 	    bus_msg_direction(BUS_MSG_NET_WIFI_JOIN) == BUS_DIR_TO_SESSION &&
-	    bus_msg_net_vm_only(BUS_MSG_NET_WIFI_SCAN) &&
-	    bus_msg_net_vm_only(BUS_MSG_NET_WIFI_LINK) &&
-	    !bus_msg_net_vm_only(BUS_MSG_NET_WIFI_JOIN),
+	    net_only(BUS_MSG_NET_WIFI_SCAN) &&
+	    net_only(BUS_MSG_NET_WIFI_LINK) &&
+	    !net_only(BUS_MSG_NET_WIFI_JOIN),
 	    "wifi: SCAN and LINK the net VM's alone, JOIN to it");
 
 	memset(&ws, 0, sizeof(ws));
@@ -2249,7 +2350,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(399);
+	tally_plan(421);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2277,6 +2378,7 @@ main(void)
 	test_net_uplink();
 	test_net_stats();
 	test_net_uplink_mode();
+	test_dev_records();
 	test_buf_records();
 	test_buf_give_records();
 	test_scene();

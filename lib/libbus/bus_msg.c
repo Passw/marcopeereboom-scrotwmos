@@ -123,6 +123,12 @@ static const struct msg_info msg_table[] = {
 	    "NET_UPLINK_MODE",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_STATS,		sizeof(struct bus_net_stats),
 	    "NET_STATS",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_DEV_USB,		sizeof(struct bus_dev_usb),
+	    "DEV_USB",		BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_DEV_GONE,		sizeof(struct bus_dev_gone),
+	    "DEV_GONE",		BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_DEV_AUTH,		sizeof(struct bus_dev_auth),
+	    "DEV_AUTH",		BUS_DIR_TO_SESSION },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -535,11 +541,67 @@ bus_msg_validate_net_wifi_join(const struct bus_net_wifi_join *wj)
 }
 
 int
-bus_msg_net_vm_only(uint64_t type)
+bus_msg_vm_only(uint64_t type)
 {
-	return (type == BUS_MSG_NET_PORT_DROPPED || type == BUS_MSG_NET_TIME ||
+	if (type == BUS_MSG_NET_PORT_DROPPED || type == BUS_MSG_NET_TIME ||
 	    type == BUS_MSG_NET_WIFI_SCAN || type == BUS_MSG_NET_WIFI_LINK ||
-	    type == BUS_MSG_NET_UPLINK || type == BUS_MSG_NET_STATS);
+	    type == BUS_MSG_NET_UPLINK || type == BUS_MSG_NET_STATS)
+		return (BUS_VM_NET);
+	return (type == BUS_MSG_DEV_USB || type == BUS_MSG_DEV_GONE ?
+	    BUS_VM_DEV : 0);
+}
+
+/* A string of a device message: NUL-terminated in len, 0 after it. */
+static int
+dev_str_ok(const char *s, size_t len)
+{
+	size_t	n, i;
+
+	if ((n = strnlen(s, len)) == len)
+		return (0);
+	for (i = n; i < len; i++)
+		if (s[i] != '\0')
+			return (0);
+	return (1);
+}
+
+int
+bus_msg_validate_dev_usb(const struct bus_dev_usb *u)
+{
+	size_t	i, n;
+
+	if (u == NULL || u->authorized > 1 ||
+	    !dev_str_ok(u->port, sizeof(u->port)))
+		return (-1);
+	for (i = 0; i < BUS_DEV_ATTRS; i++) {
+		n = strspn(u->attr[i], "0123456789abcdef");
+		if (!dev_str_ok(u->attr[i], sizeof(u->attr[i])) || n < 1 ||
+		    n > 4 || u->attr[i][n] != '\0')
+			return (-1);
+	}
+	/* No id, which no AUTH names. */
+	if (strspn(u->attr[BUS_DEV_VENDOR], "0") ==
+	    strlen(u->attr[BUS_DEV_VENDOR]) &&
+	    strspn(u->attr[BUS_DEV_PRODUCT], "0") ==
+	    strlen(u->attr[BUS_DEV_PRODUCT]))
+		return (-1);
+	for (i = 0; i < BUS_DEV_STRS; i++)
+		if (!dev_str_ok(u->str[i], sizeof(u->str[i])))
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_dev_gone(const struct bus_dev_gone *g)
+{
+	return (g != NULL && dev_str_ok(g->port, sizeof(g->port)) ? 0 : -1);
+}
+
+int
+bus_msg_validate_dev_auth(const struct bus_dev_auth *a)
+{
+	return (a != NULL && dev_str_ok(a->port, sizeof(a->port)) &&
+	    a->id != 0 && a->id <= UINT32_MAX && a->on <= 1 ? 0 : -1);
 }
 
 int

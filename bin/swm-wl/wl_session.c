@@ -25,6 +25,7 @@
 
 #include "wl.h"
 #include "bin/swm-wl/wl_answer.h"
+#include "bin/swm-wl/wl_devvm.h"
 #include "wl_dmabuf.h"
 #include "wl_fbuf.h"
 #include "wl_fchan.h"
@@ -2336,14 +2337,15 @@ bus_burst(struct bus_conn *c, int (*handle)(void *, struct bus_msg *),
 /*
  * One message from a session.  recv_nb captures an SCM_RIGHTS fd, so
  * SHM_CREATE and BUF_ADD need nothing special: take it, and close it on
- * any other message.  NET_PORT_DROPPED and NET_TIME are the net VM's alone
- * (bus_msg_net_vm_only): a session that sends one loses its bus.
+ * any other message.  NET_PORT_DROPPED and NET_TIME are the net VM's alone,
+ * DEV_USB and DEV_GONE dev.vm's (bus_msg_vm_only): a session that sends
+ * one loses its bus.
  */
 static int
 bus_session_msg(void *arg, struct bus_msg *msg)
 {
 	struct bus_session	*bs = arg;
-	int			 shm_fd;
+	int			 shm_fd, vm;
 
 	shm_fd = bus_conn_take_fd(&bs->conn);
 	if (msg->hdr.type == BUS_MSG_BUF_ADD)
@@ -2362,9 +2364,10 @@ bus_session_msg(void *arg, struct bus_msg *msg)
 	}
 	if (shm_fd >= 0)
 		close(shm_fd);
-	if (bus_msg_net_vm_only(msg->hdr.type)) {
-		warnx("session %s: sent %s, the net VM's alone", bs->name,
-		    bus_msg_type_name(msg->hdr.type));
+	if ((vm = bus_msg_vm_only(msg->hdr.type)) != 0) {
+		warnx("session %s: sent %s, %s alone", bs->name,
+		    bus_msg_type_name(msg->hdr.type), vm == BUS_VM_NET ?
+		    "the net VM's" : "dev.vm's");
 		return (-1);
 	}
 	bus_session_handle_msg(bs, msg);
@@ -2730,11 +2733,33 @@ trunk_readable(int fd, uint32_t mask, void *data)
 }
 
 /*
+ * A VM's bus from the monitor, fd, set up on c: a stream socket whose
+ * end takes no descriptor (net_relay_bus_valid), its HELLO sent without
+ * a wait -- the ACK comes through readable -- and watched, *src.  The
+ * connection is set up first, so its close is always of what it holds.
+ * NULL, or why not: the caller closes it.
+ */
+static const char *
+vm_bus_open(struct bus_conn *c, int fd, wl_event_loop_fd_func_t readable,
+    struct wl_event_source **src)
+{
+	bus_conn_init(c, fd, BUS_ROLE_COMPOSITOR);
+	if (!net_relay_bus_valid(fd))
+		return ("its bus is not a stream socket that refuses "
+		    "descriptors");
+	if (bus_conn_set_nonblock(c) != 0 || bus_conn_hello_send(c) != 0)
+		return ("its handshake could not start");
+	*src = wl_event_loop_add_fd(wl_display_get_event_loop(session_dpy),
+	    fd, WL_EVENT_READABLE, readable, NULL);
+	return (*src == NULL ? "its bus could not be watched" : NULL);
+}
+
+/*
  * The monitor's TRUNK: a new trunk's bus, of its generation.  It must be
  * a stream socket whose end takes no descriptor (net_relay_bus_valid), or
  * it is closed and LOST said.  Then the handshake's HELLO, without a
- * wait: the ACK comes through the reader (net_relay_from_trunk).  The
- * connection is set up first, so its close is always of what it holds.
+ * wait: the ACK comes through the reader (net_relay_from_trunk); its
+ * bus set up by vm_bus_open.
  *
  * What goes to the trunk is bounded by the plan: a HELLO, then at most an
  * ADD and a DEL a port in flight, as a tag's next ADD waits for its
@@ -2747,25 +2772,157 @@ trunk_readable(int fd, uint32_t mask, void *data)
 static void
 trunk_open(uint64_t gen, int fd)
 {
+	const char	*why;
+
 	trunk_close(NULL);
 	net_relay_trunk(&trunk.relay, gen);
 	trunk.fd = fd;
-	bus_conn_init(&trunk.conn, fd, BUS_ROLE_COMPOSITOR);
-	if (!net_relay_bus_valid(fd)) {
-		trunk_close("its bus is not a stream socket that refuses "
-		    "descriptors");
+	if ((why = vm_bus_open(&trunk.conn, fd, trunk_readable,
+	    &trunk.source)) != NULL)
+		trunk_close(why);
+}
+
+/* --- dev.vm's bus -------------------------------------------------------- */
+
+/*
+ * dev.vm is not a session either, as the trunk is not: its own
+ * connection and source, its bus handed once a boot over the sync
+ * channel (MON_SYNC_DEVVM).  Its devices' last states are devvm_usbs,
+ * F7's (wl_devvm.h); its bus closed, they are gone, as dev.vm is: the
+ * VMM halts on the hang-up, and the monitor says its devices are gone
+ * until power off.
+ */
+/* The lines a bus says of its devices; past them, one line and no more. */
+#define DEVVM_SAID	64
+
+static struct {
+	struct bus_conn		 conn;
+	int			 fd;		/* -1: none */
+	struct wl_event_source	*source;
+	bool			 ready;		/* its HELLO_ACK taken */
+	uint32_t		 mask;		/* its source's */
+	int			 said;		/* lines said of it */
+	struct devvm_usbs	 usbs;
+} devvm = { .fd = -1, .conn = { .fd = -1, .recv_fd = -1 } };
+
+static void
+devvm_close(const char *why)
+{
+	if (devvm.fd == -1)
 		return;
+	warnx("dev.vm: %s; its bus closed, its %zu device(s) gone", why,
+	    devvm.usbs.n);
+	if (devvm.source != NULL)
+		wl_event_source_remove(devvm.source);
+	devvm.source = NULL;
+	bus_conn_close(&devvm.conn);
+	(void)close(devvm.fd);
+	devvm.fd = -1;
+	devvm.ready = false;
+	devvm.said = 0;
+	devvm.usbs.n = 0;
+}
+
+/*
+ * The compositor never waits on dev.vm: what goes to it is queued
+ * (bus_conn_queue), its bus watched for room while bytes wait.  An AUTH
+ * the queue drops leaves its device unauthorized, said.  0, or -1 when
+ * the bus failed.  m NULL: what waits, sent.
+ */
+static int
+devvm_send(const struct bus_msg *m)
+{
+	uint32_t	mask = WL_EVENT_READABLE;
+	int		rv;
+
+	if (m != NULL && (rv = bus_conn_queue(&devvm.conn, m, -1)) != 0) {
+		if (rv == -1)
+			return (-1);
+		warnx("dev.vm: it does not read its bus; an AUTH of %s "
+		    "dropped", m->u.dev_auth.port);
 	}
-	if (bus_conn_set_nonblock(&trunk.conn) != 0 ||
-	    bus_conn_hello_send(&trunk.conn) != 0) {
-		trunk_close("its handshake could not start");
-		return;
+	if ((rv = bus_conn_flush(&devvm.conn)) == -1)
+		return (-1);
+	if (rv == 1)
+		mask |= WL_EVENT_WRITABLE;
+	if (mask != devvm.mask) {
+		wl_event_source_fd_update(devvm.source, mask);
+		devvm.mask = mask;
 	}
-	trunk.source = wl_event_loop_add_fd(
-	    wl_display_get_event_loop(session_dpy), fd, WL_EVENT_READABLE,
-	    trunk_readable, NULL);
-	if (trunk.source == NULL)
-		trunk_close("its bus could not be watched");
+	return (0);
+}
+
+/*
+ * One message from dev.vm: its HELLO_ACK first, at BUS_MINOR_DEV or
+ * more, then its devices' (devvm_take).  Anything else ends its bus.
+ * With allow_hotplug=1 a device that comes is let in, as the dom0's
+ * are: its AUTH on, once, at its arrival.  What changed is said,
+ * DEVVM_SAID lines a bus: a dev.vm that churns does not fill the log.
+ */
+static int
+devvm_msg(void *arg, struct bus_msg *msg)
+{
+	struct bus_msg	out;
+	char		line[96];
+	int		rv;
+
+	(void)arg;
+	if (!devvm.ready) {
+		if (msg->hdr.type != BUS_MSG_HELLO_ACK ||
+		    bus_conn_hello_take(&devvm.conn, msg) != 0 ||
+		    devvm.conn.peer_minor < BUS_MINOR_DEV)
+			return (-1);
+		devvm.ready = true;
+		return (0);
+	}
+	if ((rv = devvm_take(&devvm.usbs, msg, line, sizeof(line))) < 0)
+		return (-1);
+	if (line[0] != '\0' && devvm.said <= DEVVM_SAID) {
+		if (devvm.said++ < DEVVM_SAID)
+			warnx("dev.vm: %s", line);
+		else
+			warnx("dev.vm: %d lines of its devices said; no "
+			    "more", DEVVM_SAID);
+	}
+	if (rv == 2 && allow_hotplug && !msg->u.dev_usb.authorized) {
+		devvm_auth(&msg->u.dev_usb, 1, &out);
+		if (devvm_send(&out) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+static int
+devvm_readable(int fd, uint32_t mask, void *data)
+{
+	int	rv;
+
+	(void)fd;
+	(void)data;
+	if ((mask & WL_EVENT_WRITABLE) != 0 && devvm_send(NULL) != 0) {
+		devvm_close("its bus failed");
+		return (0);
+	}
+	rv = bus_burst(&devvm.conn, devvm_msg, NULL);
+	if (rv == -1)
+		devvm_close("sent what is not dev.vm's, or went");
+	else if (rv == 1 && (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
+		devvm_close(gone_why(mask));
+	return (0);
+}
+
+/* The monitor's DEVVM: dev.vm's bus, its HELLO sent as the trunk's is. */
+static void
+devvm_open(int fd)
+{
+	const char	*why;
+
+	devvm_close("given another bus");
+	devvm.fd = fd;
+	devvm.mask = WL_EVENT_READABLE;
+	if ((why = vm_bus_open(&devvm.conn, fd, devvm_readable,
+	    &devvm.source)) != NULL)
+		devvm_close(why);
 }
 
 /*
@@ -2824,6 +2981,10 @@ mon_sync_readable(int fd, uint32_t mask, void *data)
 		}
 		if (r.op == MON_SYNC_TRUNK) {
 			trunk_open(r.gen, pfd);
+			continue;
+		}
+		if (r.op == MON_SYNC_DEVVM) {
+			devvm_open(pfd);
 			continue;
 		}
 		if (r.op == MON_SYNC_SCREEN) {

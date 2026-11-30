@@ -59,6 +59,9 @@ mon_sync_comp_valid(const struct mon_sync_rec *r, int fd)
 		    r->tag <= UINT32_MAX && alert_dead((uint32_t)r->tag) &&
 		    alert_words((uint32_t)r->tag) != NULL && r->addr == 0 &&
 		    r->reach == 0);
+	if (r->op == MON_SYNC_DEVVM)
+		return (fd != -1 && r->gen == MON_SYNC_GEN_NONE && r->tag == 0 &&
+		    r->addr == 0 && r->reach == 0);
 	if (r->op == MON_SYNC_MARK) {
 		struct world_mark	m;
 

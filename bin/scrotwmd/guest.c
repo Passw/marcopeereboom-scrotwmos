@@ -65,6 +65,7 @@
 #include "kernel/osrelease.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_port.h"
+#include "lib/libsession/dev_agent.h"
 #include "lib/libsession/gfxvm_agent.h"
 #include "lib/libsession/gfxvm_jail.h"
 #include "lib/libsession/sysfs.h"		/* sys_line */
@@ -100,6 +101,7 @@
 #include <net/if_arp.h>
 
 #include <linux/capability.h>
+#include <linux/netlink.h>
 #include <linux/seccomp.h>
 #include <linux/module.h>
 
@@ -3485,33 +3487,47 @@ gfx_serve(int s, int exe)
  * The device VM's role (swm_dev=usb, which only -O
  * writes): its kernel held to what dev.vm is given -- no
  * modules, and no USB device authorized at its arrival on any of the
- * controllers' root hubs, read back from sysfs as 0 -- then each device
- * the controllers found said, none of them bound.  The policy is the root
- * monitor's; until it is carried here dev.vm binds nothing.  PID 1 reaps
- * and powers off on anything before it that fails.  No user, no share,
- * no compositor.
+ * controllers' root hubs, read back from sysfs as 0 -- then its bus, on
+ * which the compositor's handshake comes first, each device said
+ * (dev_agent.h) and each AUTH carried out.  The kernel's uevents are
+ * heard before the walk, so no device comes unsaid between them; one
+ * said twice the compositor takes as its state.  The policy is the
+ * dom0's: dev.vm binds nothing it was not told to.  PID 1 reaps, and
+ * powers off on anything that fails, the bus's end too.  No user, no
+ * share, no compositor of its own.
  */
 static void __attribute__((__noreturn__))
 guest_dev_usb(void)
 {
-	struct dirent	*e;
-	DIR		*d;
-	char		 p[PATH_MAX], v[16], pr[16], line[NAME_MAX + 64];
-	int		 hubs = 0, devs = 0, st;
+	static struct bus_msg	 in, out;
+	static char		 ev[8192];
+	struct sockaddr_nl	 sa;
+	struct bus_conn		 bus;
+	struct pollfd		 pfd[2];
+	struct dirent		*e;
+	DIR			*d;
+	socklen_t		 salen;
+	ssize_t			 n;
+	char			 p[PATH_MAX], v[16], line[96];
+	int			 hubs = 0, devs = 0, st, fd, ufd, rc;
 
 	if (access("/proc/modules", F_OK) == 0) {
 		guest_say("dev: a kernel with modules\n");
 		guest_halt(RB_POWER_OFF);
 	}
+	memset(&sa, 0, sizeof(sa));
+	sa.nl_family = AF_NETLINK;
+	sa.nl_groups = 1;			/* the kernel's uevent group */
 	if (mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
 	    MS_NOEXEC, NULL, 0555) != 0 ||
+	    (ufd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC,
+	    NETLINK_KOBJECT_UEVENT)) < 0 ||
+	    bind(ufd, (struct sockaddr *)&sa, sizeof(sa)) != 0 ||
 	    (d = opendir("/sys/bus/usb/devices")) == NULL) {
-		say_err("dev: /sys/bus/usb/devices", errno);
+		say_err("dev: /sys/bus/usb/devices and its uevents", errno);
 		guest_halt(RB_POWER_OFF);
 	}
 	while ((e = readdir(d)) != NULL) {
-		if (e->d_name[0] == '.' || strchr(e->d_name, ':') != NULL)
-			continue;
 		if (strncmp(e->d_name, "usb", 3) == 0) {
 			/* A root hub: its devices wait for dom0's word. */
 			if (snprintf(p, sizeof(p), "/sys/bus/usb/devices/%s",
@@ -3523,19 +3539,9 @@ guest_dev_usb(void)
 				guest_halt(RB_POWER_OFF);
 			}
 			hubs++;
-			continue;
-		}
-		if (snprintf(p, sizeof(p), "/sys/bus/usb/devices/%s",
-		    e->d_name) >= (int)sizeof(p) ||
-		    sys_line(p, "idVendor", v, sizeof(v)) != 0 ||
-		    sys_line(p, "idProduct", pr, sizeof(pr)) != 0)
-			continue;
-		(void)snprintf(line, sizeof(line), "dev: %s %s:%s, not bound\n",
-		    e->d_name, v, pr);
-		guest_say(line);
-		devs++;
+		} else if (sys_usb_port_ok(e->d_name))
+			devs++;
 	}
-	(void)closedir(d);
 	if (hubs == 0) {
 		guest_say("dev: no root hub\n");
 		guest_halt(RB_POWER_OFF);
@@ -3544,9 +3550,58 @@ guest_dev_usb(void)
 	(void)snprintf(line, sizeof(line), "dev: %d root hub(s), %d "
 	    "device(s), authorization off\n", hubs, devs);
 	guest_say(line);
-	for (;;)
-		if (waitpid(-1, &st, 0) < 0 && errno == ECHILD)
-			(void)pause();
+	if ((fd = open_wire()) < 0) {
+		guest_say("dev: no bus\n");
+		guest_halt(RB_POWER_OFF);
+	}
+	bus_port_wait(fd, VPORT_TRIES, TICK_MS);
+	bus_conn_init(&bus, fd, BUS_ROLE_SESSION);
+	if (bus_conn_handshake_server(&bus) != 0 ||
+	    bus.peer_minor < BUS_MINOR_DEV) {
+		guest_say("dev: no bus handshake\n");
+		guest_halt(RB_POWER_OFF);
+	}
+	rewinddir(d);
+	while ((e = readdir(d)) != NULL)
+		if (dev_agent_usb("/sys", e->d_name, &out) == 0 &&
+		    bus_conn_send(&bus, &out) != 0) {
+			guest_say("dev: the bus ended\n");
+			guest_halt(RB_POWER_OFF);
+		}
+	(void)closedir(d);
+	guest_say("dev: on the bus\n");
+	pfd[0].fd = fd;
+	pfd[1].fd = ufd;
+	for (;;) {
+		pfd[0].events = pfd[1].events = POLLIN;
+		pfd[0].revents = pfd[1].revents = 0;
+		if (poll(pfd, 2, 1000) < 0 && errno != EINTR) {
+			say_err("dev: poll", errno);
+			guest_halt(RB_POWER_OFF);
+		}
+		while (waitpid(-1, &st, WNOHANG) > 0)
+			continue;
+		/* The kernel's alone: a sender of its own is not. */
+		salen = sizeof(sa);
+		if (pfd[1].revents != 0 && (n = recvfrom(ufd, ev, sizeof(ev),
+		    MSG_DONTWAIT, (struct sockaddr *)&sa, &salen)) > 0 &&
+		    sa.nl_pid == 0 &&
+		    dev_agent_uevent("/sys", ev, (size_t)n, &out) == 1 &&
+		    bus_conn_send(&bus, &out) != 0)
+			break;
+		if (pfd[0].revents == 0)
+			continue;
+		if (bus_conn_recv(&bus, &in) != 0)
+			break;
+		if ((rc = dev_agent_msg("/sys", &in, &out, guest_say)) < 0) {
+			guest_say("dev: a message not dev.vm's\n");
+			guest_halt(RB_POWER_OFF);
+		}
+		if (rc == 1 && bus_conn_send(&bus, &out) != 0)
+			break;
+	}
+	guest_say("dev: the bus ended\n");
+	guest_halt(RB_POWER_OFF);
 }
 
 /*

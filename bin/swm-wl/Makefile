@@ -54,7 +54,7 @@ SRCS =		main.c stubs.c guru_set.c wl_answer.c \
 		wl_bar.c wl_clip.c wl_close.c wl_cursor.c wl_dmabuf.c \
 		wl_guru.c wl_fbuf.c \
 		wl_f1.c wl_f2.c wl_f3.c wl_f4.c wl_f5.c wl_f6.c \
-		wl_f7.c wl_f8.c wl_f9.c wl_f10.c wl_f11.c wl_f12.c \
+		wl_devvm.c wl_f7.c wl_f8.c wl_f9.c wl_f10.c wl_f11.c wl_f12.c \
 		wl_fchan.c wl_fscreen.c \
 		wl_import.c wl_layer.c wl_scene.c wl_screen.c \
 		wl_log.c wl_lock.c wl_menu.c wl_panel.c wl_session.c wl_xwayland.c

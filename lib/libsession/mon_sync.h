@@ -26,20 +26,21 @@
  * (MON_SYNC_DEADEND), the first of a boot; the net VM's port plan: the
  * monitor plans the ports, the compositor relays the plan on the trunk's bus
  * (net_relay.h) and what the agent answers back; the net VM's time,
- * compositor to monitor (MON_SYNC_TIME, net_time.h); and whether its uplink
- * holds a lease (MON_SYNC_UPLINK).  A dead end goes once, into a pair still
- * empty, before the monitor's loop (monitor_disk_alert), and the band takes
- * it as it is read.  Nothing is lost unseen: the monitor holds an ADD or a
- * DEL until there is room, and a TRUNK it cannot send restarts the trunk;
- * the compositor does not hold its answers: a READY or a DROPPED it cannot
- * send is lost, which the monitor's deadline (net_trunk_overdue) turns into
- * a restart, and a lost LOST, the trunk's halt on its bus's hang-up.  Fixed
- * records, one release, no version, over the switch's record transport
+ * compositor to monitor (MON_SYNC_TIME, net_time.h); whether its uplink holds
+ * a lease (MON_SYNC_UPLINK); and dev.vm's bus, once a boot (MON_SYNC_DEVVM),
+ * its devices' records the compositor's.  A dead end goes once, into a pair
+ * still empty, before the monitor's loop (monitor_disk_alert), and the band
+ * takes it as it is read.  Nothing is lost unseen: the monitor holds an
+ * ADD or a DEL until there is room, and a TRUNK it cannot send restarts the
+ * trunk; the compositor does not hold its answers: a READY or a DROPPED it
+ * cannot send is lost, which the monitor's deadline (net_trunk_overdue) turns
+ * into a restart, and a lost LOST, the trunk's halt on its bus's hang-up.
+ * Fixed records, one release, no version, over the switch's record transport
  * (net_rec_send, net_rec_recv in net_switch.h: never blocking; errno EAGAIN,
  * the peer gone, EPROTO).  Each of the net's records names the trunk's
- * generation, bumped at each start, each kill and each reap (net_trunk.h), so
- * nothing from one trunk is taken for the next's; a dead end is about no
- * trunk.
+ * generation, bumped at each start, each kill and each reap (net_trunk.h),
+ * so nothing from one trunk is taken for the next's; a dead end is about
+ * no trunk.
  */
 
 #include <stddef.h>
@@ -58,6 +59,7 @@
 #define MON_SYNC_SCREEN		9	/* M->C: tag the end, SCM_RIGHTS */
 #define MON_SYNC_MARK		10	/* M->C: tag the world's mark */
 #define MON_SYNC_UPLINK		11	/* C->M: tag the uplink's lease */
+#define MON_SYNC_DEVVM		12	/* M->C: dev.vm's bus end, SCM_RIGHTS */
 
 /* An UPLINK's tag: the net VM's uplink holds no lease, or one. */
 #define MON_SYNC_UPLINK_NONE	1
@@ -90,7 +92,8 @@ struct mon_sync_rec {
 	uint64_t	op;	/* MON_SYNC_*, never 0 */
 	/*
 	 * The net's ops: the trunk's generation, never 0 and never
-	 * MON_SYNC_GEN_NONE.  DEADEND, MARK: exactly MON_SYNC_GEN_NONE.
+	 * MON_SYNC_GEN_NONE.  DEADEND, MARK, DEVVM: exactly
+	 * MON_SYNC_GEN_NONE.
 	 */
 	uint64_t	gen;
 	/*
@@ -129,7 +132,8 @@ int	mon_sync_pair(int sv[2]);
  * same rule and a tag of MON_SYNC_SCREEN_BUS to _IMPORT; DEADEND with
  * gen MON_SYNC_GEN_NONE and a tag that is a dead end's code the table
  * has (alert.h), never above 32 bits; MARK with gen MON_SYNC_GEN_NONE,
- * no descriptor, and a tag a mark packs to; a tag 1..NET_SWITCH_PORTS where a
+ * no descriptor, and a tag a mark packs to; DEVVM with gen
+ * MON_SYNC_GEN_NONE and a descriptor; a tag 1..NET_SWITCH_PORTS where a
  * port is named; every field an op does not use 0.  And one the monitor
  * takes: READY, DROPPED, LOST, TIME of either op and any d, the net's
  * rules, never a descriptor, never a DEADEND.  1 or 0.

@@ -48,6 +48,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/dbus.c \
 	../../lib/libsession/net_tap.c \
 	../../lib/libsession/net_agent.c \
+	../../lib/libsession/dev_agent.c \
 	../../lib/libsession/gfxvm_agent.c \
 	../../lib/libsession/gfxvm_jail.c \
 	../../lib/libsession/net_rec.c \

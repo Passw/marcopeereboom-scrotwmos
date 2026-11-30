@@ -49,7 +49,7 @@ LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 MON_POINTS_SRCS = ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_fscreen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer \
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_fscreen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer $(B)/test_dev_agent \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub $(B)/test_mon_warm \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy $(B)/test_chromium_flags $(B)/test_chromium_lock \
@@ -1255,6 +1255,10 @@ $(B)/test_f7_detail: ../bin/swm-wl/wl_f7.c ../bin/swm-wl/wl_fscreen.c \
     ../bin/swm-wl/wl_f7.h ../bin/swm-wl/wl_fscreen.h \
     ../lib/libswm/safe_text.h
 
+# dev.vm's bus, both ends: its agent on a fake sysfs, the compositor's table.
+$(B)/test_dev_agent: ../bin/swm-wl/wl_devvm.c $(LIBSESSION) $(LIBBUS) \
+    $(LIBCOMPAT) ../lib/libsession/dev_agent.h ../bin/swm-wl/wl_devvm.h
+
 # The monitor's answers judged on now (wl_answer.c): its callers' rules.
 $(B)/test_wl_answer: ../bin/swm-wl/wl_answer.c $(LIBCOMPAT) \
     ../bin/swm-wl/wl_answer.h ../bin/swm-wl/wl_fscreen.h
@@ -2348,6 +2352,7 @@ SUITES = test_tally \
 	test_f7_detail \
 	test_f9_table \
 	test_wl_answer \
+	test_dev_agent \
 	test_mon_tm \
 	test_qz \
 	test_libtt \
@@ -3192,6 +3197,11 @@ $(OK)/test_f9_table: $(B)/test_f9_table | $(OK)
 $(OK)/test_wl_answer: $(B)/test_wl_answer | $(OK)
 	@echo "=== Running test_wl_answer ==="
 	@$(B)/test_wl_answer
+	@touch $@
+
+$(OK)/test_dev_agent: $(B)/test_dev_agent | $(OK)
+	@echo "=== Running test_dev_agent ==="
+	@$(B)/test_dev_agent
 	@touch $@
 
 $(OK)/test_panel_gate: $(B)/test_panel_gate | $(OK)
