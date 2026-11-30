@@ -96,6 +96,8 @@ static const char	prep_tail[] =
 	"    echo '/usr/local/libexec/swmseed grow' >> /etc/rc.securelevel\n"
 	"printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication "
 	    "no\\n' >> /etc/ssh/sshd_config\n"
+	"printf '%s' '" SSHD_NO_RSA "' >> /etc/ssh/sshd_config\n"
+	"printf '%s' '" SSH_NO_RSA "' >> /etc/ssh/ssh_config\n"
 	"echo https://cdn.openbsd.org/pub/OpenBSD > /etc/installurl\n"
 	"# the build's user net's resolver, resolvd's: no guest's; resolvd\n"
 	"# stopped first, so it writes it back no more this boot\n"
@@ -559,6 +561,7 @@ prep(const struct vmo_fw *fw, const char *w)
 	    "exec \"$0\" \"$@\" 2>/dev/null", "ssh", "-F", "/dev/null",
 	    "-i", key, "-p", ps,
 	    "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o",
+	    "HostKeyAlgorithms=ssh-ed25519", "-o",
 	    "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o",
 	    "LogLevel=QUIET", "root@127.0.0.1", "sh", "-s", NULL };
 	time_t		 t0;

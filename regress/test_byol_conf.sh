@@ -28,8 +28,10 @@
 # an edited file's too, said, a continued line whole.  The kernel's
 # command line: rootflags=prjquota added once, said, to a rootflags
 # word's options; one with a project quota left.  /etc/shells: loksh by
-# both its paths when the root has it, the lines kept.  Nothing else is
-# said.
+# both its paths when the root has it, the lines kept.  sshd: no RSA,
+# its own file, when the root has sshd; its run, Void's, the host key
+# Ed25519 alone, kept through updates.  ssh, the client: no RSA, its
+# file included first.  Nothing else is said.
 
 set -u
 
@@ -37,7 +39,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=36
+PLAN=45
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -307,5 +309,105 @@ root_new
 update && [ ! -e "$S" ] &&
     pass "shells: no loksh, none written" ||
     { cat "$W/out"; fail "shells: written with no loksh"; }
+
+# sshd: no RSA, its own file in sshd_config.d when the root has sshd,
+# unsaid; none with no sshd.
+D="$R/etc/ssh/sshd_config.d/10-scrotwmos.conf"
+# The key exchange both files name, post-quantum first.
+KEX='KexAlgorithms sntrup761x25519-sha512'
+KEX="$KEX,sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256"
+KEX="$KEX,curve25519-sha256,curve25519-sha256@libssh.org"
+root_new
+mkdir -p "$R/usr/bin"
+: > "$R/usr/bin/sshd"
+update && [ ! -s "$W/out" ] &&
+    grep -qxF 'HostKey /etc/ssh/ssh_host_ed25519_key' "$D" &&
+    grep -qxF 'PubkeyAcceptedAlgorithms -*rsa*' "$D" &&
+    grep -qxF 'CASignatureAlgorithms -*rsa*' "$D" &&
+    grep -qxF "$KEX" "$D" &&
+    [ "$(grep -c rsa "$D")" = 3 ] && ! grep -q '^HostKey .*rsa' "$D" &&
+    pass "sshd: Ed25519 host key alone, no RSA taken, unsaid" ||
+    { cat "$W/out" "$D"; fail "sshd: no RSA"; }
+# Its service's run, Void's, kept through an update of openssh: on a
+# scratch directory for /etc/ssh, every host key but Ed25519 removed,
+# Ed25519's kept, made when it is not there.
+root_new
+mkdir -p "$R/usr/bin" "$R/etc/sv/sshd"
+: > "$R/usr/bin/sshd"
+echo 'package run' > "$R/etc/sv/sshd/run"
+update && [ -x "$R/etc/sv/sshd/run" ] &&
+    grep -qx 'preserve=/etc/sv/sshd/run' \
+    "$R/etc/xbps.d/10-scrotwmos-sshd.conf" &&
+    ! grep -q 'ssh-keygen -A' "$R/etc/sv/sshd/run" &&
+    pass "sshd: its run written, kept through updates (preserve)" ||
+    { cat "$W/out"; fail "sshd: its run"; }
+K="$W/etc-ssh"
+mkdir -p "$K"
+for t in rsa ecdsa dsa mldsa44_ed25519 ed25519; do
+	echo "$t" > "$K/ssh_host_${t}_key"
+	echo "$t" > "$K/ssh_host_${t}_key.pub"
+done
+sed -e "s|/etc/ssh|$K|g" -e 's|^exec /usr/bin/sshd.*|exit 0|' \
+    "$R/etc/sv/sshd/run" > "$W/run"
+(cd "$W" && sh ./run) > /dev/null 2>&1 &&
+    [ "$(cd "$K" && ls | tr '\n' ' ')" = \
+    "ssh_host_ed25519_key ssh_host_ed25519_key.pub " ] &&
+    [ "$(cat "$K/ssh_host_ed25519_key")" = ed25519 ] &&
+    pass "sshd's run: every host key but Ed25519 removed, it kept" ||
+    { ls "$K"; fail "sshd's run: the keys left"; }
+# ssh-keygen a stand-in on PATH (a test host need not have openssh):
+# its arguments said, the key and its .pub made where -f names.
+mkdir -p "$W/bin"
+cat > "$W/bin/ssh-keygen" <<'EOF'
+#!/bin/sh
+echo "$*" >> "${0%/bin/*}/keygen.args"
+while [ $# -gt 1 ]; do [ "$1" = -f ] && f=$2; shift; done
+echo key > "$f" && echo pub > "$f.pub"
+EOF
+chmod 755 "$W/bin/ssh-keygen"
+rm -f "$K"/* "$W/keygen.args"
+(cd "$W" && PATH="$W/bin:$PATH" sh ./run) > /dev/null 2>&1 &&
+    [ "$(cat "$W/keygen.args")" = \
+    "-q -t ed25519 -N  -f $K/ssh_host_ed25519_key" ] &&
+    [ "$(cd "$K" && ls | tr '\n' ' ')" = \
+    "ssh_host_ed25519_key ssh_host_ed25519_key.pub " ] &&
+    pass "sshd's run: no key, an Ed25519 one made, no other" ||
+    { ls "$K"; fail "sshd's run: no key made"; }
+root_new
+update && [ ! -e "$D" ] &&
+    pass "sshd: no sshd, none written" ||
+    { cat "$W/out"; fail "sshd: written with no sshd"; }
+
+# ssh, the client: no RSA, its own file in ssh_config.d, and the Include
+# of it first in ssh_config, once, the file's lines kept; none with no
+# ssh.
+C="$R/etc/ssh/ssh_config"
+I='Include /etc/ssh/ssh_config.d/*.conf'
+root_new
+mkdir -p "$R/usr/bin" "$R/etc/ssh"
+: > "$R/usr/bin/ssh"
+printf '#   Host *\n#   Port 22\n' > "$C"
+update && [ ! -s "$W/out" ] &&
+    grep -qxF 'HostKeyAlgorithms -*rsa*' \
+    "$R/etc/ssh/ssh_config.d/10-scrotwmos.conf" &&
+    grep -qxF "$KEX" \
+    "$R/etc/ssh/ssh_config.d/10-scrotwmos.conf" &&
+    [ "$(cat "$C")" = "$(printf '%s\n#   Host *\n#   Port 22' "$I")" ] &&
+    pass "ssh: no RSA, its Include first, the lines kept, unsaid" ||
+    { cat "$W/out" "$C"; fail "ssh: no RSA"; }
+_s=$(sha "$C")
+update && [ "$(sha "$C")" = "$_s" ] &&
+    [ "$(grep -cxF "$I" "$C")" = 1 ] &&
+    pass "ssh: a second update adds no Include" ||
+    { cat "$C"; fail "ssh: Include again"; }
+printf '# a user'"'"'s\n  %s\nHost x\n' "$I" > "$C"
+_s=$(sha "$C")
+update && [ "$(sha "$C")" = "$_s" ] &&
+    pass "ssh: an Include there already, the file left" ||
+    { cat "$C"; fail "ssh: an Include there already"; }
+root_new
+update && [ ! -e "$R/etc/ssh/ssh_config.d" ] && [ ! -e "$C" ] &&
+    pass "ssh: no ssh, none written" ||
+    { cat "$W/out"; fail "ssh: written with no ssh"; }
 
 tally_done

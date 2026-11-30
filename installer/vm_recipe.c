@@ -167,9 +167,15 @@ static const char	ks_sshd[] =
 	"PasswordAuthentication no\n"
 	"KbdInteractiveAuthentication no\n"
 	"PermitRootLogin no\n"
+	SSHD_NO_RSA
+	VMI_EOF "\n"
+	"cat > /etc/ssh/ssh_config.d/10-swm.conf <<'" VMI_EOF "'\n"
+	SSH_NO_RSA
 	VMI_EOF "\n"
 	"systemctl enable swmseed.service swmseed-update.service "
 	    "sshd.service chronyd.service serial-getty@hvc0.service\n"
+	"systemctl mask sshd-keygen@rsa.service "
+	    "sshd-keygen@ecdsa.service\n"
 	"rm -f /etc/ssh/ssh_host_*\n"
 	": > /etc/machine-id\n"
 	"rpm -q gpg-pubkey > /dev/hvc0\n"

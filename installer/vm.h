@@ -44,6 +44,69 @@
 #define VM_RECIPES	"/usr/lib/scrotwmos/vm/recipes"	/* sizes/<size>.yaml */
 #define VM_RECIPES_ETC	"/etc/scrotwmos/vm/recipes"	/* the user's, first */
 #define VM_IMAGE_MAX	64			/* an image's name */
+
+/*
+ * The key exchange, sshd's and the client's: post-quantum first, the
+ * hybrids of Streamlined NTRU Prime and then ML-KEM, each with X25519;
+ * then X25519 alone for a peer with neither.  Named, not left to the
+ * OS's defaults: a crypto policy can leave the post-quantum ones out.
+ * Each name is one the OpenSSH of every image knows (Void's, Fedora
+ * 45's, OpenBSD 8.0's); one it does not know makes sshd refuse its
+ * config.
+ */
+#define SSH_KEX								\
+	"KexAlgorithms sntrup761x25519-sha512,"				\
+	    "sntrup761x25519-sha512@openssh.com,mlkem768x25519-sha256,"	\
+	    "curve25519-sha256,curve25519-sha256@libssh.org\n"
+
+/*
+ * sshd with no RSA, on the box (fill's root_sshd) and in each VM image
+ * (Void's, Fedora's, OpenBSD's): the host key Ed25519 alone, and no
+ * RSA key or signature taken from a user, a host or a CA.  A broken RSA
+ * then lets no one stand in for the host or for a user.
+ */
+#define SSHD_NO_RSA							\
+	"HostKey /etc/ssh/ssh_host_ed25519_key\n"			\
+	"PubkeyAcceptedAlgorithms -*rsa*\n"				\
+	"HostbasedAcceptedAlgorithms -*rsa*\n"				\
+	"CASignatureAlgorithms -*rsa*\n"				\
+	SSH_KEX
+/*
+ * Void's sshd service, the host key Ed25519 alone: each other host key
+ * removed at its start, the Ed25519 one made when it is not there, in
+ * place of the package's ssh-keygen -A, which makes RSA and ECDSA ones
+ * too.  SSHD_PRESERVE keeps it through an update of openssh, whose file
+ * it is (not a conf file: an update writes it again).
+ */
+#define SSHD_RUN							\
+	"#!/bin/sh\n"							\
+	"# scrotwmos: the host key Ed25519 alone (swmtool).\n"		\
+	"exec 2>&1\n"							\
+	"for k in /etc/ssh/ssh_host_*_key; do\n"			\
+	"\tcase $k in */ssh_host_ed25519_key) ;;\n"			\
+	"\t*) rm -f \"$k\" \"$k.pub\" ;; esac\n"			\
+	"done\n"							\
+	"[ -s /etc/ssh/ssh_host_ed25519_key ] ||\n"			\
+	"    ssh-keygen -q -t ed25519 -N '' "				\
+	    "-f /etc/ssh/ssh_host_ed25519_key\n"			\
+	"[ -r conf ] && . ./conf\n"					\
+	"exec /usr/bin/sshd -D $OPTS\n"
+#define SSHD_PRESERVE							\
+	"# scrotwmos: its sshd service, the host key Ed25519 alone.\n"	\
+	"preserve=/etc/sv/sshd/run\n"
+/*
+ * ssh, the client, with no RSA: no RSA host key taken from a server, no
+ * RSA key of its own offered, no RSA CA, so a broken RSA lets no server
+ * stand in for another, on its first contact too.  On the box and in
+ * Void's images, ssh_config.d's file (fill_ssh_client); in Fedora's,
+ * there too; in OpenBSD's, at the end of ssh_config, whose lines are
+ * all comments.
+ */
+#define SSH_NO_RSA							\
+	"HostKeyAlgorithms -*rsa*\n"					\
+	"PubkeyAcceptedAlgorithms -*rsa*\n"				\
+	"CASignatureAlgorithms -*rsa*\n"				\
+	SSH_KEX
 #define VM_USER		"vm"	/* none made: an old box's VM files' owner */
 #define VM_NAME_MAX	32
 #define VM_CONF_MAX	65536			/* a YAML's bytes */

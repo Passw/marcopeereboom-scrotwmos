@@ -105,6 +105,7 @@
 
 #include "installer/appliance.h"
 #include "installer/ct.h"		/* VM_STOP_WAIT_S, CT_USER */
+#include "installer/vm.h"		/* SSHD_NO_RSA */
 #include "lib/libdigest/sha256.h"
 #include "lib/libkeys/keys.h"		/* KEYS_BYOL_TPM_ARG */
 #include "lib/libsession/beneath.h"
@@ -162,6 +163,7 @@ static const char *const	byol_base[] = {
 
 static int	copy_tree(const char *, const char *, uid_t);
 static int	root_shells(int);
+static int	root_sshd(int);
 
 /* The locale a world's image names its default. */
 #define FILL_LOCALE		"en_US.UTF-8"
@@ -2470,7 +2472,8 @@ fill_byol_update(int argc, char **argv)
 	    byol_scripts(rootfd, user, keyboard) == 0 &&
 	    byol_conf_update(rootfd) == 0 &&
 	    byol_cmdline(rootfd) == 0 &&
-	    root_shells(rootfd) == 0 &&
+	    root_shells(rootfd) == 0 && root_sshd(rootfd) == 0 &&
+	    fill_ssh_client(rootfd) == 0 &&
 	    byol_tree(rootfd, argv[2], argv[1]) == 0)
 		rc = 0;
 	free(run);
@@ -4052,7 +4055,8 @@ fill_byol(int argc, char **argv)
 	/* The locale enabled: the plan's xbps-reconfigure generates it. */
 	if (root_locale(rootfd, answer_lang(keyboard)) == 0 &&
 	    root_desktop(rootfd, fill_font_px("/sys")) == 0 &&
-	    root_shells(rootfd) == 0 &&
+	    root_shells(rootfd) == 0 && root_sshd(rootfd) == 0 &&
+	    fill_ssh_client(rootfd) == 0 &&
 	    fill_byol_files(rootfd, mnt, user, keyboard, tree, serial) == 0)
 		rc = 0;
 	(void)close(rootfd);
@@ -4146,6 +4150,115 @@ done:
 	return (rc);
 }
 
+/*
+ * sshd with no RSA (SSHD_NO_RSA), when the root has sshd: its own file
+ * in sshd_config.d, which Void's sshd_config includes before its own
+ * lines, so a later line there takes no effect.  Written each time; no
+ * sshd, nothing written.
+ */
+static int
+root_sshd(int rootfd)
+{
+	static const char	conf[] = "# scrotwmos: no RSA, the host key "
+	    "Ed25519 alone (swmtool fill).\n" SSHD_NO_RSA;
+	int			d, rc;
+
+	if (faccessat(rootfd, "usr/bin/sshd", F_OK, 0) != 0)
+		return (0);
+	if (dirs_in(rootfd, "etc/ssh/sshd_config.d") != 0 ||
+	    (d = dir_in(rootfd, "etc/ssh/sshd_config.d")) < 0) {
+		warn("etc/ssh/sshd_config.d in image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "10-scrotwmos.conf", conf, sizeof(conf) - 1,
+	    0644);
+	(void)close(d);
+	if (rc != 0)
+		return (-1);
+	/* Its service, Void's: the host key Ed25519 alone, kept. */
+	if ((d = dir_in(rootfd, "etc/sv/sshd")) < 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("etc/sv/sshd in image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "run", SSHD_RUN, sizeof(SSHD_RUN) - 1, 0755);
+	(void)close(d);
+	if (rc != 0)
+		return (-1);
+	if (dirs_in(rootfd, "etc/xbps.d") != 0 ||
+	    (d = dir_in(rootfd, "etc/xbps.d")) < 0) {
+		warn("etc/xbps.d in image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "10-scrotwmos-sshd.conf", SSHD_PRESERVE,
+	    sizeof(SSHD_PRESERVE) - 1, 0644);
+	(void)close(d);
+	return (rc);
+}
+
+/*
+ * The Include goes first in ssh_config, before any line of its own: ssh
+ * takes a key's first value, and a Host line ends the global part.
+ */
+int
+fill_ssh_client(int rootfd)
+{
+	static const char	conf[] = "# scrotwmos: no RSA (swmtool fill).\n"
+	    SSH_NO_RSA;
+	static const char	inc[] = "Include /etc/ssh/ssh_config.d/*.conf";
+	char			*in, *out = NULL, *line, *next;
+	size_t			 inlen, outlen = 0;
+	FILE			*f;
+	int			 d, found = 0, rc = -1;
+
+	if (faccessat(rootfd, "usr/bin/ssh", F_OK, 0) != 0)
+		return (0);
+	if (dirs_in(rootfd, "etc/ssh/ssh_config.d") != 0 ||
+	    (d = dir_in(rootfd, "etc/ssh/ssh_config.d")) < 0) {
+		warn("etc/ssh/ssh_config.d in image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "10-scrotwmos.conf", conf, sizeof(conf) - 1,
+	    0644);
+	(void)close(d);
+	if (rc != 0)
+		return (-1);
+	rc = -1;
+	if ((d = dir_in(rootfd, "etc/ssh")) < 0) {
+		warn("etc/ssh in image");
+		return (-1);
+	}
+	if ((in = read_at(d, "ssh_config", &inlen)) == NULL) {
+		(void)close(d);
+		return (-1);
+	}
+	if ((f = open_memstream(&out, &outlen)) == NULL) {
+		warn("open_memstream");
+		goto done;
+	}
+	fprintf(f, "%s\n", inc);
+	for (line = in; *line != '\0'; line = next) {
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = '\0';
+		else
+			next = line + strlen(line);
+		if (strcmp(line + strspn(line, " \t"), inc) == 0)
+			found = 1;
+		fprintf(f, "%s\n", line);
+	}
+	if (fclose(f) != 0) {
+		warn("fclose");
+		goto done;
+	}
+	rc = found ? 0 : fill_file_at(d, "ssh_config", out, outlen, 0644);
+done:
+	(void)close(d);
+	free(out);
+	free(in);
+	return (rc);
+}
+
 int
 fill_root_files(int rootfd, const char *mnt, const char *own,
     const char *kernels, const char *session, const char *lang, int home,
@@ -4158,7 +4271,8 @@ fill_root_files(int rootfd, const char *mnt, const char *own,
 	    root_desktop(rootfd, px) != 0 ||
 	    root_dark(rootfd, dark, px) != 0 ||
 	    root_prompt(rootfd, session) != 0 ||
-	    root_shells(rootfd) != 0 ||
+	    root_shells(rootfd) != 0 || root_sshd(rootfd) != 0 ||
+	    fill_ssh_client(rootfd) != 0 ||
 	    root_session(rootfd, mnt, own, kernels, session, home,
 	    rescue) != 0)
 		return (-1);

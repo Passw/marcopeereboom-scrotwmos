@@ -43,7 +43,7 @@ SWMTOOL="${1:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 VM_SEED="${2:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=29
+PLAN=31
 GRUB=/usr/lib/grub/i386-pc
 KVER=9.9.9_1
 
@@ -137,6 +137,9 @@ EOF
 mkdir -p "$W/d/linux/boot"
 echo kernel > "$W/d/linux/boot/vmlinuz-$KVER"
 echo initrd > "$W/d/linux/boot/initramfs-$KVER.img"
+# openssh's client, as Void's has it: the image's ssh_config is filled for it.
+mkdir -p "$W/d/openssh/usr/bin"
+: > "$W/d/openssh/usr/bin/ssh"
 for _p in base-minimal linux openssh dhcpcd opendoas openntpd \
     e2fsprogs acpid iproute2; do
 	pkg "$_p"
@@ -254,8 +257,25 @@ dbg "cat /etc/doas.conf" | grep -qx "permit persist :wheel" &&
     grep -qx "PermitRootLogin no" "$W/sshd" &&
     grep -qx "PasswordAuthentication no" "$W/sshd" &&
     grep -qx "AuthenticationMethods publickey" "$W/sshd" &&
-    pass "doas: wheel's, its password; sshd: keys alone" ||
+    grep -qxF "HostKey /etc/ssh/ssh_host_ed25519_key" "$W/sshd" &&
+    grep -qxF "PubkeyAcceptedAlgorithms -*rsa*" "$W/sshd" &&
+    grep -q "^KexAlgorithms sntrup761x25519-sha512," "$W/sshd" &&
+    pass "doas: wheel's, its password; sshd: keys alone, no RSA" ||
     fail "doas, sshd"
+dbg "cat /etc/sv/sshd/run" > "$W/sshd-run" &&
+    grep -q 'ssh-keygen -q -t ed25519' "$W/sshd-run" &&
+    ! grep -q 'ssh-keygen -A' "$W/sshd-run" &&
+    dbg "cat /etc/xbps.d/10-swm-sshd.conf" |
+    grep -qx 'preserve=/etc/sv/sshd/run' &&
+    pass "sshd's run: the host key Ed25519 alone, kept through updates" ||
+    fail "sshd's run" "$(cat "$W/sshd-run")"
+dbg "cat /etc/ssh/ssh_config.d/10-scrotwmos.conf" > "$W/ssh" &&
+    grep -qxF 'HostKeyAlgorithms -*rsa*' "$W/ssh" &&
+    grep -q '^KexAlgorithms sntrup761x25519-sha512,' "$W/ssh" &&
+    [ "$(dbg "cat /etc/ssh/ssh_config" | head -1)" = \
+    'Include /etc/ssh/ssh_config.d/*.conf' ] &&
+    pass "ssh: no RSA, its file included first in ssh_config" ||
+    fail "ssh: no RSA" "$(dbg "cat /etc/ssh/ssh_config" | head -3)"
 # The seed by rc.local, which the image's stage 2 runs before
 # runsvdir: sshd and dhcpcd as runit starts them, no sshd conf; no
 # loop in any script of the image's, swmseed's grow, dhcpcd's conf,

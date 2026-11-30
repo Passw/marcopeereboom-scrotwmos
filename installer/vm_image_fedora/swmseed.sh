@@ -255,7 +255,9 @@ case $id in
 		say "id: too long"
 	elif [ "$id" != "$(cat "$STATE/id" 2>/dev/null)" ]; then
 		rm -f "$R"/etc/ssh/ssh_host_*
-		ssh-keygen -A ${R:+-f "$R"} || say "ssh host keys: not made"
+		ssh-keygen -q -t ed25519 -N "" \
+		    -f "$R/etc/ssh/ssh_host_ed25519_key" ||
+		    say "ssh host key: not made"
 		[ -n "$R" ] || umount /etc/machine-id 2>/dev/null
 		rm -f "$R/etc/machine-id"
 		systemd-machine-id-setup ${R:+--root="$R"} >/dev/null ||

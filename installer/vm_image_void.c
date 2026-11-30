@@ -158,7 +158,8 @@ static const char	img_sshd[] =
     "PubkeyAuthentication yes\n"
     "PasswordAuthentication no\n"
     "KbdInteractiveAuthentication no\n"
-    "AuthenticationMethods publickey\n";
+    "AuthenticationMethods publickey\n"
+    SSHD_NO_RSA;
 
 /* dhcpcd with swmseed's conf when the VM has a NIC on a bridge. */
 static const char	img_dhcpcd_conf[] =
@@ -240,7 +241,8 @@ static const char	img_seed[] =
 	"was=$(cat \"$lib/id\" 2>/dev/null)\n"
 	"if [ -n \"$id\" ] && [ \"$id\" != \"$was\" ]; then\n"
 	"\trm -f \"$R\"/etc/ssh/ssh_host_*\n"
-	"\tssh-keygen -A ${R:+-f \"$R\"} > /dev/null\n"
+	"\tssh-keygen -q -t ed25519 -N '' \\\n"
+	"\t    -f \"$R/etc/ssh/ssh_host_ed25519_key\"\n"
 	"\tnewid\n"
 	"\tprintf '%s\\n' \"$id\" > \"$lib/id\"\n"
 	"\tsay \"id $id: new host keys, machine-id\"\n"
@@ -634,6 +636,9 @@ img_userland(const struct img *im, int fd, const char *const services[],
 	if (img_file(fd, "etc/hostname", "void\n", 0644) != 0 ||
 	    img_file(fd, "etc/rc.local", img_seed, 0755) != 0 ||
 	    img_file(fd, "etc/sv/dhcpcd/conf", img_dhcpcd_conf, 0644) != 0 ||
+	    img_file(fd, "etc/sv/sshd/run", SSHD_RUN, 0755) != 0 ||
+	    img_file(fd, "etc/xbps.d/10-swm-sshd.conf", SSHD_PRESERVE,
+	    0644) != 0 ||
 	    img_file(fd, "etc/ssh/sshd_config.d/10-swm-vm.conf", img_sshd,
 	    0644) != 0 ||
 	    img_file(fd, "etc/doas.conf", img_doas, 0400) != 0)
@@ -646,7 +651,8 @@ img_userland(const struct img *im, int fd, const char *const services[],
 		    buf) != 0)
 			return (-1);
 	}
-	if (img_scan(fd, "etc/ssh", "ssh_host_", NULL, 0) != 0 ||
+	if (fill_ssh_client(fd) != 0 ||
+	    img_scan(fd, "etc/ssh", "ssh_host_", NULL, 0) != 0 ||
 	    img_scan(fd, "etc", "machine-id", NULL, 0) != 0)
 		return (-1);
 	return (run_tool("usermod", av, NULL) != 0 ? -1 : 0);

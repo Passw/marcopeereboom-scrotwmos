@@ -305,8 +305,9 @@ case $id in
 		say "id: too long"
 	elif [ "$id" != "$old" ]; then
 		rm -f "$R"/etc/ssh/ssh_host_*
-		ssh-keygen -A ${R:+-f "$R"} >/dev/null ||
-		    say "ssh host keys: not made"
+		ssh-keygen -q -t ed25519 -N "" \
+		    -f "$R/etc/ssh/ssh_host_ed25519_key" ||
+		    say "ssh host key: not made"
 		dd if=/dev/random of="$R/etc/random.seed" bs=512 count=1 \
 		    2>/dev/null && chmod 0600 "$R/etc/random.seed" ||
 		    say "random.seed: not made"

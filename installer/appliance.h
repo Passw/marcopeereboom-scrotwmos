@@ -578,6 +578,13 @@ int	fill_root_files(int rootfd, const char *mnt, const char *own,
 int	fill_file_at(int dirfd, const char *name, const void *buf, size_t len,
 	    mode_t mode);
 /*
+ * ssh, the client, with no RSA (SSH_NO_RSA) in the root rootfd when it
+ * has ssh: etc/ssh/ssh_config.d/10-scrotwmos.conf, and an Include of
+ * ssh_config.d added to etc/ssh/ssh_config when it has none (Void's
+ * has none).  0, or -1 said.
+ */
+int	fill_ssh_client(int rootfd);
+/*
  * name in the directory dirfd, opened with flags (O_APPEND, O_CREAT and
  * mode too) never via a link and never blocking (a FIFO a package laid
  * there fails, it does not hang), and it must be a regular file.  The

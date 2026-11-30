@@ -115,8 +115,14 @@ test_ks(void)
 		"--append=\"console=tty0 console=hvc0\"",
 		"PasswordAuthentication no\n",
 		"KbdInteractiveAuthentication no\n", "PermitRootLogin no\n",
+		"HostKey /etc/ssh/ssh_host_ed25519_key\n",
+		"PubkeyAcceptedAlgorithms -*rsa*\n",
+		"HostKeyAlgorithms -*rsa*\n",
+		"KexAlgorithms sntrup761x25519-sha512,",
 		"serial-getty@hvc0.service", "swmseed.service",
 		"swmseed-update.service", "rm -f /etc/ssh/ssh_host_*\n",
+		"systemctl mask sshd-keygen@rsa.service "
+		    "sshd-keygen@ecdsa.service\n",
 		"rpm -q gpg-pubkey > /dev/hvc0\n",
 		"printf '" VMI_DONE "\\n' > /dev/hvc0\n%end\n"
 	};
