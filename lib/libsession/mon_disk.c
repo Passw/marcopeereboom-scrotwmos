@@ -53,6 +53,8 @@ _Static_assert(SWMDATA_DEV_SYSTEM == HELPER_DEV_SYSTEM &&
 
 /* A VMM's slot answers this soon, a sync of what it holds counted. */
 #define HOT_WAIT_MS	10000
+/* XFS's least, 300 MiB (mkfs.xfs refuses less), past the tag, sectors. */
+#define HOT_MIN_SECTORS	((300ULL << 20) / 512 + KEYS_MEMBER_TAG_LEN / 512)
 
 void
 mon_disk_init(struct mon_disk *md)
@@ -150,9 +152,11 @@ hot_ask(int vmm, uint32_t op, int fd, int wait)
  * against its record's.  Only this world writes a tag, so a count past
  * its record's is ours (a give cut off between the two, or this world
  * brought back on another box, its records left behind) and catches the
- * record up; no record, the same.  Below it, an older copy: neither
- * offered nor erased, why says.  NULL when it is held (mounted, a mapper
- * on it: never for hot-plug) or no slot is free.
+ * record up; no record, the same, its file system taken as made (only a
+ * record says one is due, so none is ever made over a disk's data).
+ * Below it, an older copy: neither offered nor erased, why says.  NULL
+ * when it is held (mounted, a mapper on it: never for hot-plug) or no
+ * slot is free.
  */
 static struct mon_hot *
 hot_probe(struct mon_disk *md, const char *name, uint64_t seq)
@@ -162,7 +166,7 @@ hot_probe(struct mon_disk *md, const char *name, uint64_t seq)
 	char		 dev[sizeof("/dev/") + HELPER_DEV_NAME];
 	uint8_t		 tag[KEYS_MEMBER_TAG_LEN];
 	uint64_t	 gen;
-	int		 fd, opened, rc, ok = 0;
+	int		 fd, opened, rc, made, ok = 0;
 
 	if ((e = hot_find(md, "")) == NULL ||
 	    disk_state(name, "/sys/block", "/proc/self/mounts", &why) ==
@@ -174,9 +178,9 @@ hot_probe(struct mon_disk *md, const char *name, uint64_t seq)
 	opened = pread(fd, tag, sizeof(tag), 0) == (ssize_t)sizeof(tag) &&
 	    monitor_keys_hot_open(tag, &e->h) == 0;
 	if (opened && (rc = monitor_keys_hot_rec(md->hot_dir, e->h.id,
-	    &gen)) >= 0 && e->h.gen >= gen)
+	    &gen, &made)) >= 0 && e->h.gen >= gen)
 		ok = (rc == 0 && e->h.gen == gen) ||
-		    monitor_keys_hot_put(md->hot_dir, &e->h) == 0;
+		    monitor_keys_hot_put(md->hot_dir, &e->h, made) == 0;
 	(void)close(fd);
 	explicit_bzero(tag, sizeof(tag));
 	if (!ok)
@@ -184,6 +188,7 @@ hot_probe(struct mon_disk *md, const char *name, uint64_t seq)
 	(void)strlcpy(e->name, name, sizeof(e->name));
 	e->seq = seq;
 	e->ours = ok;
+	e->made = !ok || made;
 	e->state = ok ? HELPER_HOT_YOURS : opened ? HELPER_HOT_NO :
 	    HELPER_HOT_OTHER;
 	return (e);
@@ -204,7 +209,8 @@ hot_count_up(struct mon_disk *md, struct mon_hot *e, int fd)
 	h.gen++;
 	ok = monitor_keys_hot_seal(&h, tag) == 0 &&
 	    pwrite(fd, tag, sizeof(tag), 0) == (ssize_t)sizeof(tag) &&
-	    fsync(fd) == 0 && monitor_keys_hot_put(md->hot_dir, &h) == 0;
+	    fsync(fd) == 0 && monitor_keys_hot_put(md->hot_dir, &h,
+	    e->made) == 0;
 	explicit_bzero(tag, sizeof(tag));
 	if (ok)
 		e->h = h;
@@ -345,6 +351,9 @@ mon_disk_add(struct mon_disk *md, const struct swmdata *sd, const char *name,
 		    e->seq != seq || e->state != HELPER_HOT_OTHER ||
 		    hot_is_place(md, name))
 			return ("it is in use, or not the disk shown");
+		(void)snprintf(dir, sizeof(dir), "/sys/block/%s", name);
+		if (sys_num(dir, "size", 0) < HOT_MIN_SECTORS)
+			return ("smaller than 300 megabytes");
 	} else if (swmdata_may_add(sd, name, why, sizeof(why)) !=
 	    SWMDATA_DEV_NEW)
 		return (why[0] != '\0' ? why : "this machine's own disk");
@@ -442,8 +451,11 @@ mon_disk_reaped(struct mon_disk *md, struct swmdata *sd, const char *mnt,
 		swmdata_add_undo(md->disk);	/* a child cut off after it */
 		rc = -1;
 	} else if (hot) {
-		/* The record its count's commit: none, no tag either. */
-		rc = monitor_keys_hot_put(md->hot_dir, &md->h);
+		/*
+		 * The record its count's commit: none, no tag either.  Its
+		 * file system is due: the guest makes it at its first give.
+		 */
+		rc = monitor_keys_hot_put(md->hot_dir, &md->h, 0);
 		if (rc != 0) {
 			(void)strlcpy(md->st.why, "it was not recorded",
 			    sizeof(md->st.why));
@@ -451,6 +463,7 @@ mon_disk_reaped(struct mon_disk *md, struct swmdata *sd, const char *mnt,
 		} else if ((e = hot_find(md, md->st.name)) != NULL &&
 		    e->seq == md->seq) {
 			e->ours = 1;
+			e->made = 0;
 			e->h = md->h;
 			e->state = HELPER_HOT_YOURS;
 		}
@@ -470,23 +483,53 @@ mon_disk_reaped(struct mon_disk *md, struct swmdata *sd, const char *mnt,
 	return (1);
 }
 
+/*
+ * The guest's QZ_TOOK (QZ_TOOK_NONE .. QZ_TOOK_RAW, then no answer): the
+ * log's words, and F6's (NULL: the session has it).
+ */
+static const struct {
+	const char	*log;
+	const char	*why;
+} hot_took[] = {
+	{ "not mounted there", "it is given, but it did not mount there" },
+	{ "mounted there", NULL },
+	{ "a raw disk there", NULL },
+	{ "no word from it", "it is given; the session did not say it is "
+	    "ready" },
+};
+#define HOT_TOOK_NO_WORD	3
+
 const char *
 mon_disk_give(struct mon_disk *md, const char *name, uint64_t seq,
-    const char *who, int vmm)
+    const char *who, int vmm, int qz)
 {
 	struct mon_hot	*e;
 	char		 dev[sizeof("/dev/") + HELPER_DEV_NAME];
 	char		 node[PATH_MAX];
 	uint8_t		 key[KEYS_DATA_KEY_LEN];
-	int		 fd, give, rc;
+	size_t		 i;
+	int		 fd, give, rc, kind, took;
 
 	if ((e = hot_find(md, name)) == NULL || e->seq != seq ||
 	    (e->state != HELPER_HOT_OTHER && e->state != HELPER_HOT_YOURS &&
 	    e->state != HELPER_HOT_SAFE) || md->pid != -1 ||
 	    hot_is_place(md, name))
 		return ("it is in use, or not the disk shown");
-	if (vmm < 0)
+	if (vmm < 0 || qz < 0)
 		return ("that session takes no disk");
+	/* One slot a session: its disk not let go to ask for another. */
+	for (i = 0; i < HELPER_DEVS; i++)
+		if (md->hot[i].state == HELPER_HOT_GIVEN &&
+		    strcmp(md->hot[i].who, who) == 0)
+			return ("that session has a disk already");
+	/*
+	 * Its slot free in the guest first: a mount left by a pulled disk
+	 * there would write to the next one.
+	 */
+	if ((rc = qz_ask(qz, QZ_LETGO, 0, QZ_LET, QZ_WAIT_MS)) < 0)
+		return ("the session did not answer");
+	if (rc == 0)
+		return ("the session still uses its last disk");
 	(void)snprintf(dev, sizeof(dev), "/dev/%s", name);
 	if (!e->ours) {
 		/* Not ours: whole, exclusive, written through. */
@@ -535,9 +578,22 @@ mon_disk_give(struct mon_disk *md, const char *name, uint64_t seq,
 	e->vmm = vmm;
 	(void)strlcpy(e->who, who, sizeof(e->who));
 	e->state = HELPER_HOT_GIVEN;
-	warnx("monitor: disk %s: given to %s%s%s", name, who, e->ours ? "" :
-	    " as it is", rc < 0 ? ", no answer" : "");
-	return (rc < 0 ? "that session did not answer" : NULL);
+	if (rc < 0) {
+		warnx("monitor: disk %s: given to %s, no answer", name, who);
+		return ("that session did not answer");
+	}
+	/* Its PID 1 mounts it; ours made new is made its file system. */
+	kind = !e->ours ? QZ_DISK_FOREIGN : e->made ? QZ_DISK_OURS :
+	    QZ_DISK_FRESH;
+	took = qz_ask(qz, QZ_TAKE, (uint8_t)kind, QZ_TOOK, QZ_TAKE_MS);
+	if (kind == QZ_DISK_FRESH && took == QZ_TOOK_MOUNTED &&
+	    monitor_keys_hot_put(md->hot_dir, &e->h, 1) == 0)
+		e->made = 1;
+	if (took < QZ_TOOK_NONE || took > QZ_TOOK_RAW)
+		took = HOT_TOOK_NO_WORD;
+	warnx("monitor: disk %s: given to %s%s, %s", name, who, e->ours ? "" :
+	    " as it is", hot_took[took].log);
+	return (hot_took[took].why);
 }
 
 const char *
@@ -553,12 +609,12 @@ mon_disk_eject(struct mon_disk *md, const char *name, uint64_t seq,
 		return ("another session has it");
 	rc = 0;
 	if (e->state == HELPER_HOT_GIVEN) {
-		if (qz < 0 || (rc = qz_ask(qz, QZ_LETGO, QZ_LET,
+		if (qz < 0 || (rc = qz_ask(qz, QZ_LETGO, 0, QZ_LET,
 		    QZ_WAIT_MS)) < 0)
 			return ("the session did not answer");
 		if (rc == 0)
-			return ("it is in use in the session: unmount it "
-			    "there first");
+			return ("it is in use in the session: close what "
+			    "uses it there first");
 		if ((rc = hot_ask(e->vmm, HOT_EMPTY, -1, 1)) < 0)
 			return ("the session did not let it go");
 		hot_let_go(e);

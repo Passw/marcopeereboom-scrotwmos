@@ -67,7 +67,7 @@ CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c ../swm-wl/wl_close.c \
 	../swm-wl/wl_menu.c
 OWN_SRCS = main.c bufs.c frame_copy.c frame_give.c chromium_flags.c \
 	spawn_cmd.c guest.c guest_frame.c guest_gpu.c guest_kms.c \
-	guest_mesa.c guest_nv.c guest_wifi.c guest_qz.c
+	guest_mesa.c guest_nv.c guest_wifi.c guest_qz.c guest_file.c
 SRCS = $(OWN_SRCS) $(GUEST_SRCS) $(CLIP_SRCS)
 DPADD = $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
 LDADD = $(DPADD) $(WLR_LIBS)

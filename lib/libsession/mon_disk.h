@@ -45,6 +45,7 @@ struct mon_hot {
 	uint64_t		seq;
 	uint32_t		state;	/* HELPER_HOT_OTHER .. HELPER_HOT_SAFE */
 	int			ours;	/* its tag this world's: h holds it */
+	int			made;	/* ours: its file system made */
 	struct keys_hotplug	h;
 	int			fd;	/* GIVEN, not ours: the disk; -1 */
 	int			have_dc;
@@ -109,13 +110,15 @@ int	mon_disk_reaped(struct mon_disk *md, struct swmdata *sd,
 
 /*
  * The disk name of diskseq seq given to the running VM session who, its
- * VMM's -H socket vmm (the monitor's end, the session's): through the
- * crypt past its tag when this world's, its count up first, else whole,
- * held exclusive and written through (O_DSYNC).  NULL, or why; given
- * with no answer, it stays the session's until its eject or its end.
+ * VMM's -H socket vmm and its quiesce socket qz (the monitor's ends):
+ * the session's PID 1 asked first that its slot is free; then through
+ * the crypt past its tag when this world's, its count up first, else
+ * whole, held exclusive and written through (O_DSYNC); then PID 1 told
+ * whose it is, which mounts it (QZ_TAKE).  NULL, or why; given with no
+ * answer, it stays the session's until its eject or its end.
  */
 const char	*mon_disk_give(struct mon_disk *md, const char *name,
-		    uint64_t seq, const char *who, int vmm);
+		    uint64_t seq, const char *who, int vmm, int qz);
 /*
  * The disk name of diskseq seq ejected: given (to who, F6's word), the
  * session's PID 1 asked to let go on its quiesce socket qz first, then

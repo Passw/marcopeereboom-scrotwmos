@@ -59,6 +59,13 @@ qz_guest_take(struct qz_guest *g, const struct qz_msg *in, int64_t now_ms,
 		out->val = (uint8_t)(g->letgo != NULL &&
 		    g->letgo(g->arg) == 0);
 		return (1);
+	case QZ_TAKE:
+		/* Never while frozen: a mount or a mkfs would wait on it. */
+		out->op = QZ_TOOK;
+		out->val = g->take != NULL && !g->frozen &&
+		    in->val <= QZ_DISK_FRESH ? (uint8_t)g->take(g->arg,
+		    in->val) : QZ_TOOK_NONE;
+		return (1);
 	default:
 		return (0);
 	}
@@ -92,7 +99,7 @@ qz_now_ms(void)
 }
 
 int
-qz_ask(int fd, uint8_t op, uint8_t want, int wait_ms)
+qz_ask(int fd, uint8_t op, uint8_t val, uint8_t want, int wait_ms)
 {
 	struct qz_msg	m, a;
 	struct pollfd	pfd;
@@ -100,6 +107,7 @@ qz_ask(int fd, uint8_t op, uint8_t want, int wait_ms)
 
 	memset(&m, 0, sizeof(m));
 	m.op = op;
+	m.val = val;
 	if (getrandom(&m.nonce, sizeof(m.nonce), 0) != sizeof(m.nonce))
 		return (-1);
 	while (recv(fd, &a, sizeof(a), MSG_DONTWAIT) > 0)
@@ -114,7 +122,7 @@ qz_ask(int fd, uint8_t op, uint8_t want, int wait_ms)
 		if (recv(fd, &a, sizeof(a), MSG_DONTWAIT) != (ssize_t)sizeof(a))
 			return (-1);	/* the VMM gone */
 		if (a.op == want && a.nonce == m.nonce)
-			return (a.val != 0);
+			return (a.val);
 	}
 	return (-1);
 }

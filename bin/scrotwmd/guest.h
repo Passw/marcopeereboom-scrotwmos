@@ -17,6 +17,8 @@
 #ifndef _GUEST_H_
 #define _GUEST_H_
 
+#include <sys/types.h>
+
 #include <stdint.h>
 
 /*
@@ -47,10 +49,17 @@ struct guest_wire {
 void	guest_init(void) __attribute__((__noreturn__));
 /*
  * PID 1's quiesce (guest_qz.c): the port opened before the fork (0, or
- * -1: no port, no quiesce), its thread started after it.
+ * -1: no port, no quiesce), with the initramfs's mkfs.xfs held (mkfs, -1
+ * none) and the user, uid and gid, a hot-plug disk is given to; its
+ * thread started after it.
  */
-int	guest_qz_open(void);
+#define GUEST_MKFS	"mkfs.xfs"	/* in the initramfs, static */
+int	guest_qz_open(int mkfs, uid_t uid, gid_t gid);
 void	guest_qz_start(void);
+/* At PID 1's end: the hot-plug disk's mounts gone (guest_qz.c). */
+void	guest_qz_end(void);
+/* path in oldroot held, by no link, when it is a regular file; -1 said. */
+int	guest_take_file(int oldroot, const char *path, const char *what);
 void	guest_compositor(struct guest_wire *gw);
 
 /*

@@ -251,8 +251,8 @@ $(B)/test_guest_mesa: private CFLAGS += -D_GNU_SOURCE $(shell pkg-config \
 
 # PID 1's part of NVIDIA's stack (guest_nv.c), on a fake proc
 # and fake roots; its device files made only as root.
-$(B)/test_guest_nvver: ../bin/scrotwmd/guest_nv.c $(LIBCOMPAT) \
-    ../bin/scrotwmd/guest_nv.h
+$(B)/test_guest_nvver: ../bin/scrotwmd/guest_nv.c \
+    ../bin/scrotwmd/guest_file.c $(LIBCOMPAT) ../bin/scrotwmd/guest_nv.h
 $(B)/test_guest_nvver: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # The gate's config reader under UBSan, trapping: no read past its buffer.

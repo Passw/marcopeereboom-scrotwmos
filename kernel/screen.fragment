@@ -24,6 +24,7 @@ CONFIG_DRM_VIRTIO_GPU=y
 # CONFIG_FUSE_FS is not set
 # CONFIG_VIRTIO_FS is not set
 # CONFIG_XFS_FS is not set
+# CONFIG_EXFAT_FS is not set
 
 # It runs no user program but its own, so no user namespaces (guest-std
 # has them for a browser's sandbox).

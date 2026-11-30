@@ -1196,6 +1196,7 @@ nouveau_ready(int gnv)
 static void __attribute__((__noreturn__))
 guest_halt(int cmd)
 {
+	guest_qz_end();
 	sync();
 	if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY | MS_NODEV |
 	    MS_NOSUID, NULL) != 0)
@@ -3612,7 +3613,7 @@ guest_init(void)
 	pid_t			pid;
 	int			oldroot, switched, logp[2], fd, mesa, dri, gfx;
 	int			fw, fwkept = 0, newroot, gnv, nv = 1, compute;
-	int			probe = -1;
+	int			probe = -1, mkfs;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -3687,6 +3688,9 @@ guest_init(void)
 		probe = gnv_probe_take(oldroot);
 	}
 	modules_shut();
+	/* The hot-plug disk's mkfs, held as the proof: never the volume's. */
+	mkfs = oldroot >= 0 ? guest_take_file(oldroot, GUEST_MKFS,
+	    "disk: no mkfs") : -1;
 	switched = gfx == GFX_ROLE_NONE ? root_switch() : 0;
 	if (switched < 0)
 		guest_halt(RB_POWER_OFF);
@@ -3792,7 +3796,7 @@ guest_init(void)
 		say_err("dbus: /run/dbus", errno);
 
 	/* The quiesce's port, PID 1's alone: open before the child is. */
-	if (guest_qz_open() != 0)
+	if (guest_qz_open(mkfs, (uid_t)u.uid, (gid_t)u.gid) != 0)
 		guest_say("quiesce: no port, the points crash-consistent\n");
 	if (pipe2(logp, O_CLOEXEC) != 0) {
 		say_err("log pipe", errno);

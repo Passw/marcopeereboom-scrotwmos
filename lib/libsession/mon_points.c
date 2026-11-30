@@ -797,12 +797,12 @@ points_run(const struct points_job *j)
 		rc = POINTS_UNCHANGED;
 	else if (j->name[0] != '\0' && j->dm[0] != '\0') {
 		if (j->qz_fd > 0)
-			frozen = qz_ask(j->qz_fd, QZ_FREEZE, QZ_FROZEN,
+			frozen = qz_ask(j->qz_fd, QZ_FREEZE, 0, QZ_FROZEN,
 			    QZ_WAIT_MS);
 		rc = point_take(j);
 		/* Thawed always: a freeze that lands late is undone. */
 		if (j->qz_fd > 0)
-			qz = qz_ask(j->qz_fd, QZ_THAW, QZ_THAWED,
+			qz = qz_ask(j->qz_fd, QZ_THAW, 0, QZ_THAWED,
 			    QZ_THAW_WAIT_MS) == 1 && frozen == 1 ?
 			    POINTS_QZ_CLEAN : frozen == 1 ? POINTS_QZ_EARLY :
 			    POINTS_QZ_NOFREEZE;

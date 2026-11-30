@@ -56,6 +56,16 @@ lg(void *arg)
 	return (busy ? -1 : 0);
 }
 
+static int	took_kind = -1;
+
+static int
+tk(void *arg, int kind)
+{
+	(void)arg;
+	took_kind = kind;
+	return (kind == QZ_DISK_FOREIGN ? QZ_TOOK_RAW : QZ_TOOK_MOUNTED);
+}
+
 static struct qz_msg
 msg(uint8_t op, uint64_t nonce)
 {
@@ -74,7 +84,7 @@ main(void)
 	struct qz_msg	in, out;
 	int		r, k;
 
-	tally_plan(10);
+	tally_plan(12);
 	memset(&g, 0, sizeof(g));
 	g.freeze = fz;
 	g.thaw = th;
@@ -130,5 +140,34 @@ main(void)
 	r = qz_guest_take(&g, &in, 70000, &out);
 	tally_check(k && r == 1 && out.op == QZ_LET && out.val == 0,
 	    "let go: 1 when no one holds the slot, 0 when one does or none is");
+
+	/* A disk in the slot: whose said on, never while frozen. */
+	in = msg(QZ_TAKE, 8);
+	in.val = QZ_DISK_FRESH;
+	r = qz_guest_take(&g, &in, 80000, &out);
+	k = r == 1 && out.op == QZ_TOOK && out.val == QZ_TOOK_NONE &&
+	    out.nonce == 8;
+	g.take = tk;
+	r = qz_guest_take(&g, &in, 80000, &out);
+	k = k && r == 1 && out.val == QZ_TOOK_MOUNTED &&
+	    took_kind == QZ_DISK_FRESH;
+	in.val = QZ_DISK_FOREIGN;
+	r = qz_guest_take(&g, &in, 80000, &out);
+	k = k && out.val == QZ_TOOK_RAW && took_kind == QZ_DISK_FOREIGN;
+	in.val = QZ_DISK_FRESH + 1;
+	took_kind = -1;
+	r = qz_guest_take(&g, &in, 80000, &out);
+	tally_check(k && r == 1 && out.val == QZ_TOOK_NONE && took_kind == -1,
+	    "take: the guest's answer passed on; none with no hook or a bad "
+	    "kind");
+	fail = 0;
+	in = msg(QZ_FREEZE, 9);
+	(void)qz_guest_take(&g, &in, 90000, &out);
+	in = msg(QZ_TAKE, 10);
+	in.val = QZ_DISK_OURS;
+	r = qz_guest_take(&g, &in, 90000, &out);
+	tally_check(g.frozen && r == 1 && out.op == QZ_TOOK &&
+	    out.val == QZ_TOOK_NONE && took_kind == -1,
+	    "take: refused while frozen, the hook not run");
 	return (tally_done());
 }

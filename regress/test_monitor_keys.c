@@ -782,15 +782,15 @@ test_hot(const uint8_t blob[KEYS_HANDOFF_LEN],
 	char			name[KEYS_BLOB_NAME_LEN + 1];
 	char			from[PATH_MAX], to[PATH_MAX];
 	uint64_t		gen = 9;
-	int			dfd = -1;
+	int			dfd = -1, made = 7;
 
 	printf("--- hot-plug disks ---\n");
 	memset(&h, 0, sizeof(h));
 	memset(h.id, 0x42, sizeof(h.id));
 	h.gen = 3;
 	tally_check(monitor_keys_hot_seal(&h, tag) == -1 &&
-	    monitor_keys_hot_rec(-1, h.id, &gen) == 1 && gen == 0,
-	    "hot: no world, no tag, no record");
+	    monitor_keys_hot_rec(-1, h.id, &gen, &made) == 1 && gen == 0 &&
+	    made == 1, "hot: no world, no tag, no record (made: none due)");
 	tally_check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
 	    monitor_keys_hot_seal(&h, tag) == 0 &&
 	    monitor_keys_hot_open(tag, &back) == 0 && back.gen == 3 &&
@@ -798,10 +798,12 @@ test_hot(const uint8_t blob[KEYS_HANDOFF_LEN],
 	    keys_hotplug_open(master, tag, &back) == 0,
 	    "hot: the tag sealed and opened under the held world");
 	tally_check(mkdtemp(dir) != NULL && (dfd = open(dir, O_RDONLY |
-	    O_DIRECTORY)) >= 0 && monitor_keys_hot_rec(dfd, h.id, &gen) == 1 &&
-	    monitor_keys_hot_put(dfd, &h) == 0 &&
-	    monitor_keys_hot_rec(dfd, h.id, &gen) == 0 && gen == 3,
-	    "hot: no record is 1; one written reads its count back");
+	    O_DIRECTORY)) >= 0 && monitor_keys_hot_rec(dfd, h.id, &gen,
+	    &made) == 1 && monitor_keys_hot_put(dfd, &h, 0) == 0 &&
+	    monitor_keys_hot_rec(dfd, h.id, &gen, &made) == 0 && gen == 3 &&
+	    made == 0 && monitor_keys_hot_put(dfd, &h, 1) == 0 &&
+	    monitor_keys_hot_rec(dfd, h.id, &gen, &made) == 0 && made == 1,
+	    "hot: no record is 1; one written reads its count and made back");
 	/* The record moved to another id's name opens as no record of it. */
 	memset(other, 0x43, sizeof(other));
 	(void)keys_hotplug_name(master, h.id, name);
@@ -809,7 +811,7 @@ test_hot(const uint8_t blob[KEYS_HANDOFF_LEN],
 	(void)keys_hotplug_name(master, other, name);
 	(void)snprintf(to, sizeof(to), "%s/%s", dir, name);
 	tally_check(rename(from, to) == 0 &&
-	    monitor_keys_hot_rec(dfd, other, &gen) == -1,
+	    monitor_keys_hot_rec(dfd, other, &gen, &made) == -1,
 	    "hot: one disk's record under another's name opens nothing");
 	tally_check(monitor_keys_hot_key(h.id, k1) == 0 &&
 	    keys_hotplug_key(master, h.id, k2) == 0 &&

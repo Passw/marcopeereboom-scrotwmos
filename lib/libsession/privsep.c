@@ -4955,17 +4955,19 @@ handle_disk_give(int ctl_fd)
 		if (msessions[i].active && b.session[0] != '\0' &&
 		    strcmp(msessions[i].name, b.session) == 0)
 			s = &msessions[i];
-	if (b.op == HELPER_GIVE && monitor_node_dir(err, sizeof(err)) != 0)
+	if (s != NULL && monitor_tt != NULL &&
+	    tt_point_running(monitor_tt, (int)(s - msessions)))
+		/* The point child asks on the quiesce socket now. */
+		why = "a point of it is being taken: try again in a minute";
+	else if (b.op == HELPER_GIVE && monitor_node_dir(err,
+	    sizeof(err)) != 0)
 		why = "no place for its crypt";
 	else if (b.op == HELPER_GIVE)
 		why = s == NULL ? "no such session runs" :
 		    s->kind != SESSION_KIND_VM ? "a container takes no disk" :
 		    mon_disk_give(&monitor_disk, b.name, b.seq, s->name,
-		    s->hot_fd > 0 ? s->hot_fd : -1);
-	else if (s != NULL && monitor_tt != NULL &&
-	    tt_point_running(monitor_tt, (int)(s - msessions)))
-		/* The point child asks on the quiesce socket now. */
-		why = "a point of it is being taken: try again in a minute";
+		    s->hot_fd > 0 ? s->hot_fd : -1,
+		    s->qz_fd > 0 ? s->qz_fd : -1);
 	else
 		why = mon_disk_eject(&monitor_disk, b.name, b.seq, b.session,
 		    s != NULL && s->qz_fd > 0 ? s->qz_fd : -1);

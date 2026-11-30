@@ -753,8 +753,8 @@ static const struct panel_key	f6_list_key[] = {
 	{ "a", "add", "erase selected new disk: more space for this machine, "
 	    "or a disk to plug in and out", F6_S_ADD },
 	{ "a", "why", "say why selected disk cannot be added", F6_S_WHY },
-	{ "g", "give", "give selected disk to a VM session, to plug in and "
-	    "out", F6_S_GIVE },
+	{ "g", "give", "give selected disk to a VM session: it is at "
+	    "/run/disk there, and never backed up", F6_S_GIVE },
 	{ "e", "eject", "take selected disk back from its session: then it "
 	    "is safe to remove", F6_S_EJECT },
 };

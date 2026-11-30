@@ -479,18 +479,22 @@ monitor_keys_hot_key(const uint8_t *id, uint8_t *key)
 	return (keys_hotplug_key(ms->master, id, key));
 }
 
-/* The record's plaintext: a magic, the id (its own name's), the count. */
+/*
+ * The record's plaintext: a magic, the id (its own name's), the count,
+ * and whether its file system is made (1) or still due (0).
+ */
 #define HOT_REC_MAGIC	"SWHR"
-#define HOT_REC_LEN	(4 + KEYS_HOTPLUG_ID_LEN + 8)
+#define HOT_REC_LEN	(4 + KEYS_HOTPLUG_ID_LEN + 8 + 1)
 
 int
-monitor_keys_hot_rec(int dirfd, const uint8_t *id, uint64_t *gen)
+monitor_keys_hot_rec(int dirfd, const uint8_t *id, uint64_t *gen, int *made)
 {
 	uint8_t	pt[HOT_REC_LEN];
 	char	name[KEYS_BLOB_NAME_LEN + 1];
 	int	rc;
 
 	*gen = 0;
+	*made = 1;
 	if (!monitor_keys_have() || dirfd < 0)
 		return (1);
 	if (keys_hotplug_name(ms->master, id, name) != 0)
@@ -498,14 +502,16 @@ monitor_keys_hot_rec(int dirfd, const uint8_t *id, uint64_t *gen)
 	if ((rc = sealed_read(dirfd, ms->master, name, pt, sizeof(pt))) != 0)
 		return (rc);
 	if (memcmp(pt, HOT_REC_MAGIC, 4) != 0 ||
-	    memcmp(pt + 4, id, KEYS_HOTPLUG_ID_LEN) != 0)
+	    memcmp(pt + 4, id, KEYS_HOTPLUG_ID_LEN) != 0 ||
+	    pt[HOT_REC_LEN - 1] > 1)
 		return (-1);
 	*gen = le_get64(pt + 4 + KEYS_HOTPLUG_ID_LEN);
+	*made = pt[HOT_REC_LEN - 1];
 	return (0);
 }
 
 int
-monitor_keys_hot_put(int dirfd, const struct keys_hotplug *h)
+monitor_keys_hot_put(int dirfd, const struct keys_hotplug *h, int made)
 {
 	uint8_t	pt[HOT_REC_LEN], blob[KEYS_BLOB_OVERHEAD + HOT_REC_LEN];
 	char	name[KEYS_BLOB_NAME_LEN + 1];
@@ -517,6 +523,7 @@ monitor_keys_hot_put(int dirfd, const struct keys_hotplug *h)
 	memcpy(pt, HOT_REC_MAGIC, 4);
 	memcpy(pt + 4, h->id, KEYS_HOTPLUG_ID_LEN);
 	le_put64(pt + 4 + KEYS_HOTPLUG_ID_LEN, h->gen);
+	pt[HOT_REC_LEN - 1] = made != 0;
 	if ((n = keys_blob_seal(ms->master, name, pt, sizeof(pt), blob,
 	    sizeof(blob))) == 0)
 		return (-1);

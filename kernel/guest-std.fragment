@@ -53,6 +53,14 @@ CONFIG_VIRTIO_FS=y
 # /dev/vda.  ext4 stays in the base config only to read a disk someone else
 # formatted.
 CONFIG_XFS_FS=y
+# A hot-plug disk: PID 1
+# mounts a foreign one by its own file system, and the sticks other
+# machines share are exFAT: one more parser in each session's kernel,
+# a disk's bytes its input, the VM's walls around it.  NTFS stays out.
+CONFIG_EXFAT_FS=y
+# A block device mounted is the file system's alone: no write to it
+# from user space under the mount, whose metadata the kernel parses.
+# CONFIG_BLK_DEV_WRITE_MOUNTED is not set
 CONFIG_VIRTIO_NET=y
 CONFIG_HW_RANDOM_VIRTIO=y
 

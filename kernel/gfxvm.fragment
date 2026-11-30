@@ -48,6 +48,7 @@ CONFIG_VIRTIO_CONSOLE=y
 # CONFIG_FUSE_FS is not set
 # CONFIG_VIRTIO_FS is not set
 # CONFIG_XFS_FS is not set
+# CONFIG_EXFAT_FS is not set
 
 # A slot's native-context device is virtio-gpu, rendered to and never
 # shown: no KMS, no modeset parser in a VM with no screen.

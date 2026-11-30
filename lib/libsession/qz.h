@@ -21,8 +21,9 @@
  * bytes at a time).  The guest's rules are here so a host test drives
  * them: it freezes on the monitor's word and thaws on its word,
  * QZ_HOLD_MS after it froze, or when the monitor is gone.  The same port
- * asks it to let the hot-plug slot's disk go: it says whether anyone in
- * the guest still holds it.
+ * tells it the hot-plug slot holds a disk, and whose, which it mounts;
+ * and asks it to let the disk go: it says whether anyone in the guest
+ * still holds it.
  */
 #ifndef LIBSESSION_QZ_H
 #define LIBSESSION_QZ_H
@@ -37,9 +38,21 @@
 #define QZ_THAWED	5	/* guest: was still frozen (val 1) or not */
 #define QZ_LETGO	6	/* monitor: let the hot-plug slot's disk go */
 #define QZ_LET		7	/* guest: no one holds it (val 1), or one does */
+#define QZ_TAKE		8	/* monitor: the slot holds a disk (QZ_DISK_*) */
+#define QZ_TOOK		9	/* guest: what it made of it (QZ_TOOK_*) */
+
+/* QZ_TAKE's: whose disk, and ours made new since its F6 prepare. */
+#define QZ_DISK_FOREIGN	0
+#define QZ_DISK_OURS	1
+#define QZ_DISK_FRESH	2	/* ours, no file system on it yet */
+/* QZ_TOOK's. */
+#define QZ_TOOK_NONE	0	/* not mounted, and not the user's */
+#define QZ_TOOK_MOUNTED	1	/* at /run/disk, the user's */
+#define QZ_TOOK_RAW	2	/* foreign, nothing on it mounted: its node */
 
 #define QZ_HOLD_MS	10000	/* the guest thaws by itself after this */
 #define QZ_WAIT_MS	5000	/* the monitor waits this for QZ_FROZEN */
+#define QZ_TAKE_MS	20000	/* and this for QZ_TOOK: a mkfs, a log replayed */
 
 /* One message: its op, a value, and the nonce the answer echoes. */
 struct qz_msg {
@@ -55,6 +68,7 @@ struct qz_guest {
 	int		(*freeze)(void *);
 	int		(*thaw)(void *);
 	int		(*letgo)(void *);	/* 0: the slot free, NULL none */
+	int		(*take)(void *, int);	/* QZ_DISK_* in, QZ_TOOK_* */
 	void		*arg;
 	int		 frozen;
 	int64_t		 since_ms;	/* frozen at */
@@ -72,9 +86,9 @@ int	qz_guest_tick(struct qz_guest *, int64_t now_ms);
 void	qz_guest_gone(struct qz_guest *);
 /*
  * The monitor's side: op asked of the guest on fd under a nonce of its
- * own, the answer want with that nonce waited for wait_ms (a stale one
- * dropped).  Its value (0 or 1), or -1: no answer.
+ * own, val with it, the answer want with that nonce waited for wait_ms
+ * (a stale one dropped).  Its value, or -1: no answer.
  */
-int	qz_ask(int fd, uint8_t op, uint8_t want, int wait_ms);
+int	qz_ask(int fd, uint8_t op, uint8_t val, uint8_t want, int wait_ms);
 
 #endif
