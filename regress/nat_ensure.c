@@ -155,7 +155,7 @@ main(int argc, char **argv)
 		    "-b <chain>\n");
 		return (2);
 	}
-	if (net_nat_ensure(argv[1], NULL) != 0) {
+	if (net_nat_ensure(argv[1], NULL, 0) != 0) {
 		perror("net_nat_ensure");
 		return (1);
 	}

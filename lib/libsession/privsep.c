@@ -250,6 +250,7 @@ static struct timespec		screen_notbefore;
 int				privsep_allow_hotplug;
 int				privsep_dev_vm;
 int				privsep_byol;
+int				privsep_byol_peers;
 
 const char *
 privsep_run(void)
@@ -8092,8 +8093,8 @@ handle_create(int ctl_fd)
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
 			if (msessions[i].active)
 				taken[ntaken++] = msessions[i].uid;
-		if (session_uid_ok(cfg.session_uid, cfg.kind, taken, ntaken,
-		    errbuf, sizeof(errbuf)) != 0) {
+		if (session_uid_ok(cfg.session_uid, cfg.name, cfg.kind, taken,
+		    ntaken, errbuf, sizeof(errbuf)) != 0) {
 			send_error(ctl_fd, errbuf);
 			goto out_free;
 		}
@@ -8205,6 +8206,7 @@ handle_create(int ctl_fd)
 	 * or, on byol, the host's resolver (monitor_resolv_read) sends 53 on.
 	 */
 	cfg.net_gw_dns = monitor_dhcp_on || privsep_byol;
+	cfg.net_peer = privsep_byol_peers;
 	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
 		goto out_share;
@@ -10643,7 +10645,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 * set before its address (net_nat_lease_hook).  No rules, no
 	 * address.
 	 */
-	if (monitor_dhcp_on && (net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
+	if (monitor_dhcp_on && (net_nat_ensure(NET_TAP_PREFIX, NULL, 0) != 0 ||
 	    net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0, NULL) != 0)) {
 		warn("monitor: the nat clients' rules");
 		monitor_dhcp_on = 0;

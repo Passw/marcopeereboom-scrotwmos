@@ -42,6 +42,7 @@
 #include "vmm/vmm.h"			/* VGPU_HV_SIZE */
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/xattr.h>
@@ -74,6 +75,7 @@
 #include <linux/sock_diag.h>
 #include <linux/unix_diag.h>
 #include <net/if.h>
+#include <netinet/in.h>
 #include "lib/libcompat/strl.h"
 
 /*
@@ -85,12 +87,37 @@
  * validation behaves exactly as against a clean host.
  */
 #define TEST_REAL_GID	500999U
+/* The interposer's SESSION_SHARE_HOST_GROUP. */
+#define TEST_SHARE_GID	500998U
+/*
+ * Two accounts, user and group, by session_uid_ok's exception: a
+ * session's own, as an install makes it (SESSION_ACCOUNT_GECOS), and a
+ * directory's user who merely shares a session's name.
+ */
+#define TEST_OWN_UID	500997U
+#define TEST_LDAP_UID	500996U
 struct group *
 getgrgid(gid_t gid)
 {
 	static struct group	g;
 	static char		nm[] = "swm-test-grp";
+	static char		sh[] = SESSION_SHARE_HOST_GROUP;
+	static char		own[] = "swm-test-own";
+	static char		ldap[] = "swm-test-ldap";
 
+	if (gid == (gid_t)TEST_SHARE_GID) {
+		g.gr_name = g.gr_passwd = sh;
+		g.gr_gid = gid;
+		g.gr_mem = NULL;
+		return (&g);
+	}
+	if (gid == (gid_t)TEST_OWN_UID || gid == (gid_t)TEST_LDAP_UID) {
+		g.gr_name = g.gr_passwd = gid == (gid_t)TEST_OWN_UID ?
+		    own : ldap;
+		g.gr_gid = gid;
+		g.gr_mem = NULL;
+		return (&g);
+	}
 	if (gid != (gid_t)TEST_REAL_GID)
 		return (NULL);
 	g.gr_name = nm;
@@ -98,6 +125,34 @@ getgrgid(gid_t gid)
 	g.gr_gid = gid;
 	g.gr_mem = NULL;
 	return (&g);
+}
+
+/* getpwuid at the two test accounts; every other uid the real one. */
+struct passwd *
+getpwuid(uid_t uid)
+{
+	static struct passwd	 p;
+	static char		 own[] = "swm-test-own";
+	static char		 ldap[] = "swm-test-ldap";
+	static char		 mark[] = SESSION_ACCOUNT_GECOS;
+	static char		 who[] = "A User", x[] = "x", home[] = "/";
+	static char		 sh[] = "/sbin/nologin";
+	static struct passwd	*(*real)(uid_t);
+
+	if (uid == (uid_t)TEST_OWN_UID || uid == (uid_t)TEST_LDAP_UID) {
+		p.pw_name = uid == (uid_t)TEST_OWN_UID ? own : ldap;
+		p.pw_gecos = uid == (uid_t)TEST_OWN_UID ? mark : who;
+		p.pw_passwd = x;
+		p.pw_uid = uid;
+		p.pw_gid = (gid_t)uid;
+		p.pw_dir = home;
+		p.pw_shell = sh;
+		return (&p);
+	}
+	if (real == NULL && (real = (struct passwd *(*)(uid_t))dlsym(
+	    RTLD_NEXT, "getpwuid")) == NULL)
+		return (NULL);
+	return (real(uid));
 }
 
 static int	tests_run;
@@ -2541,7 +2596,7 @@ test_validate_net_nic(void)
 		{ SESSION_NET_SWITCH, SESSION_KIND_DAEMON, SESSION_UID_FLOOR,
 		    "net switch is only valid for a VM or a container "
 		    "session" },
-		/* A container's nat, or switch, is its tap on the switch. */
+		/* A container's nat (byol's veth), or its switch's tap. */
 		{ SESSION_NET_NAT, SESSION_KIND_CONTAINER, SESSION_UID_FLOOR,
 		    NULL },
 		{ SESSION_NET_SWITCH, SESSION_KIND_CONTAINER, SESSION_UID_FLOOR,
@@ -2597,8 +2652,8 @@ test_validate_net_nic(void)
 	cfg.net = SESSION_NET_SWITCH;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
 	    "the trunk's name and uid without the trunk's mode: refused");
-	ASSERT(session_uid_ok(NET_TRUNK_UID, SESSION_KIND_VM, NULL, 0,
-	    errbuf, sizeof(errbuf)) == -1,
+	ASSERT(session_uid_ok(NET_TRUNK_UID, NULL, SESSION_KIND_VM, NULL,
+	    0, errbuf, sizeof(errbuf)) == -1,
 	    "no CREATE may name the trunk's uid (session_uid_ok)");
 	/* A NIC measure's name and uid pass; crossed with the trunk's not. */
 	cfg.net = SESSION_NET_TRUNK;
@@ -2613,8 +2668,8 @@ test_validate_net_nic(void)
 	cfg.session_uid = NET_NICM_UID;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
 	    "the trunk's name with a measure's uid: refused");
-	ASSERT(session_uid_ok(NET_NICM_UID, SESSION_KIND_VM, NULL, 0,
-	    errbuf, sizeof(errbuf)) == -1,
+	ASSERT(session_uid_ok(NET_NICM_UID, NULL, SESSION_KIND_VM, NULL,
+	    0, errbuf, sizeof(errbuf)) == -1,
 	    "no CREATE may name a measure's uid (session_uid_ok)");
 	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		default_config(&cfg);
@@ -3754,34 +3809,35 @@ test_session_uid(void)
 		uid_t		real = 0;
 
 		/* Isolated with none: refused; a plain daemon: fine. */
-		ASSERT(session_uid_ok(0, SESSION_KIND_VM, NULL, 0,
+		ASSERT(session_uid_ok(0, NULL, SESSION_KIND_VM, NULL, 0,
 		    errbuf, sizeof(errbuf)) == -1 &&
 		    strstr(errbuf, "required") != NULL,
 		    "uid_ok: a vm with no uid is refused");
-		ASSERT(session_uid_ok(0, SESSION_KIND_CONTAINER, NULL, 0,
-		    errbuf, sizeof(errbuf)) == -1,
+		ASSERT(session_uid_ok(0, NULL, SESSION_KIND_CONTAINER, NULL,
+		    0, errbuf, sizeof(errbuf)) == -1,
 		    "uid_ok: a container with no uid is refused");
-		ASSERT(session_uid_ok(0, SESSION_KIND_DAEMON, NULL, 0,
+		ASSERT(session_uid_ok(0, NULL, SESSION_KIND_DAEMON, NULL, 0,
 		    errbuf, sizeof(errbuf)) == 0,
 		    "uid_ok: a plain daemon with no uid is fine");
 
 		/* Floor and ceiling, at the authority. */
-		ASSERT(session_uid_ok(SESSION_UID_FLOOR - 1,
+		ASSERT(session_uid_ok(SESSION_UID_FLOOR - 1, NULL,
 		    SESSION_KIND_DAEMON, NULL, 0, errbuf, sizeof(errbuf)) == -1 &&
 		    strstr(errbuf, "below the floor") != NULL,
 		    "uid_ok: below the floor is refused");
-		ASSERT(session_uid_ok((uid_t)-1, SESSION_KIND_DAEMON, NULL, 0,
-		    errbuf, sizeof(errbuf)) == -1 &&
+		ASSERT(session_uid_ok((uid_t)-1, NULL, SESSION_KIND_DAEMON,
+		    NULL, 0, errbuf, sizeof(errbuf)) == -1 &&
 		    strstr(errbuf, "no-user id") != NULL,
 		    "uid_ok: (uid_t)-1 is refused");
 
 		/* A clean floor uid, absent from the live table, is admitted. */
-		ASSERT(session_uid_ok(SESSION_UID_FLOOR, SESSION_KIND_CONTAINER,
-		    taken, 1, errbuf, sizeof(errbuf)) == 0,
+		ASSERT(session_uid_ok(SESSION_UID_FLOOR, NULL,
+		    SESSION_KIND_CONTAINER, taken, 1, errbuf,
+		    sizeof(errbuf)) == 0,
 		    "uid_ok: a fresh floor uid is admitted");
 
 		/* One a live session already holds is refused. */
-		ASSERT(session_uid_ok(SESSION_UID_FLOOR + 1,
+		ASSERT(session_uid_ok(SESSION_UID_FLOOR + 1, NULL,
 		    SESSION_KIND_CONTAINER, taken, 1, errbuf,
 		    sizeof(errbuf)) == -1 &&
 		    strstr(errbuf, "already in use") != NULL,
@@ -3802,8 +3858,9 @@ test_session_uid(void)
 			}
 		endpwent();
 		if (real != 0)
-			ASSERT(session_uid_ok(real, SESSION_KIND_CONTAINER,
-			    NULL, 0, errbuf, sizeof(errbuf)) == -1 &&
+			ASSERT(session_uid_ok(real, NULL,
+			    SESSION_KIND_CONTAINER, NULL, 0, errbuf,
+			    sizeof(errbuf)) == -1 &&
 			    strstr(errbuf, "real user") != NULL,
 			    "uid_ok: a real user's number is refused");
 		else
@@ -3816,10 +3873,36 @@ test_session_uid(void)
 		 * Deterministic via the getgrgid interposer at TEST_REAL_GID
 		 * (no passwd entry there, so the group check is what fires).
 		 */
-		ASSERT(session_uid_ok(TEST_REAL_GID, SESSION_KIND_CONTAINER,
-		    NULL, 0, errbuf, sizeof(errbuf)) == -1 &&
+		ASSERT(session_uid_ok(TEST_REAL_GID, NULL,
+		    SESSION_KIND_CONTAINER, NULL, 0, errbuf,
+		    sizeof(errbuf)) == -1 &&
 		    strstr(errbuf, "real group") != NULL,
 		    "uid_ok: a uid that names a real group is refused");
+		/*
+		 * The session's own: the user and the group at its uid named
+		 * as the session, the user's comment the install's mark.
+		 * A group alone of the session's name, a directory's user
+		 * of its name without the mark, another session's name: a
+		 * real account, refused.
+		 */
+		ASSERT(session_uid_ok(TEST_OWN_UID, "swm-test-own",
+		    SESSION_KIND_CONTAINER, NULL, 0, errbuf,
+		    sizeof(errbuf)) == 0,
+		    "uid_ok: the session's own account is admitted");
+		ASSERT(session_uid_ok(TEST_REAL_GID, "swm-test-grp",
+		    SESSION_KIND_CONTAINER, NULL, 0, errbuf,
+		    sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "real group") != NULL,
+		    "uid_ok: a group of the session's name alone is refused");
+		ASSERT(session_uid_ok(TEST_LDAP_UID, "swm-test-ldap",
+		    SESSION_KIND_CONTAINER, NULL, 0, errbuf,
+		    sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "real user") != NULL,
+		    "uid_ok: an unmarked user of its name is refused");
+		ASSERT(session_uid_ok(TEST_OWN_UID, "dev-a",
+		    SESSION_KIND_CONTAINER, NULL, 0, errbuf,
+		    sizeof(errbuf)) == -1,
+		    "uid_ok: another session's name is refused");
 	}
 	tests_passed++;
 	printf("PASS: session uid: explicit, floored, and the authority\n");
@@ -3914,6 +3997,12 @@ test_share(void)
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "real group") != NULL,
 	    "validate: a share_gid naming a real group is refused");
+
+	/* validate: the one real group allowed, SESSION_SHARE_HOST_GROUP. */
+	cfg.share_gid = TEST_SHARE_GID;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "validate: a share_gid naming " SESSION_SHARE_HOST_GROUP
+	    " passes");
 
 	/* validate: a valid container share passes. */
 	default_config(&cfg);
@@ -10030,6 +10119,108 @@ test_ct_port_launch(void)
 }
 
 /*
+ * A byol container's nat: the monitor's veth, swmt<uid> with its
+ * /30's gateway and swmv<uid> down; the launcher moves the peer in as
+ * eth0, the plan's address and route; its netns its own, so the box's
+ * loopback listener is not in it; its resolver its gateway; its delete,
+ * the monitor's, takes both ends.
+ */
+static void
+test_ct_nat_launch(void)
+{
+	static const char	 body[] =
+	    "{ echo \"addr $(grep -c \"$A\" /proc/net/fib_trie)\"\n"
+	    "  echo \"route $(awk '$2 == \"00000000\" { print $1 }' "
+	    "/proc/net/route)\"\n"
+	    "  echo \"ns $(head -1 /etc/resolv.conf)\"\n"
+	    "  echo \"net $(readlink /proc/self/ns/net)\"\n"
+	    "  echo \"lo $(grep -ci ':$P 00000000:0000 0A' /proc/net/tcp)\"\n"
+	    "  echo \"id $(id -u)\"; } > $d/o.tmp && mv $d/o.tmp $d/out\n";
+	struct session_config	 cfg;
+	struct sockaddr_in	 sin;
+	struct net_tap		 nt;
+	socklen_t		 slen = sizeof(sin);
+	const char		*argv[2];
+	char			 d[64], full[1024], peer[IFNAMSIZ];
+	char			 script[SESSION_PATH_MAX];
+	char			 out[SESSION_PATH_MAX];
+	char			 errbuf[256], v[256], want[64], ns[64];
+	ssize_t			 n;
+	pid_t			 pid;
+	int			 status, ok, l, seen;
+
+	TEST(ct_nat_launch);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	(void)net_tap_plan(SESSION_UID_FLOOR, &nt);
+	(void)net_veth_peer(&nt, peer, sizeof(peer));
+	/* A listener on the box's loopback, which the container must miss. */
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if ((l = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) == -1 ||
+	    bind(l, (struct sockaddr *)&sin, sizeof(sin)) != 0 ||
+	    listen(l, 1) != 0 ||
+	    getsockname(l, (struct sockaddr *)&sin, &slen) != 0)
+		FAIL("ct nat: the box's loopback listener");
+	(void)snprintf(full, sizeof(full), "A=%u.%u.%u.%u\nP=%04X\n%s",
+	    nt.guest_addr >> 24, nt.guest_addr >> 16 & 255,
+	    nt.guest_addr >> 8 & 255, nt.guest_addr & 255,
+	    (unsigned)ntohs(sin.sin_port), body);
+	if (ct_dir(d, sizeof(d), script, sizeof(script), SESSION_UID_FLOOR,
+	    full) != 0)
+		FAIL("ct nat: its dir and script");
+	(void)snprintf(out, sizeof(out), "%s/out", d);
+	(void)session_cleanup("ctnat");
+	ct_cfg(&cfg, "ctnat", 0, d, "/tmp/w/s.sh", argv);
+	cfg.net = SESSION_NET_NAT;
+	cfg.net_tag = 0;
+	cfg.net_gw_dns = 1;
+	cfg.run_uid = cfg.run_gid = SESSION_UID_FLOOR;
+	ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == 0 &&
+	    cfg.net_fd == 0 && cfg.net_port == 0, errbuf);
+	ASSERT(if_nametoindex(nt.ifname) != 0 && if_nametoindex(peer) != 0,
+	    "ct nat: the veth made, its host end and its peer");
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "ct nat: the launch");
+	status = session_wait(pid);
+	(void)session_cleanup("ctnat");
+	(void)snprintf(full, sizeof(full), "grep -qi ':%04X 00000000:0000 "
+	    "0A' /proc/net/tcp", (unsigned)ntohs(sin.sin_port));
+	seen = system(full) == 0;
+	(void)close(l);
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "ct nat: the container reported and exited 0");
+	ASSERT(if_nametoindex(peer) == 0,
+	    "ct nat: its peer moved out of this netns");
+	ok = ct_said(out, "addr ", v, sizeof(v)) == 0 && atoi(v) > 0;
+	ASSERT(ok, "ct nat: eth0 holds the plan's address");
+	ok = ct_said(out, "route ", v, sizeof(v)) == 0 &&
+	    strcmp(v, "eth0") == 0;
+	ASSERT(ok, "ct nat: the default route on eth0");
+	(void)snprintf(want, sizeof(want), "nameserver %u.%u.%u.%u",
+	    nt.host_addr >> 24, nt.host_addr >> 16 & 255,
+	    nt.host_addr >> 8 & 255, nt.host_addr & 255);
+	ok = ct_said(out, "ns ", v, sizeof(v)) == 0 && strcmp(v, want) == 0;
+	ASSERT(ok, "ct nat: its resolver its gateway");
+	n = readlink("/proc/self/ns/net", ns, sizeof(ns) - 1);
+	ns[n > 0 ? n : 0] = '\0';
+	ok = n > 0 && ct_said(out, "net ", v, sizeof(v)) == 0 &&
+	    strcmp(v, ns) != 0;
+	ASSERT(ok, "ct nat: its netns its own, not the box's");
+	ok = seen && ct_said(out, "lo ", v, sizeof(v)) == 0 &&
+	    strcmp(v, "0") == 0;
+	ASSERT(ok, "ct nat: the box's loopback listener, seen here, is not "
+	    "in it");
+	session_net_close(&cfg);
+	/* The monitor's at the end (monitor_session_release). */
+	ASSERT(net_veth_close(&nt) == 0 && if_nametoindex(nt.ifname) == 0,
+	    "ct nat: its delete takes the host end, and the pair with it");
+	ct_dir_rm(d);
+	PASS();
+}
+
+/*
  * A launch with /etc/resolv.conf link (none: no resolv.conf), in a mount
  * namespace of a child's own with a tmpfs /etc: the launcher's status.
  */
@@ -10373,6 +10564,7 @@ main(int argc, char *argv[])
 	test_envp_custom_mode();
 	test_ct_port_made();
 	test_ct_port_launch();
+	test_ct_nat_launch();
 	test_ct_resolver_link();
 	test_ct_port_other();
 	test_ct_port_none();

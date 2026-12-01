@@ -37,7 +37,8 @@
  * its source's rate (NET_NAT_RATE a second past a burst of
  * NET_NAT_BURST, limit in the set rate) or past NET_NAT_CAP of its
  * source's (connlimit in the set cap), what the lease chain drops (out
- * any device but the lease's, to its subnet), client to client, and
+ * any device but the lease's, to its subnet), client to client (with
+ * peer, byol's, accepted before), and
  * client to 10/8, 172.16/12, 192.168/16 and 169.254/16; and from
  * anywhere, to the block out anything but a port; and, into a port from
  * any other device, a packet that is no reply.  What a client
@@ -87,11 +88,15 @@
 /*
  * Ensure the swm-nat table and its isolation ruleset exist, for the
  * clients whose interfaces begin with ports; oif the net VM's uplink's
- * whole name, which makes its ntp-out, or NULL (dom0).
- * Idempotent.  0 on success, -1 on any failure (the kernel refused a
- * message, or the socket could not be spoken to).
+ * whole name, which makes its ntp-out, or NULL (dom0).  peer, byol's
+ * alone (byol_peers): a client reaches another client by its own
+ * address -- in forward, after the rate and the cap, a client's packet
+ * to the block out a port is accepted, and in postrouting nothing out a
+ * port is masqueraded; the router stays out of reach.  Idempotent.  0
+ * on success, -1 on any failure (the kernel refused a message, or the
+ * socket could not be spoken to).
  */
-int	net_nat_ensure(const char *ports, const char *oif);
+int	net_nat_ensure(const char *ports, const char *oif, int peer);
 
 /*
  * The lease's rules, masq and lease rebuilt in one transaction,

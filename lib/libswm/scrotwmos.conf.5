@@ -892,6 +892,11 @@ and
 .Ic move_down
 actions.
 The default is 50.
+.It Ic natural_scroll
+Set to 1 to scroll the content with the fingers, as on a touch screen:
+reversed, on every pointer that can.
+F12's natural scrolling, where a world has set it, comes first.
+The default is 0, libinput's own.
 .It Ic name
 Set the name of a workspace at start.
 Defined in the format
@@ -1361,6 +1366,14 @@ A session that is down starts with the new ones when a program is next
 started on it, unless the reload changed its isolation or its uid.
 A session the reload adds is not launched until the compositor starts
 again.
+.Pp
+A program of the compositor's own user may also start a program in a
+session, and get its output and exit status back, through the
+compositor's control socket with
+.Xr scrotwmctl 1 ,
+by the same route: a session that is down starts again.
+Only a session these keywords name takes one, never
+.Li host .
 .Bl -tag -width 2m
 .It Ic session_default
 The session of every workspace that
@@ -1402,7 +1415,9 @@ and
 .Ic session_daemon .
 .It Ic session_uid Ns Bq Ar s
 The uid the session runs as, from 500000 to 4294967294.
-Each session has its own, and none may be a user or a group on the host.
+Each session has its own, and none may be a user or a group on the host
+but the session's own: a user or group there is named
+.Ar s .
 A VM whose network the host routes, with no net VM, takes one below
 1048576.
 .It Ic session_daemon Ns Bq Ar s
@@ -1446,6 +1461,10 @@ is routed by the host as a VM is on byol, where
 .Xr swm-wl 1
 is not PID 1.
 On the appliance it gets none.
+On byol it does not reach the host's addresses, the host's loopback, or
+another session's, unless
+.Ic byol_peers
+is set.
 A container's
 .Pa /etc/resolv.conf
 names its gateway, read-only.
@@ -1590,7 +1609,22 @@ The group that owns
 .Ic share_dir
 and that every sharing session joins: 500000 or more, and not a group
 in
-.Pa /etc/group .
+.Pa /etc/group ,
+except one named
+.Dq swmshare ,
+made for the share alone.
+A byol install makes it, with its login user in it, so the host
+session reads the files in the share.
+.It Ic byol_peers
+Set to 1, on byol, to let the sessions with a network that the host
+routes reach one another by their own addresses, in 100.64/10.
+They still do not reach the host.
+A byol install writes it when its answer file has
+.Ic peers
+set to
+.Li yes .
+The default is 0: each session reaches no other.
+The appliance does not read it.
 .El
 .Sh THE APPLIANCE
 On the appliance,
@@ -2738,6 +2772,7 @@ workspace_session[5]	= www
 workspace_session[6]	= www
 .Ed
 .Sh SEE ALSO
+.Xr scrotwmctl 1 ,
 .Xr swm-wl 1 ,
 .Xr swm-x11 1 ,
 .Xr scrotwmos 7 ,

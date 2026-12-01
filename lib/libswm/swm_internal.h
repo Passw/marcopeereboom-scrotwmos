@@ -105,6 +105,7 @@ extern time_t		time_started;
 /* Wayland-specific config globals (defined in swm.c). */
 extern float		wayland_scale;
 extern int		wayland_cursor_size;
+extern int		natural_scroll;
 extern int		wayland_output_width;
 extern int		wayland_output_height;
 extern int		wayland_clipboard_sync;

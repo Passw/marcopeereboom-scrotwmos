@@ -2902,7 +2902,7 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
 	    0) != 0)
 		return (-1);
 	/* The lease's rules, out nowhere till one. */
-	if (net_nat_ensure(rules->ports, uplink) != 0 ||
+	if (net_nat_ensure(rules->ports, uplink, 0) != 0 ||
 	    net_nat_lease(rules->ports, "", 0, 0, 0, 0, NULL) != 0 ||
 	    net_nat_uplink_close(rules->ports) != 0 || net_ip_forward(1) != 0)
 		return (-1);

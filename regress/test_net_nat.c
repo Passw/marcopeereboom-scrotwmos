@@ -828,7 +828,7 @@ test_dns(void)
 	    rule_walk("dns", &s) == 2 && s.imm[1] == b && s.imm[2] == b &&
 	    rule_count("dns-fwd") == 2,
 	    "dns: another resolver, the pair rebuilt for it");
-	tally_check(net_nat_ensure("tr0.", "up0") == 0 &&
+	tally_check(net_nat_ensure("tr0.", "up0", 0) == 0 &&
 	    rule_count("dns") == 2 &&
 	    rule_count("dns-fwd") == 2,
 	    "dns: ensure again leaves the resolver's rules");
@@ -1023,11 +1023,27 @@ test_lease(void)
 	    rule_count("lease") == 2 && rule_count("nowan-lease") == 1,
 	    "lease: the same subnet again, dropped once, accepted once");
 	memset(&s, 0, sizeof(s));
-	tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0 &&
+	tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL, 0) == 0 &&
 	    rule_walk("masq", &s) == 1 && strcmp(s.oif, "eth0") == 0 &&
 	    rule_count("lease") == 2 && rule_count("nowan-lease") == 1,
 	    "lease: a launch's ensure leaves masq, lease and nowan-lease as "
 	    "they were");
+	{
+		int	f, po;
+
+		f = rule_count("forward");
+		po = rule_count("postrouting");
+		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL, 1) == 0 &&
+		    rule_count("forward") == f + 1 &&
+		    rule_count("postrouting") == po + 1 &&
+		    rule_count("masq") == 1,
+		    "peer: byol_peers' ensure: an accept in forward and in "
+		    "postrouting, masq kept");
+		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL, 0) == 0 &&
+		    rule_count("forward") == f &&
+		    rule_count("postrouting") == po,
+		    "peer: off again, both accepts gone");
+	}
 	{
 		struct net_nat_up	also = { "wifi0", 0xC6336400U,
 					    0xFFFFFF00U };
@@ -1114,7 +1130,7 @@ test_userns(void)
 			_exit(USERNS_ERR);
 		if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
 			_exit(USERNS_NONE);
-		if (net_nat_ensure(NET_TAP_PREFIX, NULL) == 0)
+		if (net_nat_ensure(NET_TAP_PREFIX, NULL, 0) == 0)
 			_exit(USERNS_TAKEN);
 		if (errno == EPERM)
 			_exit(USERNS_REFUSED);
@@ -1675,7 +1691,7 @@ main(void)
 	test_fwd_bytes();
 	test_userns();
 	if (geteuid() != 0) {
-		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,
+		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL, 0) == -1,
 		    "ensure: without CAP_NET_ADMIN the kernel refuses it");
 		fprintf(stderr, "  note: not root; live rule not run\n");
 		goto done;
@@ -1688,7 +1704,7 @@ main(void)
 
 	tally_check(!table_present(),
 	    "ensure: the table does not exist beforehand");
-	tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0,
+	tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL, 0) == 0,
 	    "ensure: the ruleset is committed");
 	tally_check(table_present(), "ensure: the table is present afterwards");
 	memset(&s, 0, sizeof(s));
@@ -1783,7 +1799,7 @@ main(void)
 	tally_check(rule_count("ntp-out") <= 0,
 	    "ensure: no uplink, no ntp-out rule");
 	test_lease();
-	tally_check(net_nat_ensure("tr0.", "up0") == 0,
+	tally_check(net_nat_ensure("tr0.", "up0", 0) == 0,
 	    "ensure: a second call, the net VM's ports and uplink, commits");
 	memset(&s, 0, sizeof(s));
 	tally_check(rule_walk("postrouting", &s) == 1 && !s.masq &&

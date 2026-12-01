@@ -327,6 +327,20 @@ session_name_valid(const char *name)
  */
 #define SESSION_SHARE_ROOT	"/share"
 /*
+ * The one real host group share_gid may name: a group made for the share
+ * alone (byol's install makes it, its login user in it, so the host
+ * session reads the agents' files in /share).  Any other real group is
+ * refused.
+ */
+#define SESSION_SHARE_HOST_GROUP	"swmshare"
+/*
+ * The comment on a session's own host account: an install makes it, by
+ * the session's name, at its uid, its group the same (byol).  The mark
+ * session_uid_ok takes a real account by: a name alone could be any
+ * directory's user.
+ */
+#define SESSION_ACCOUNT_GECOS		"scrotwmos session"
+/*
  * Inside a container world's root image with a home: a tmpfs of root's
  * the launcher mounts, read-only, where the monitor mounts each point
  * F11's m asks for at /points/<hour>, the share's at /points/share/<hour>.
@@ -731,6 +745,8 @@ struct session_config {
 	int			 net_gw_dns;	/* nat: the dom0's lease, or
 						 * byol's host resolver, sends
 						 * the gateway's 53 on (dns0) */
+	int			 net_peer;	/* nat: byol_peers, a client
+						 * reaches the others */
 	uint32_t		 net_dns;	/* trunk: its clients' resolver
 						 * (-D), host order; 0 none */
 	uint32_t		 net_ntp[4];	/* trunk: its time servers (-P),
@@ -854,12 +870,13 @@ int	session_config_validate(const struct session_config *cfg,
  * reach it -- a config file cannot, because the compositor refuses a
  * bad uid before the monitor is asked.  Refuses: a container or vm
  * with none; any value below the floor or at/above (uid_t)-1; a real
- * user's number; a uid a live session already holds.  taken[] names
- * the uids of the ntaken sessions already up.  Returns 0 to admit, -1
- * to refuse with a message in errbuf (if non-NULL).
+ * user's or group's number, but the session's own: one named name (the
+ * session's, or NULL for none); a uid a live session already holds.
+ * taken[] names the uids of the ntaken sessions already up.  Returns 0
+ * to admit, -1 to refuse with a message in errbuf (if non-NULL).
  */
-int	session_uid_ok(uid_t uid, int kind, const uid_t *taken,
-	    size_t ntaken, char *errbuf, size_t errlen);
+int	session_uid_ok(uid_t uid, const char *name, int kind,
+	    const uid_t *taken, size_t ntaken, char *errbuf, size_t errlen);
 
 /*
  * Does this session run as its own session_uid?  True for a container

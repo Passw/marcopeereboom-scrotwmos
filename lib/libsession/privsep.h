@@ -113,11 +113,14 @@ extern int	privsep_allow_hotplug;
 
 /*
  * byol: swm-wl off PID 1.  A container no net VM routes gets the host's
- * NAT, as a VM (net_trunk_nat_path).  Set before privsep_init(); the
- * monitor inherits it across the fork.  0 as PID 1: the box's init, or a
- * PID namespace's (a test's).
+ * NAT, as a VM (net_trunk_nat_path).  byol_peers, with byol alone: the
+ * nat clients reach one another by their own addresses (net_nat_ensure's
+ * peer); 0, the default, keeps them apart.  Set before privsep_init();
+ * the monitor inherits them across the fork.  0 as PID 1: the box's
+ * init, or a PID namespace's (a test's).
  */
 extern int	privsep_byol;
+extern int	privsep_byol_peers;
 /*
  * What a run not the box's init is called in the logs: "byol", or "a
  * test's init" (PID 1 of a PID namespace; mon_screen says the same).

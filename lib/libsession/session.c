@@ -1110,9 +1110,30 @@ session_kill_once(pid_t pid, int *killed)
 	}
 }
 
+/*
+ * Whether id is the session's own account: the user and the group at id
+ * both named name, the user's group id, its comment the install's mark
+ * (SESSION_ACCOUNT_GECOS).  An install names its sessions' uids on the
+ * host so their files show a name.  1 or 0.
+ */
+static int
+session_id_named(uid_t id, const char *name)
+{
+	struct passwd	*pw;
+	struct group	*gr;
+
+	if (name == NULL || (pw = getpwuid(id)) == NULL ||
+	    (gr = getgrgid((gid_t)id)) == NULL)
+		return (0);
+	return (strcmp(pw->pw_name, name) == 0 && pw->pw_gid == (gid_t)id &&
+	    pw->pw_gecos != NULL &&
+	    strcmp(pw->pw_gecos, SESSION_ACCOUNT_GECOS) == 0 &&
+	    strcmp(gr->gr_name, name) == 0);
+}
+
 int
-session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
-    char *errbuf, size_t errlen)
+session_uid_ok(uid_t uid, const char *name, int kind, const uid_t *taken,
+    size_t ntaken, char *errbuf, size_t errlen)
 {
 	const char	*real;
 	size_t		 i;
@@ -1133,9 +1154,12 @@ session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
 	 * run_gid is set to this number too, so it must not name a real
 	 * group either -- a uid that clears passwd can still collide with
 	 * a host group (LDAP/AD RID maps land above the floor), and a
-	 * setgid into it would reach that group's files.
+	 * setgid into it would reach that group's files.  The one exception
+	 * is the session's own account (session_id_named): its files are
+	 * the session's.
 	 */
-	if ((real = session_id_real(uid)) != NULL) {
+	if ((real = session_id_real(uid)) != NULL &&
+	    !session_id_named(uid, name)) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "session_uid %u is a real %s", (unsigned)uid, real);
@@ -1512,7 +1536,8 @@ int
 session_config_validate(const struct session_config *cfg,
     char *errbuf, size_t errlen)
 {
-	int	rm, image, ng;
+	struct group	*gr;
+	int		 rm, image, ng;
 
 	if (cfg == NULL) {
 		if (errbuf != NULL)
@@ -1866,9 +1891,13 @@ session_config_validate(const struct session_config *cfg,
 		 * real host group -- the same gate session_uid_ok puts on
 		 * the uid.  The floor is a denylist, not proof the gid is
 		 * synthetic: LDAP/AD RID maps land above it, and setgroups
-		 * would then give the session that real group's files.
+		 * would then give the session that real group's files.  The
+		 * one exception is a group named SESSION_SHARE_HOST_GROUP,
+		 * made for the share alone: its files are the share's.
 		 */
-		if (getgrgid((gid_t)cfg->share_gid) != NULL) {
+		gr = getgrgid((gid_t)cfg->share_gid);
+		if (gr != NULL &&
+		    strcmp(gr->gr_name, SESSION_SHARE_HOST_GROUP) != 0) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen,
 				    "share_gid %u is a real group",
@@ -3074,7 +3103,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		 * a packet.
 		 */
 		if ((getpid() == 1 && net_nat_ct_size(0) != 0) ||
-		    net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
+		    net_nat_ensure(NET_TAP_PREFIX, NULL, cfg->net_peer) != 0 ||
 		    (getpid() != 1 && net_nat_lease(NET_TAP_PREFIX, NULL, 0,
 		    0, 0, 0, NULL) != 0) || net_nat_reach(cfg->session_uid,
 		    (uint32_t)cfg->reach) != 0 || net_ip_forward(1) != 0) {

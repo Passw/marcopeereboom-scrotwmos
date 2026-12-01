@@ -103,7 +103,7 @@ wire(int vlan)
 	if (e2e_route(RESOLVER, 0xFFFFFFFFU, ADDR_I, 1) != 0 ||
 	    e2e_route(BEYOND & MASK24, MASK24, ADDR_I, 1) != 0 ||
 	    e2e_route(BEYOND_J, 0xFFFFFFFFU, ADDR_J, 1) != 0 ||
-	    net_nat_ensure(ports, vlan ? "up0" : NULL) != 0 ||
+	    net_nat_ensure(ports, vlan ? "up0" : NULL, 0) != 0 ||
 	    net_nat_lease(ports, vlan ? "up0" : NULL, 0, 0, 0, 0, NULL) != 0 ||
 	    net_sysctl("netfilter", "nf_conntrack_acct", "1\n", 0) != 0 ||
 	    net_sysctl("netfilter", "nf_conntrack_udp_timeout", "300\n",
@@ -562,7 +562,7 @@ lease_rows(int vlan)
 	    nw_arrives(nw_a, 7309, BEYOND, 4709, nw_i, BEYOND) == 1, "%s", name);
 	ok = lease(vlan, "up0", ADDR_I & MASK24, 0) == 0 &&
 	    e2e_ns_enter(nw_r) == 0 &&
-	    net_nat_ensure(ports, vlan ? "up0" : NULL) == 0 &&
+	    net_nat_ensure(ports, vlan ? "up0" : NULL, 0) == 0 &&
 	    e2e_ns_enter(e2e_ns_base()) == 0;
 	(void)snprintf(name, sizeof(name), "%s: a launch's ensure leaves the "
 	    "lease's rules be", m);

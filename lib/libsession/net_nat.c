@@ -709,6 +709,30 @@ out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 	rule_end(b, exprs);
 }
 
+/*
+ * A peer's accept (byol_peers: byol's clients reach one another): of
+ * chain, out a port (the prefix ports), and in forward from a port to
+ * the client block too.  In postrouting it keeps the masquerade off a
+ * peer's flow, so a client sees its peer's own address.
+ */
+static void
+peer_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *ports)
+{
+	size_t	exprs = rule_begin(b, req, seq, chain);
+
+	if (strcmp(chain, NAT_CHAIN_FWD) == 0) {
+		match_if(b, NFT_META_IIFNAME, ports, (uint16_t)strlen(ports),
+		    NFT_CMP_EQ);
+		match_addr(b, 16, NET_TAP_BASE, NET_TAP_BLOCK_MASK,
+		    NFT_CMP_EQ);			/* ip daddr */
+	}
+	match_if(b, NFT_META_OIFNAME, ports, (uint16_t)strlen(ports),
+	    NFT_CMP_EQ);
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+}
+
 /* A rule of from: from a port (the prefix iif; NULL, any), jump to. */
 static void
 jump_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *from,
@@ -1102,7 +1126,7 @@ nat_begin(struct nlbuf *b, uint32_t seq)
 }
 
 int
-net_nat_ensure(const char *ports, const char *oif)
+net_nat_ensure(const char *ports, const char *oif, int peer)
 {
 	struct nlbuf	b;
 	uint32_t	seq = 1;
@@ -1149,6 +1173,8 @@ net_nat_ensure(const char *ports, const char *oif)
 	nat_chain(&b, req, seq++, NAT_CHAIN_POST, NAT_TYPE_NAT,
 	    NF_INET_POST_ROUTING, SRCNAT_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_POST);
+	if (peer)
+		peer_rule(&b, req, seq++, NAT_CHAIN_POST, ports);
 	jump_rule(&b, req, seq++, NAT_CHAIN_POST, NULL, NAT_CHAIN_MASQ);
 
 	/*
@@ -1173,7 +1199,8 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * a DEL's flush is by -- dropped; an ICMP error whose quote is not
 	 * to its sender -- one client's quoting another's flow, which conntrack
 	 * calls RELATED and the masquerade sends on as the router -- dropped;
-	 * a new flow past its source's rate or cap dropped; the jump to
+	 * a new flow past its source's rate or cap dropped; with peer, a
+	 * client to a client out a port accepted; the jump to
 	 * dns-fwd, which net_nat_dns fills, the net VM's and dom0's alike:
 	 * the one path to the LAN a client has, its resolver's 53; the
 	 * jump to lease, which
@@ -1221,6 +1248,8 @@ net_nat_ensure(const char *ports, const char *oif)
 	    elem_limit);
 	source_limit_rule(&b, req, seq++, ports, NAT_SET_CAP, NAT_SET_CAP_ID,
 	    elem_connlimit);
+	if (peer)
+		peer_rule(&b, req, seq++, NAT_CHAIN_FWD, ports);
 	jump_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NAT_CHAIN_DNSFWD);
 	jump_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, NAT_CHAIN_LEASE);
 	nat_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
@@ -1266,11 +1295,11 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * The acked messages: the table, nine chains, five flushes, four
 	 * sets, eighteen rules and two each range of lan_ranges; with IPv6,
 	 * the ip6 table, its forward chain, its flush and its two drops;
-	 * with an uplink, ntp-out, its flush and its drop -- an NLMSG_ERROR
-	 * each to collect.
+	 * with an uplink, ntp-out, its flush and its drop; with peer, its
+	 * two accepts -- an NLMSG_ERROR each to collect.
 	 */
 	return (nat_commit(&b, seq, 37 + 2 * (int)LAN_RANGES + (ip6 ? 5 : 0) +
-	    (oif != NULL ? 3 : 0)));
+	    (oif != NULL ? 3 : 0) + (peer ? 2 : 0)));
 }
 
 /* True when net/mask (host order) lies in one of lan_ranges. */

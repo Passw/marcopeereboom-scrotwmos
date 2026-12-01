@@ -727,6 +727,7 @@ enum {
 	SWM_S_DEV_VM,
 	SWM_S_POINTS,
 	SWM_S_RESCUE,
+	SWM_S_BYOL_PEERS,
 	SWM_S_BAR_ACTION,
 	SWM_S_BAR_ACTION_EXPAND,
 	SWM_S_BAR_AT_BOTTOM,
@@ -783,6 +784,7 @@ enum {
 	SWM_S_VERBOSE_LAYOUT,
 	SWM_S_WARP_FOCUS,
 	SWM_S_WARP_POINTER,
+	SWM_S_NATURAL_SCROLL,
 	SWM_S_WAYLAND_CURSOR_SIZE,
 	SWM_S_WAYLAND_OUTPUT_HEIGHT,
 	SWM_S_WAYLAND_OUTPUT_WIDTH,
@@ -1078,7 +1080,7 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	    flags == SWM_S_BOOT_LOG || flags == SWM_S_DOM0_NET ||
 	    flags == SWM_S_NET_UPLINK || flags == SWM_S_NET_DNS ||
 	    flags == SWM_S_NET_NTP || flags == SWM_S_POINTS ||
-	    flags == SWM_S_DEV_VM)) {
+	    flags == SWM_S_DEV_VM || flags == SWM_S_BYOL_PEERS)) {
 		ALLOCSTR(emsg, "this option takes no selector");
 		return (1);
 	}
@@ -1116,6 +1118,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 	case SWM_S_POINTS:
 	case SWM_S_RESCUE:
 		break;	/* the monitor's, read by PID 1 before the fork */
+	case SWM_S_BYOL_PEERS:
+		break;	/* the monitor's, read off PID 1 before the fork */
 	case SWM_S_BAR_ACTION:
 		free(bar_argv[0]);
 		bar_argv[0] = expand_tilde(value);
@@ -1373,6 +1377,9 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		break;
 	case SWM_S_WARP_POINTER:
 		warp_pointer = (conf_atoi(value, 0) != 0);
+		break;
+	case SWM_S_NATURAL_SCROLL:
+		natural_scroll = (conf_atoi(value, 0) != 0);
 		break;
 	case SWM_S_WAYLAND_CURSOR_SIZE:
 		wayland_cursor_size = conf_atoi(value, 24);
@@ -2095,6 +2102,7 @@ struct config_option configopt[] = {
 	{ "dev_vm",				setconfvalue,		SWM_S_DEV_VM },
 	{ "points",				setconfvalue,		SWM_S_POINTS },
 	{ "rescue",				setconfvalue,		SWM_S_RESCUE },
+	{ "byol_peers",				setconfvalue,		SWM_S_BYOL_PEERS },
 	{ "autorun",				setautorun,		0 },
 	{ "bar_action",				setconfvalue,		SWM_S_BAR_ACTION },
 	{ "bar_action_expand",			setconfvalue,		SWM_S_BAR_ACTION_EXPAND },
@@ -2167,6 +2175,7 @@ struct config_option configopt[] = {
 	{ "maximized_unfocus",			setconfvalue,		SWM_S_MAXIMIZED_UNFOCUS },
 	{ "modkey",				setconfmodkey,		0 },
 	{ "move_step",				setconfvalue,		SWM_S_MOVE_STEP },
+	{ "natural_scroll",			setconfvalue,		SWM_S_NATURAL_SCROLL },
 	{ "program",				setconfspawn,		0 },
 	{ "quirk",				setconfquirk,		0 },
 	{ "region",				setconfregion,		0 },

@@ -27,7 +27,9 @@
  * uplink open too (the drop into a port from any other link); that no
  * IPv6 is forwarded from or to a client (the backstop).  And what a
  * client reaches (net_nat_reach): full the LAN and the internet, lan the
- * LAN alone, guest the internet alone.
+ * LAN alone, guest the internet alone.  And on dom0's taps, byol_peers:
+ * clients reach one another by their own addresses, and apart again
+ * without it.
  *
  * Then the uplink closed as a router closes it (net_nat_uplink_close):
  * the internet opens nothing into the router or through it to a client,
@@ -69,7 +71,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define PLAN		68
+#define PLAN		73
 #define LEG_VLAN	40		/* the vlan run's rows */
 
 #define RESOLVER	A4(192, 168, 0, 53)
@@ -214,17 +216,27 @@ route(int ns, uint32_t dst, uint32_t mask, uint32_t gw, int add)
 	return (rv);
 }
 
-/* The rules in R as a launch sets them: 0, or -1. */
+/*
+ * The rules in R as a launch sets them, peer as byol_peers says: 0, or
+ * -1.
+ */
 static int
-ensure(const char *ports, const char *oif)
+ensure_peer(const char *ports, const char *oif, int peer)
 {
 	int	rv = -1;
 
-	if (e2e_ns_enter(nw_r) == 0 && net_nat_ensure(ports, oif) == 0 &&
+	if (e2e_ns_enter(nw_r) == 0 && net_nat_ensure(ports, oif, peer) ==
+	    0 &&
 	    net_nat_lease(ports, oif, 0, 0, 0, 0, NULL) == 0)
 		rv = 0;
 	home();
 	return (rv);
+}
+
+static int
+ensure(const char *ports, const char *oif)
+{
+	return (ensure_peer(ports, oif, 0));
 }
 
 /* What the client of plan index reaches (net_nat_reach), in R: 0, or -1. */
@@ -318,6 +330,72 @@ reach_rows(const char *m, const char *ports, const char *oif)
 	if (!tally_check(a == 0 && b == 0 && c == 1, "%s: guest again: no "
 	    "LAN, the internet", m))
 		tally_detail("set %d, b's LAN %d, b's internet %d", a, b, c);
+}
+
+/*
+ * A datagram from A to B's own address, on a plain socket: 1 when B got
+ * it from A's own address, unmasqueraded; 0 not, or from another; -1.
+ */
+static int
+peer_src(void)
+{
+	struct sockaddr_in	sin, from;
+	socklen_t		flen = sizeof(from);
+	char			buf[8];
+	int			rx = -1, s = -1, r = -1;
+
+	if (e2e_ns_enter(nw_b) == 0)
+		rx = e2e_udp_bound(ADDR_B, 7201);
+	if (rx != -1 && e2e_ns_enter(nw_a) == 0)
+		s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	home();
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(ADDR_B);
+	sin.sin_port = htons(7201);
+	if (rx != -1 && s != -1 && sendto(s, "p", 1, 0,
+	    (struct sockaddr *)&sin, sizeof(sin)) == 1) {
+		r = 0;
+		if (e2e_readable(rx, 1000) && recvfrom(rx, buf, sizeof(buf), 0,
+		    (struct sockaddr *)&from, &flen) == 1 &&
+		    from.sin_addr.s_addr == htonl(ADDR_A))
+			r = 1;
+	}
+	if (rx != -1)
+		(void)close(rx);
+	if (s != -1)
+		(void)close(s);
+	return (r);
+}
+
+/*
+ * byol_peers (net_nat_ensure's peer), as a byol monitor runs it: a
+ * client reaches another by its own address, and the other sees that
+ * address; the router still out of reach; a lan client, whose nowan
+ * jump comes last, a peer too; and off again, the clients apart.
+ */
+static void
+peer_rows(const char *m, const char *ports, const char *oif)
+{
+	int	a, b, c;
+
+	a = ensure_peer(ports, oif, 1);
+	b = reach(nw_a, ADDR_B);
+	c = reach(nw_b, ADDR_A);
+	if (!tally_check(a == 0 && b == 1 && c == 1, "%s: peers: a client "
+	    "reaches another by its own address, both ways", m))
+		tally_detail("ensure %d, a to b %d, b to a %d", a, b, c);
+	tally_check(peer_src() == 1,
+	    "%s: peers: the other sees the client's own address", m);
+	tally_check(reach(nw_a, GW_A) == 0 && reach(nw_a, GW_B) == 0,
+	    "%s: peers: the router is still out of reach", m);
+	a = set_reach(1, SESSION_REACH_LAN);
+	b = reach(nw_b, ADDR_A);
+	c = set_reach(1, SESSION_REACH_GUEST);
+	tally_check(a == 0 && b == 1 && c == 0,
+	    "%s: peers: a lan client reaches a peer too", m);
+	tally_check(ensure(ports, oif) == 0 && reach(nw_a, ADDR_B) == 0,
+	    "%s: peers off: a client cannot reach another again", m);
 }
 
 /* The ports' DNS to addr (0: none) out oif, in R: 0, or -1. */
@@ -679,6 +757,8 @@ run(int vlan)
 	tally_check(a, "%s: a client reaches no private or link-local range",
 	    m);
 	reach_rows(m, ports, oif);
+	if (!vlan)
+		peer_rows(m, ports, oif);
 	/*
 	 * The second device, the second network routing the block back:
 	 * dom0 masquerades out any device, so a client reaches it; the net
