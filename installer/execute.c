@@ -582,8 +582,13 @@ step_run(struct step *s)
 {
 	int	rc, try;
 
-	if (s->kind == STEP_WRITE)
-		return (write_file(s));
+	if (s->kind == STEP_WRITE) {
+		rc = write_file(s);
+		/* A secret file's copy is done once it is written. */
+		if (s->secret)
+			step_secret_free(&s->content);
+		return (rc);
+	}
 	if (s->kind == STEP_CALL)
 		return (s->call(s->arg));
 	/*
@@ -606,14 +611,8 @@ step_run(struct step *s)
 	 * The secret (a passphrase) is done the instant the command has
 	 * consumed it -- wipe it now, not later.
 	 */
-	if (s->secret && s->input != NULL) {
-		size_t	n = strlen(s->input);
-
-		(void)munlock(s->input, n + 1);
-		explicit_bzero(s->input, n);
-		free(s->input);
-		s->input = NULL;
-	}
+	if (s->secret)
+		step_secret_free(&s->input);
 	return (rc);
 }
 

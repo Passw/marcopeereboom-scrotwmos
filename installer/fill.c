@@ -151,14 +151,15 @@ static const char *const	rescue_base[] = { "base-container",
  * their disks and seeds (vm_image.c), qemu-firmware the OpenBSD image's
  * OVMF, cdrtools' mkisofs its install ISO (vm_image_openbsd.c), curl and
  * gnupg's gpgv the builds' fetches and checks: vm_deps.c's need lists;
- * qrencode the TOTP secret's QR code for a phone (tpm.c preboot_tpm_totp).
+ * qrencode the TOTP secret's QR code for a phone (tpm.c preboot_tpm_totp);
+ * wireless-regdb the WiFi's channels and power where the box is.
  */
 static const char *const	byol_base[] = {
 	"base-system", "linux7.3", "linux-base", "device-mapper", "dosfstools",
 	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", "acpid",
 	"sudo", "swaylock", "swayidle", "xdg-utils", "qemu-system-amd64",
 	"qemu-img", "qemu-firmware", "cdrtools", "curl", "gnupg", "qrencode",
-	NULL
+	"wireless-regdb", NULL
 };
 
 static int	copy_tree(const char *, const char *, uid_t);
@@ -607,9 +608,34 @@ fill_scale(int px)
 }
 
 /*
- * A root dark (dark) or not: GTK 3's and 4's prefer-dark settings, and
- * Firefox's policy, its theme, its UI and the pages' preference when
- * dark, and its scale by the screen's density (fill_font_px) either way.
+ * gvim's: Terminus, as foot, in points (foot's pixels at 96 dpi); dark,
+ * as foot, when dark.
+ */
+static int
+root_gvimrc(int rootfd, int px, int dark)
+{
+	char	vimrc[192];
+	int	d, rc;
+
+	(void)snprintf(vimrc, sizeof(vimrc), "\" scrotwmos: Terminus%s, as "
+	    "foot.\nset guifont=Terminus\\ Bold\\ %g\n%s", dark ?
+	    " and dark" : "", px * 0.75, dark ? "set background=dark\n"
+	    "highlight Normal guifg=grey90 guibg=black\n" : "");
+	if (dirs_in(rootfd, "usr/share/vim") != 0 ||
+	    (d = dir_in(rootfd, "usr/share/vim")) < 0) {
+		warn("usr/share/vim in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "gvimrc", vimrc, strlen(vimrc), 0644);
+	(void)close(d);
+	return (rc);
+}
+
+/*
+ * A root dark (dark) or not: GTK 3's and 4's prefer-dark settings, gvim's
+ * (root_gvimrc), and Firefox's policy, its theme, its UI and the pages'
+ * preference when dark, and its scale by the screen's density
+ * (fill_font_px) either way.
  */
 static int
 root_dark(int rootfd, int dark, int px)
@@ -638,7 +664,7 @@ root_dark(int rootfd, int dark, int px)
 		rc = fill_file_at(d, "settings.ini", gtk, strlen(gtk), 0644);
 		(void)close(d);
 	}
-	if (rc != 0)
+	if (rc != 0 || root_gvimrc(rootfd, px, dark) != 0)
 		return (-1);
 	(void)snprintf(pol, sizeof(pol),
 	    "{ \"policies\": { \"Preferences\": {\n"
@@ -674,7 +700,49 @@ root_dark(int rootfd, int dark, int px)
 }
 
 /*
- * The desktop: bitmap fonts allowed (Terminus is one), foot's font, and
+ * The user's own programs on PATH, for the login shell foot runs, from
+ * /etc/profile: ~/.local/bin, where a user installs a program of their
+ * own.
+ */
+static const char	root_path_sh[] = "# scrotwmos: the user's own "
+    "programs.\n"
+    "case \":$PATH:\" in\n"
+    "*\":$HOME/.local/bin:\"*) ;;\n"
+    "*) PATH=\"$HOME/.local/bin:$PATH\" ;;\n"
+    "esac\n";
+
+/*
+ * byol's: a login the compositor did not start (ssh, a console) finds
+ * its runtime directory, and scrotwmctl its control socket, when the
+ * directory is the user's own.
+ */
+static const char	byol_runtime_sh[] = "# scrotwmos: the compositor's "
+    "runtime directory, for a login it did not start.\n"
+    "[ -z \"$XDG_RUNTIME_DIR\" ] && [ -O /run/swm ] &&\n"
+    "    export XDG_RUNTIME_DIR=/run/swm\n";
+
+static int
+root_path(int rootfd)
+{
+	int	d, rc;
+
+	if (dirs_in(rootfd, "etc/profile.d") != 0 ||
+	    (d = dir_in(rootfd, "etc/profile.d")) < 0) {
+		warnx("etc/profile.d/scrotwmos-path.sh in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "scrotwmos-path.sh", root_path_sh,
+	    strlen(root_path_sh), 0644);
+	(void)close(d);
+	return (rc);
+}
+
+/*
+ * The desktop: bitmap fonts allowed (Terminus is one), foot's font and
+ * its black background (foot's own dark theme is gray), tmux told foot
+ * draws 24-bit color (its own list names xterm alone, and it would
+ * round every color to 256), gvim's font Terminus too (Pango draws
+ * the package's OTB, not its PCF; points, foot's pixels at 96 dpi), and
  * the resolver file there for the dom0's to be bound over.
  */
 static int
@@ -683,6 +751,8 @@ root_desktop(int rootfd, int px)
 	static const char *const	nobitmaps[] = { "70-no-bitmaps.conf",
 	    "70-no-bitmaps-and-emoji.conf", "70-no-bitmaps-except-emoji.conf" };
 	char		 foot[160];
+	const char	*tmux = "# scrotwmos: foot draws 24-bit color.\n"
+	    "set -as terminal-features \",foot*:RGB\"\n";
 	struct stat	 sb;
 	size_t		 i;
 	int		 d, rc;
@@ -708,7 +778,10 @@ root_desktop(int rootfd, int px)
 	    "login-shell=yes\n"
 	    "\n"
 	    "[scrollback]\n"
-	    "lines=10000\n", px);
+	    "lines=10000\n"
+	    "\n"
+	    "[colors-dark]\n"
+	    "background=000000\n", px);
 	if (dirs_in(rootfd, "etc/xdg/foot") != 0)
 		return (-1);
 	if ((d = dir_in(rootfd, "etc/xdg/foot")) < 0) {
@@ -719,11 +792,14 @@ root_desktop(int rootfd, int px)
 	(void)close(d);
 	if (rc != 0)
 		return (-1);
+	if (root_gvimrc(rootfd, px, 0) != 0)
+		return (-1);
 	if ((d = dir_in(rootfd, "etc")) < 0) {
 		warn("etc in image");
 		return (-1);
 	}
-	if (fstatat(d, "resolv.conf", &sb, AT_SYMLINK_NOFOLLOW) != 0)
+	if ((rc = fill_file_at(d, "tmux.conf", tmux, strlen(tmux), 0644)) ==
+	    0 && fstatat(d, "resolv.conf", &sb, AT_SYMLINK_NOFOLLOW) != 0)
 		rc = fill_file_at(d, "resolv.conf", "", 0, 0644);
 	(void)close(d);
 	return (rc);
@@ -1454,6 +1530,18 @@ static const char *const	byol_links[][2] = {
 	{ "tt", "build/bin/tt/tt" }
 };
 
+/* Its man pages, the tree's man/ (mk/byol-tree.mk), on man's path. */
+static const char *const	byol_man[][2] = {
+	{ "man1", "swm-wl.1" },
+	{ "man1", "scrotwmctl.1" },
+	{ "man7", "scrotwmos.7" },
+	{ "man5", "scrotwmos.conf.5" },
+	{ "man8", "swmtool.8" },
+	{ "man5", "swmtool-answer.5" },
+	{ "man8", "swm-vmm.8" },
+	{ "man8", "scrotwmd.8" }
+};
+
 /* A link name -> to in rel under rootfd, replacing one there.  0, or -1. */
 static int
 link_in(int rootfd, const char *rel, const char *name, const char *to)
@@ -1530,6 +1618,7 @@ byol_tree(int rootfd, const char *mnt, const char *tree)
 {
 	char	path[PATH_MAX], next[PATH_MAX], to[PATH_MAX];
 	size_t	i;
+	int	d, rc;
 
 	if (dirs_in(rootfd, INSTALL_BYOL_TREE) != 0 ||
 	    under(path, sizeof(path), mnt, INSTALL_BYOL_TREE) != 0 ||
@@ -1540,6 +1629,23 @@ byol_tree(int rootfd, const char *mnt, const char *tree)
 		(void)snprintf(to, sizeof(to), "/" INSTALL_BYOL_TREE "/%s",
 		    byol_links[i][1]);
 		if (link_in(rootfd, "usr/local/bin", byol_links[i][0], to) != 0)
+			return (-1);
+	}
+	/*
+	 * Copies, not links: man's index (makewhatis) takes no page whose
+	 * link leaves its tree.
+	 */
+	for (i = 0; i < sizeof(byol_man) / sizeof(byol_man[0]); i++) {
+		(void)snprintf(to, sizeof(to), "usr/local/share/man/%s",
+		    byol_man[i][0]);
+		(void)snprintf(path, sizeof(path), "%s/man/%s", tree,
+		    byol_man[i][1]);
+		if (dirs_in(rootfd, to) != 0 || (d = dir_in(rootfd, to)) < 0)
+			return (-1);
+		(void)unlinkat(d, byol_man[i][1], 0);
+		rc = copy_file(path, d, byol_man[i][1], 0644);
+		(void)close(d);
+		if (rc != 0)
 			return (-1);
 	}
 	return (0);
@@ -1686,6 +1792,16 @@ int
 fill_byol_files(int rootfd, const char *mnt, const char *user,
     const char *keyboard, const char *tree, const char *serial)
 {
+	int	d, rc;
+
+	if (root_path(rootfd) != 0 ||
+	    (d = dir_in(rootfd, "etc/profile.d")) < 0)
+		return (-1);
+	rc = fill_file_at(d, "scrotwmos-runtime.sh", byol_runtime_sh,
+	    strlen(byol_runtime_sh), 0644);
+	(void)close(d);
+	if (rc != 0)
+		return (-1);
 	/* A serial console gets its getty. */
 	if (byol_tree(rootfd, mnt, tree) != 0 ||
 	    byol_scripts(rootfd, user, keyboard) != 0 ||
@@ -4269,7 +4385,7 @@ fill_root_files(int rootfd, const char *mnt, const char *own,
 	if (root_locale(rootfd, lang) != 0 ||
 	    root_desktop(rootfd, px) != 0 ||
 	    root_dark(rootfd, dark, px) != 0 ||
-	    root_prompt(rootfd, session) != 0 ||
+	    root_prompt(rootfd, session) != 0 || root_path(rootfd) != 0 ||
 	    root_shells(rootfd) != 0 || root_sshd(rootfd) != 0 ||
 	    fill_ssh_client(rootfd) != 0 ||
 	    root_session(rootfd, mnt, own, kernels, session, home,

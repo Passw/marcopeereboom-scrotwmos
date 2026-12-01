@@ -203,6 +203,11 @@ test_worlds(void)
 	    streq(answer_why("rom_approve", "x"), "not sha256 (64 hex)"),
 	    "a refusal: each validator's own one cause; answer_why the keys "
 	    "answer_valid takes");
+	tally_check(parse(B "peers = yes\n", &ans) == 0 &&
+	    streq(ans.peers, "yes") && parses(B "peers = no\n") &&
+	    !parses(B "peers = 1\n"),
+	    "peers: a byol takes yes or no, nothing else");
+	answer_free(&ans);
 	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
 	    "worlds: swap_fill defaults to yes");
 	answer_free(&ans);
@@ -493,6 +498,36 @@ test_worlds(void)
 	tally_check(parse(B, &ans) == 0 && streq(ans.packages, "shell"),
 	    "byol: packages defaults to the shell set");
 	answer_free(&ans);
+	tally_check(parses(B "packages = shell,agentic\n"),
+	    "the agentic set");
+	/* An account the root holds already is no session's nor user's. */
+	tally_check(refused_with(B "session[video] = container\n"
+	    "session_ws[video] = 3\n", "a system account's name") &&
+	    refused_with(B "session[swmshare] = container\n"
+	    "session_ws[swmshare] = 3\n", "") &&
+	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
+	    "user = wheel\npassword_hash = $6$abc$def\ntimezone = UTC\n") &&
+	    parses(B "session[dev-a] = container\nsession_ws[dev-a] = 3\n"),
+	    "byol: a session or user by a system account's name is refused");
+	/* WiFi: byol's, the network and its key together. */
+	tally_check(parse(B "wifi_ssid = Home Net\nwifi_psk = secret123\n",
+	    &ans) == 0 && streq(ans.wifi_ssid, "Home Net") &&
+	    streq(ans.wifi_psk, "secret123"),
+	    "wifi: a network and its passphrase");
+	answer_free(&ans);
+	tally_check(parses(B "wifi_ssid = n\nwifi_psk = "
+	    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF"
+	    "\n") && !parses(B "wifi_ssid = n\nwifi_psk = short\n") &&
+	    !parses(B "wifi_ssid = n\nwifi_psk = has\"quote\n") &&
+	    !parses(B "wifi_ssid = a\"b\nwifi_psk = secret123\n") &&
+	    !parses(B "wifi_ssid = 0123456789012345678901234567890123\n"
+	    "wifi_psk = secret123\n"),
+	    "wifi: a 64-hex key; a short key, a quote, a long name refused");
+	tally_check(refused_with(B "wifi_ssid = n\n", "go together") &&
+	    refused_with(B "wifi_psk = secret123\n", "go together") &&
+	    refused_with(D W4 "wifi_ssid = n\nwifi_psk = secret123\n",
+	    "go together"),
+	    "wifi: one without the other, or on a dom0, refused");
 	tally_check(parse(B "packages = shell,go-development,office\n",
 	    &ans) == 0 &&
 	    streq(ans.packages, "shell,go-development,office"),
@@ -817,6 +852,9 @@ test_byol_sessions(void)
 	    !parses(B "session[share] = vm\nsession_ws[share] = 3\n"),
 	    "byol: a session needs its kind and workspaces; host and share "
 	    "are no names");
+	tally_check(!parses(B "session[u] = vm\nsession_ws[u] = 3\n") &&
+	    parses(B "session[uu] = vm\nsession_ws[uu] = 3\n"),
+	    "byol: a session is not named as the login user");
 	tally_check(!parses(B CA "session[dev-b] = vm\nsession_ws[dev-b] = 4\n")
 	    && !parses(B "session[a] = vm\nsession_ws[a] = 1-10\n") &&
 	    parses(B "session[a] = vm\nsession_ws[a] = 2-10\n"),
@@ -971,9 +1009,11 @@ test_edges(void)
 	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "encrypt = no\n") &&
 	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\nuser = u\n") &&
+	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	    "peers = no\n") &&
 	    !parses(DW "session = container\n") && !parses(DW "gpu = yes\n"),
-	    "edges: no encrypt, a dom0 takes no user; session needs a name, "
-	    "gpu is no key");
+	    "edges: no encrypt, a dom0 takes no user or peers; session needs "
+	    "a name, gpu is no key");
 #define S	"network = static\n"
 	tally_check(!parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.255\ndns = 9.9.9.9\n") &&
@@ -1022,7 +1062,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(164);
+	tally_plan(171);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

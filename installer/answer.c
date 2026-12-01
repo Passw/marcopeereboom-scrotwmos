@@ -25,6 +25,7 @@
 #include "installer/install.h"
 #include "lib/libswm/conflex.h"
 #include "lib/libsession/session_uid.h"	/* SESSION_SHARE_GROUP */
+#include "lib/libsession/session.h"	/* SESSION_SHARE_HOST_GROUP */
 #include "lib/libsession/points_hour.h"	/* points_hour_parse */
 #include "lib/libkeys/keys.h"		/* KEYS_PLACE_ADDR_MAX */
 #include "lib/libkeys/keys_layout.h"
@@ -90,14 +91,42 @@ v_keyboard(const char *s)
 }
 
 /*
- * A login name: a lowercase letter, then the usual set.  Not root, not
- * nobody, and never a leading _ -- the system accounts' mark (the dom0
- * compositor is _swm): an install never makes or names one.
+ * The accounts a byol's root holds before the install makes its own: Void's
+ * base-files (/etc/passwd, /etc/group), the bus's, which every root has
+ * (answer_essentials), and the install's groups.  An account the install
+ * makes -- the login user, a session's -- takes none: useradd and groupadd
+ * would refuse it with the disk already filled.  The system accounts
+ * packages add carry a leading _, which no name here may.
+ */
+static const char *const	account_held[] = {
+	"root", "nobody", "bin", "sys", "kmem", "wheel", "tty", "tape",
+	"daemon", "floppy", "disk", "lp", "dialout", "audio", "video", "utmp",
+	"adm", "cdrom", "optical", "mail", "storage", "scanner", "network",
+	"kvm", "input", "plugdev", "usbmon", "sgx", "nogroup", "users",
+	"xbuilder", "dbus", SESSION_SHARE_HOST_GROUP,
+};
+
+/* Whether an install may make an account by this name: 0 or -1. */
+static int
+account_free(const char *s)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(account_held) / sizeof(account_held[0]); i++)
+		if (strcmp(s, account_held[i]) == 0)
+			return (-1);
+	return (0);
+}
+
+/*
+ * A login name: a lowercase letter, then the usual set, and free
+ * (account_free).  Never a leading _ -- the system accounts' mark (the
+ * dom0 compositor is _swm): an install never makes or names one.
  */
 static const char *
 v_user(const char *s)
 {
-	if (strcmp(s, "root") == 0 || strcmp(s, "nobody") == 0)
+	if (account_free(s) != 0)
 		return ("a system name");
 	if (s[0] != '\0' && strchr(LOWER, (unsigned char)s[0]) == NULL)
 		return ("must start with a lowercase letter");
@@ -161,6 +190,44 @@ v_hour(const char *s)
 
 	return (points_hour_parse(s, &t) == 0 ? NULL : "not an hour such as "
 	    "20261125T1400Z");
+}
+
+/*
+ * A WiFi network's name: 1 to 32 bytes, printable, no '"' or '\\' (it
+ * is quoted in wpa_supplicant.conf).
+ */
+static const char *
+v_ssid(const char *s)
+{
+	size_t	i, n = strlen(s);
+
+	if (n == 0)
+		return ("empty");
+	if (n > 32)
+		return ("longer than 32 characters");
+	for (i = 0; i < n; i++)
+		if (s[i] < 0x20 || s[i] > 0x7e || s[i] == '"' || s[i] == '\\')
+			return ("printable characters only, no \" or \\");
+	return (NULL);
+}
+
+/*
+ * Its key: the passphrase, 8 to 63 printable bytes with no '"' or '\\',
+ * or the 64 hex digits wpa_passphrase derives.
+ */
+static const char *
+v_psk(const char *s)
+{
+	size_t	i, n = strlen(s);
+
+	if (n == 64 && strspn(s, DIGIT "abcdefABCDEF") == 64)
+		return (NULL);
+	if (n < 8 || n > 63)
+		return ("8 to 63 characters, or 64 hex digits");
+	for (i = 0; i < n; i++)
+		if (s[i] < 0x20 || s[i] > 0x7e || s[i] == '"' || s[i] == '\\')
+			return ("printable characters only, no \" or \\");
+	return (NULL);
 }
 
 /*
@@ -528,6 +595,9 @@ static const struct {
 	{ "chromium",		"chromium pciutils" },
 	{ "c-development",	"base-devel clang gdb git ctags cscope vim" },
 	{ "go-development",	"go gopls delve git vim" },
+	/* An agent's: what a coding agent reaches for, without root. */
+	{ "agentic",		"python3 python3-pip make gcc nodejs "
+	    "github-cli fd git curl jq ripgrep" },
 	{ "office",		"libreoffice zathura zathura-pdf-mupdf" },
 	{ "rescue",		"cryptsetup device-mapper xfsprogs dosfstools "
 	    "e2fsprogs gptfdisk parted nvme-cli smartmontools hdparm ddrescue "
@@ -556,6 +626,10 @@ const char *const	answer_essentials[] = {
 	"xwayland-satellite",
 	/* the screenshots MOD+s and MOD+Shift+s spawn */
 	"grim",
+	/* the clipboard from a shell, wl-copy and wl-paste */
+	"wl-clipboard",
+	/* JSON from a shell, for scripts */
+	"jq",
 	/* the software GL runtime apps need, and TLS roots */
 	"mesa-dri", "ca-certificates",
 	/*
@@ -929,6 +1003,9 @@ static const struct field fields[] = {
 	{ "timezone",		offsetof(struct install_answer, timezone),	1, v_timezone },
 	{ "repo",		offsetof(struct install_answer, repo),		0, v_repo },
 	{ "serial_console",	offsetof(struct install_answer, serial_console),0, v_serial },
+	{ "peers",		offsetof(struct install_answer, peers),		0, v_yesno },
+	{ "wifi_ssid",		offsetof(struct install_answer, wifi_ssid),	0, v_ssid },
+	{ "wifi_psk",		offsetof(struct install_answer, wifi_psk),	0, v_psk },
 	/* The network: dhcp, or static with the three below (checked after
 	 * the walk). */
 	{ "network",		offsetof(struct install_answer, network),	0, v_network },
@@ -1436,6 +1513,17 @@ answer_byol_sessions(const char *path, struct install_answer *ans, int dhcp)
 		}
 		answer_default(&s->apps, "");
 		answer_default(&s->share, "no");
+		/* Its uid's account on the host is its name (plan.c). */
+		if (ans->user != NULL && strcmp(s->name, ans->user) == 0) {
+			warnx("%s: session %s: the login user's name", path,
+			    s->name);
+			return (-1);
+		}
+		if (account_free(s->name) != 0) {
+			warnx("%s: session %s: a system account's name", path,
+			    s->name);
+			return (-1);
+		}
 	}
 	return (0);
 }
@@ -1650,9 +1738,17 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * are its worlds.  byol's keys have no meaning there, and taking one
 	 * silently would misstate the install.
 	 */
-	if (dom0 && (ans->user != NULL || ans->password_hash != NULL)) {
-		warnx("%s: dom0 takes no user or password_hash: worlds "
-		    "are logins", path);
+	if (dom0 && (ans->user != NULL || ans->password_hash != NULL ||
+	    ans->peers != NULL)) {
+		warnx("%s: dom0 takes no user, password_hash or peers: worlds "
+		    "are logins, and sessions stay apart", path);
+		answer_free(ans);
+		return (-1);
+	}
+	/* WiFi: byol's, the network and its key together. */
+	if ((ans->wifi_ssid != NULL) != (ans->wifi_psk != NULL) ||
+	    (dom0 && ans->wifi_ssid != NULL)) {
+		warnx("%s: wifi_ssid and wifi_psk go together, on byol", path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1773,6 +1869,11 @@ answer_free(struct install_answer *ans)
 	free(ans->timezone);
 	free(ans->repo);
 	free(ans->serial_console);
+	free(ans->peers);
+	free(ans->wifi_ssid);
+	if (ans->wifi_psk != NULL)
+		explicit_bzero(ans->wifi_psk, strlen(ans->wifi_psk));
+	free(ans->wifi_psk);
 	free(ans->network);
 	free(ans->address);
 	free(ans->gateway);

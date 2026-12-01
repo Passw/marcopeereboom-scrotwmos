@@ -22,10 +22,10 @@
 # scrotwmctl, the static agent, the static swmtool, swm-vmm, byol's boot
 # stub, the signed guest blob with its index and the tree key, the
 # guest's native-context Mesa and its manifest (each by its index line),
-# swmtool vm create's sizes, and the version.  With a vmm-gfx, the
-# static one, so a VM session draws on the GPU: the monitor finds it at
-# build/vmm-gfx/vmm-gfx.  make release makes the release's, with
-# vmm-gfx; the install suites make their own, without it.
+# swmtool vm create's sizes, the man pages, and the version.  With a
+# vmm-gfx, the static one, so a VM session draws on the GPU: the monitor
+# finds it at build/vmm-gfx/vmm-gfx.  make release makes the release's,
+# with vmm-gfx; the install suites make their own, without it.
 #
 # $(call byol_tree,<dir>,<build>,<vmm-gfx or nothing>) is the recipe:
 # the tree made again in <dir> from the build tree <build>, run from the
@@ -54,6 +54,12 @@ byol_kernel_files = $(call byol_guest,$(1)) $(call byol_guest,$(1)).sig \
 BYOL_VM_SIZES = $(wildcard vm/recipes/sizes/*.yaml)
 BYOL_CT_SIZES = $(wildcard ct/recipes/sizes/*.yaml)
 BYOL_SIZES = $(BYOL_VM_SIZES) $(BYOL_CT_SIZES)
+# The man pages of what the tree ships, under man/: swmtool fill byol
+# links each into /usr/local/share/man, on man's path.
+BYOL_MAN = bin/swm-wl/swm-wl.1 bin/scrotwmctl/scrotwmctl.1 \
+	share/man/man7/scrotwmos.7 share/man/man7/scrotwmos-byol.7 \
+	lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
+	installer/swmtool-answer.5 vmm/swm-vmm.8 bin/scrotwmd/scrotwmd.8
 
 # The one list: each file the tree takes, "<from> <to, under the tree>
 # <mode>".  $(call byol_take,<build>,<vmm-gfx or nothing>) is all but
@@ -74,6 +80,7 @@ byol_take = $(1)/bin/swm-wl/swm-wl build/bin/swm-wl/swm-wl 0755 \
 	kernel/keys/kernel.pub kernel/keys/kernel.pub 0644 \
 	kernel/TREE kernel/TREE 0644 \
 	$(foreach f,$(BYOL_SIZES),$(f) $(f) 0644) \
+	$(foreach m,$(BYOL_MAN),$(m) man/$(notdir $(m)) 0644) \
 	$(VERSION_FILE) VERSION 0644
 byol_take_kernel = $(foreach f,index index.sig \
 	$(call byol_kernel_files,$(1)),$(1)/kernel/$(f) build/kernel/$(f) 0644)

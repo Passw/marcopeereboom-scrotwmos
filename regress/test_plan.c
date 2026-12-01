@@ -220,7 +220,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(89);
+	tally_plan(92);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -548,6 +548,9 @@ main(void)
 		    "the command line is written before the kernels");
 	}
 
+	tally_check(find_write(&p, "wpa_supplicant") < 0,
+	    "wifi: none without the keys");
+
 	plan_free(&p);
 	answer_free(ans);	/* answer_from reuses one static; free before reuse */
 
@@ -617,6 +620,21 @@ main(void)
 		    "then the chroot's binds, as without sessions");
 		tally_check(sp.step[at + 10].retries > 0,
 		    "the disk's unmount is retried, as the target's");
+		{
+			int	iu = find_chroot(&sp, "useradd");
+			const struct step	*g = &sp.step[iu + 1];
+			const struct step	*u = &sp.step[iu + 2];
+			const struct step	*u2 = &sp.step[iu + 4];
+
+			tally_check(iu >= 0 && cmd_has(g, "groupadd") &&
+			    cmd_has(g, "500001") && cmd_has(g, "dev-a") &&
+			    cmd_has(u, "useradd") && cmd_has(u, "500001") &&
+			    cmd_has(u, "/var/lib/scrotwmos/home/dev-a") &&
+			    cmd_has(u, "/sbin/nologin") && cmd_has(u, "-M") &&
+			    cmd_has(u2, "500002") && cmd_has(u2, "dev-b"),
+			    "each session's uid an account by its name, after "
+			    "the login user");
+		}
 		plan_free(&sp);
 		answer_free(ans4);
 	}
@@ -653,6 +671,48 @@ main(void)
 		answer_free(ans6);
 	}
 
+	/*
+	 * WiFi: wpa_supplicant's config, root's alone and a secret, the
+	 * passphrase quoted and a 64-hex key bare; its service on.  None
+	 * without the keys.
+	 */
+	{
+		struct install_answer	*answ;
+		struct plan		 sp;
+		int			 iw, il, ok = 1, k;
+		static const char *const	psk[2] = { "secret123",
+		    "0123456789abcdef0123456789abcdef"
+		    "0123456789abcdef0123456789abcdef" };
+		char			 body[512], want[128];
+
+		for (k = 0; k < 2; k++) {
+			(void)snprintf(body, sizeof(body), "base = byol\n"
+			    "keyboard = us\ndisk = largest\nhostname = h\n"
+			    "user = u\npassword_hash = " HASH "\n"
+			    "timezone = UTC\nwifi_ssid = Home Net\n"
+			    "wifi_psk = %s\n", psk[k]);
+			(void)snprintf(want, sizeof(want), "\tpsk=%s%s%s\n",
+			    k ? "" : "\"", psk[k], k ? "" : "\"");
+			answ = answer_from(body);
+			ok = ok && plan_compute(answ, "/dev/vda", "/mnt", "t",
+			    "r", "c", "s3kr1t", NULL, UUID, RU, EI, 0, NULL,
+			    &sp) == 0;
+			iw = find_write(&sp,
+			    "/mnt/etc/wpa_supplicant/wpa_supplicant.conf");
+			il = find_cmd(&sp, "ln");
+			ok = ok && iw >= 0 && sp.step[iw].mode == 0600 &&
+			    sp.step[iw].secret == 1 &&
+			    strstr(sp.step[iw].content,
+			    "\tssid=\"Home Net\"\n") != NULL &&
+			    strstr(sp.step[iw].content, want) != NULL &&
+			    il > iw && cmd_has(&sp.step[il],
+			    "/mnt/etc/runit/runsvdir/default/wpa_supplicant");
+			plan_free(&sp);
+			answer_free(answ);
+		}
+		tally_check(ok, "wifi: its network written root's, a secret; "
+		    "its service on");
+	}
 	/* With serial_console set, the console rides onto the kernel cmdline. */
 	{
 		struct install_answer	*ans2 = answer_from(

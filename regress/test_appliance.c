@@ -11370,13 +11370,31 @@ root_files(struct built *b)
 		at("fr/etc/xdg/foot/foot.ini", p, sizeof(p));
 		got = slurp(p, &glen);
 		ok = ok && got != NULL &&
-		    strstr((char *)got, "font=Terminus") != NULL;
+		    strstr((char *)got, "font=Terminus") != NULL &&
+		    strstr((char *)got, "\n[colors-dark]\nbackground=000000\n")
+		    != NULL;
+		free(got);
+		at("fr/usr/share/vim/gvimrc", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = ok && got != NULL && strstr((char *)got,
+		    "set guifont=Terminus\\ Bold\\ ") != NULL;
+		free(got);
+		at("fr/etc/tmux.conf", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = ok && got != NULL && strstr((char *)got,
+		    "set -as terminal-features \",foot*:RGB\"\n") != NULL;
 		free(got);
 		/* The prompt: the session's name and the directory. */
 		at("fr/etc/profile.d/scrotwmos-prompt.sh", p, sizeof(p));
 		got = slurp(p, &glen);
 		ok = ok && got != NULL &&
 		    strstr((char *)got, "\nPS1='ab:\\W \\$ '\n") != NULL;
+		free(got);
+		/* The user's own programs, ~/.local/bin, on PATH. */
+		at("fr/etc/profile.d/scrotwmos-path.sh", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = ok && got != NULL && strstr((char *)got,
+		    "PATH=\"$HOME/.local/bin:$PATH\"") != NULL;
 		free(got);
 		at("fr/etc/resolv.conf", p, sizeof(p));
 		ok = ok && lstat(p, &sb) == 0 && S_ISREG(sb.st_mode) &&
@@ -11843,12 +11861,17 @@ byol_fill(struct built *b)
 		    "bt/build/bin/swm-wl/swm-wl",
 		    "bt/build/bin/scrotwmctl/scrotwmctl",
 		    "bt/build/static/swmtool",
-		    "bt/kernel/TREE" };
+		    "bt/kernel/TREE",
+		    "bt/man/swm-wl.1", "bt/man/scrotwmctl.1",
+		    "bt/man/scrotwmos.7",
+		    "bt/man/scrotwmos.conf.5", "bt/man/swmtool.8",
+		    "bt/man/swmtool-answer.5", "bt/man/swm-vmm.8",
+		    "bt/man/scrotwmd.8" };
 		static const char *const	mk[] = { "bt", "bt/build",
 		    "bt/build/bin", "bt/build/bin/swm-wl",
 		    "bt/build/bin/scrotwmctl", "bt/build/static", "bt/kernel",
-		    "fb", "fb/etc", "fb/etc/runit", "fb/etc/runit/runsvdir",
-		    "fb/etc/runit/runsvdir/default" };
+		    "bt/man", "fb", "fb/etc", "fb/etc/runit",
+		    "fb/etc/runit/runsvdir", "fb/etc/runit/runsvdir/default" };
 		uint8_t		*got;
 		size_t		 glen;
 		struct stat	 sb;
@@ -11893,6 +11916,15 @@ byol_fill(struct built *b)
 		ok = ok && strcmp(q,
 		    "/usr/lib/scrotwmos/build/static/swmtool") == 0 &&
 		    is("fb/usr/lib/scrotwmos/build/static/swmtool", S_IFREG);
+		/* Its man pages, on man's path: copies, man's index's. */
+		at("fb/usr/local/share/man/man1/scrotwmctl.1", p, sizeof(p));
+		got = slurp(p, &glen);
+		ok = ok && got != NULL &&
+		    strcmp((char *)got, "bt/man/scrotwmctl.1") == 0 &&
+		    is("fb/usr/local/share/man/man5/swmtool-answer.5",
+		    S_IFREG) &&
+		    is("fb/usr/local/share/man/man8/scrotwmd.8", S_IFREG);
+		free(got);
 		/* Its config is the plan's (appliance_byol_conf): its dir. */
 		ok = ok && is("fb/etc/scrotwmos", S_IFDIR) &&
 		    absent("fb/etc/scrotwmos/swm-wl.conf");
@@ -12005,6 +12037,23 @@ byol_fill(struct built *b)
 		l = readlink(p, q, sizeof(q) - 1);
 		q[l > 0 ? l : 0] = '\0';
 		ok = ok && strcmp(q, "/etc/sv/swm-tpm-seal") == 0;
+		/* The user's own programs, ~/.local/bin, on PATH. */
+		at("fb/etc/profile.d/scrotwmos-path.sh", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got,
+		    "PATH=\"$HOME/.local/bin:$PATH\"") != NULL;
+		free(got);
+		/* A login the compositor did not start: its runtime dir. */
+		at("fb/etc/profile.d/scrotwmos-runtime.sh", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got,
+		    "export XDG_RUNTIME_DIR=/run/swm\n") != NULL;
+		free(got);
+		/* dhcpcd keeps off a session's link. */
+		at("fb/etc/sv/dhcpcd/conf", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got, ",swmt*,") != NULL;
+		free(got);
 		ok = ok &&
 		    is("fb/etc/runit/runsvdir/default/swm-wl", S_IFLNK) &&
 		    is("fb/etc/runit/runsvdir/default/agetty-tty1", S_IFLNK) &&
@@ -12129,6 +12178,7 @@ byol_fill(struct built *b)
 	{
 		static const char *const	want[] = {
 		    "session_default\t\t= host\n"
+		    "natural_scroll\t\t= 1\n"
 		    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n"
 		    "autorun\t\t\t= ws[-1]:/etc/scrotwmos/lock-start\n",
 		    "session_isolation[dev-a]\t= container\n",
@@ -12154,7 +12204,8 @@ byol_fill(struct built *b)
 		    "share_dir\t\t= /share\n", "share_gid\t\t= 510000\n" };
 		static const char *const	never[] = { "session_image",
 		    "session_home", "session_share[dev-b]", "dev-b.img /home",
-		    "workspace_session[1]", "workspace_session[2]" };
+		    "workspace_session[1]", "workspace_session[2]",
+		    "byol_peers" };
 		struct install_answer	 ans;
 		char			*bconf, line[1400];
 
@@ -12670,6 +12721,49 @@ byol_fill(struct built *b)
 			}
 		}
 		free(before);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("byol's config: peers = yes writes byol_peers once, no none, "
+	    "and conf_check takes it");
+	{
+		struct install_answer	 ans;
+		char			 pp[600], line[1400], *bconf;
+		const char		*yn[] = { "yes", "no" };
+
+		ok = 1;
+		for (i = 0; ok && i < 2; i++) {
+			(void)snprintf(line, sizeof(line), "%speers = %s\n",
+			    byol_sessions, yn[i]);
+			at("byol-peers.plan", pp, sizeof(pp));
+			puts_to(pp, line, 0600);
+			if (answer_parse(pp, &ans) != 0) {
+				(void)snprintf(buf, sizeof(buf), "peers = %s: "
+				    "not parsed", yn[i]);
+				ok = 0;
+				break;
+			}
+			bconf = appliance_byol_conf(&ans);
+			ok = bconf != NULL && count_of(bconf,
+			    "byol_peers\t\t= 1\n") == (i == 0 ? 1 : 0);
+			if (!ok)
+				(void)snprintf(buf, sizeof(buf), "peers = %s: "
+				    "byol_peers not as it says", yn[i]);
+			if (ok && i == 0) {
+				at("byol-peers.conf", pp, sizeof(pp));
+				puts_to(pp, bconf, 0600);
+				(void)snprintf(line, sizeof(line),
+				    "'%s/conf_check' '%s' 2>&1", bindir, pp);
+				ok = system(line) == 0;
+				(void)snprintf(buf, sizeof(buf),
+				    "conf_check refused it");
+			}
+			free(bconf);
+			answer_free(&ans);
+		}
 	}
 	if (ok)
 		PASS();

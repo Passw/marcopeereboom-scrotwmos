@@ -383,6 +383,8 @@ Package sets, separated by commas, each once:
 .Li chromium ,
 .Li c-development ,
 .Li go-development ,
+.Li agentic
+(what a coding agent uses: python3, make, gcc, nodejs, github-cli),
 .Li office ,
 .Li nvidia ,
 and
@@ -581,6 +583,35 @@ as
 shows the place's newest copy.
 It needs
 .Ic restore .
+.It Ic peers
+.Li yes
+to let the sessions with a network reach one another by their own
+addresses, or
+.Li no
+(the default): each reaches no other.
+.Li yes
+writes
+.Ic byol_peers
+in
+.Xr scrotwmos.conf 5 .
+.It Ic wifi_ssid
+The WiFi network byol joins: 1 to 32 printable characters, no
+.Sq \(dq
+or
+.Sq \e .
+With
+.Ic wifi_psk ,
+both or neither.
+.It Ic wifi_psk
+Its key: the passphrase, 8 to 63 printable characters, or the 64 hex
+digits
+.Xr wpa_passphrase 8
+prints.
+The install writes
+.Pa /etc/wpa_supplicant/wpa_supplicant.conf ,
+root's alone, and turns wpa_supplicant on.
+A plan that holds one is a secret.
+A restore keeps the restored root's.
 .El
 .Ss byol's sessions
 byol takes no world keys, and a dom0 takes none of these.
@@ -608,7 +639,12 @@ an xfs on a thin 32G file.
 Session
 .Ar i ,
 in the order of the plan, runs as uid 500001 +
-.Ar i .
+.Ar i :
+on the host an account named
+.Ar s ,
+with no login, so its files show its name.
+.Ar s
+is not the login user's name.
 .It Ic session_ws Ns Bq Ar s
 The session's workspaces, as
 .Ic world_session_ws .
@@ -623,9 +659,10 @@ As
 .Li full ,
 or
 .Li none .
-A container with a network is routed by the net VM when one runs with
-a network card.
+A container with a network gets a network namespace of its own.
+The net VM routes it when one runs with a network card.
 Otherwise, the host routes it as a VM.
+It does not reach the host's or another session's loopback.
 .It Ic session_packages Ns Bq Ar s
 Package sets, as for a world, but not
 .Li rescue .
@@ -641,6 +678,9 @@ or
 .Pa /share ,
 which is made when a session joins it: owned by root, group 510000,
 mode 3770.
+The install makes that group,
+.Li swmshare ,
+and puts the login user in it, so the host reads and writes the share.
 .El
 .Sh EXAMPLES
 An appliance with an everyday world, a VM for development on

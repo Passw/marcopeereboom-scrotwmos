@@ -17,12 +17,14 @@
 #ifndef SWMTOOL_INSTALL_H
 #define SWMTOOL_INSTALL_H
 
+#include <sys/mman.h>	/* munlock */
 #include <sys/types.h>	/* mode_t */
 
 #include <err.h>	/* xstrdup */
 #include <stddef.h>	/* size_t */
 #include <stdint.h>	/* uint64_t */
 #include <stdio.h>	/* FILE */
+#include <stdlib.h>	/* free */
 #include <string.h>	/* xstrdup */
 
 #include "installer/step.h"	/* the steps on the screen */
@@ -226,6 +228,11 @@ struct install_answer {
 	char	*timezone;	/* e.g. "UTC", "America/Chicago"	*/
 	char	*repo;		/* xbps repo URL or local path		*/
 	char	*serial_console;/* e.g. "ttyS0,115200"; unset = graphical	*/
+	char	*peers;		/* byol: "yes" its sessions reach one
+				   another (byol_peers); "no", unset	*/
+	char	*wifi_ssid;	/* byol: the WiFi network it joins	*/
+	char	*wifi_psk;	/* byol: its passphrase or 64-hex key; a
+				   secret, wiped				*/
 	char	*network;	/* "dhcp" (default) or "static"		*/
 	char	*address;	/* static: CIDR, "192.168.1.20/24"	*/
 	char	*gateway;	/* static: "192.168.1.1"		*/
@@ -1120,6 +1127,25 @@ xstrdup(const char *s)
 	if (p == NULL)
 		err(1, "strdup");
 	return (p);
+}
+
+/*
+ * The one end of a secret step's copy (step_mark_secret): its length
+ * taken once, before the wipe makes it 0, so the munlock covers what the
+ * mlock did; then freed, and *sp NULL.
+ */
+static inline void
+step_secret_free(char **sp)
+{
+	size_t	n;
+
+	if (*sp == NULL)
+		return;
+	n = strlen(*sp);
+	(void)munlock(*sp, n + 1);
+	explicit_bzero(*sp, n);
+	free(*sp);
+	*sp = NULL;
 }
 
 #endif /* SWMTOOL_INSTALL_H */
