@@ -374,7 +374,7 @@ VIRGL_AUDIT_RING = ring->(control|buffer|extra)
 VIRGL_AUDIT_GFXVM = gfxvm_mem|vkr_gfxvm_(alloc|free)
 VIRGL_AUDIT_SKIP = ^src/drm/(amdgpu|asahi|msm|panfrost)/
 VIRGL_AUDIT_KEYFILE = $(TOP)/mk/virgl-audit.keys
-VIRGL_AUDIT_KEYS := own $(shell grep -v -e '^\#' -e '^$$' $(VIRGL_AUDIT_KEYFILE))
+VIRGL_AUDIT_KEYS := own $(shell grep -e '^[a-z]' $(VIRGL_AUDIT_KEYFILE))
 DEPS_virglrenderer = $(VIRGL_AUDIT) $(VIRGL_AUDIT_KEYFILE)
 WANT_virglrenderer = audit $(shell sha256sum $(VIRGL_AUDIT) | cut -c1-16) \
 	lines $(shell printf '%s' '$(VIRGL_LINES)' | sha256sum | cut -c1-16) \
