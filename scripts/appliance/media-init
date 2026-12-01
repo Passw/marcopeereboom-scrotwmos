@@ -276,15 +276,20 @@ ask_address() {
 	tell "network: $_a via $_g, dns $_d"
 }
 
-# <ticks> <command> [args]: true as soon as the command is, asked each
-# 0.2 s; false after <ticks> more tries.
+# <seconds> <command> [args]: true as soon as the command is, asked each
+# 0.2 s; false when <seconds> have passed.  The clock is /proc/uptime:
+# a count of tries grows with the time each try takes.
 wait_until() {
-	_wt=$1
+	_wt=$(($1 * 100))
 	shift
+	_w0=
 	while ! "$@"; do
-		[ "$_wt" -gt 0 ] || return 1
+		read -r _wn _ < /proc/uptime
+		_f=${_wn#*.}
+		_wn=$((${_wn%.*} * 100 + ${_f#0}))
+		: "${_w0:=$_wn}"
+		[ $((_wn - _w0)) -lt "$_wt" ] || return 1
 		sleep 0.2
-		_wt=$((_wt - 1))
 	done
 }
 
@@ -330,7 +335,7 @@ wifi_join() {
 			tell "Wi-Fi: scanning"
 			$_c bss_flush 0 > /dev/null 2>&1
 			$_c scan > /dev/null 2>&1
-			wait_until 25 wifi_scanned
+			wait_until 5 wifi_scanned
 			$_c scan_results 2>/dev/null | sed 1d | cut -f5 |
 			    grep . | sort -u | head -20 > /run/wpa/seen
 			_cnt=$(wc -l < /run/wpa/seen | tr -d ' ')
@@ -399,7 +404,7 @@ wifi_join() {
 		} | $_c > /dev/null 2>&1
 		_p=
 		unset _p
-		if wait_until 100 wifi_joined; then
+		if wait_until 20 wifi_joined; then
 			rm -f /run/wpa/seen
 			tell "Wi-Fi: joined"
 			return 0
