@@ -509,6 +509,7 @@ sigchld_handler(int signal, void *data)
  * directly.
  */
 static void	action_reload(void);	/* forward decl */
+static void	settings_devices(void);
 
 static int
 sighup_handler(int signal, void *data)
@@ -3442,6 +3443,7 @@ action_reload(void)
 			ctx->screens[i]->session_default = NULL;
 	}
 	session_bus_clip_sync_changed();
+	settings_devices();		/* the config's natural_scroll */
 	bar_font_setup();
 	bar_extra_setup();
 	do_stack();
@@ -3534,6 +3536,41 @@ color_pixel(struct swm_screen *s, struct swm_color *c)
 	return (0);
 }
 
+/*
+ * A session that is down -- ended from F2, or its daemon gone -- starts
+ * again here, the way the boot starts it (session_bus_launch), and the
+ * spawn goes to it: held until its handshake, a guest's whole boot, has
+ * come (bus_session_send_spawn).  Only a defined session with a daemon
+ * that the boot launched, and only as the boot launched it: a reload that
+ * changed its isolation or its uid (past the boot's session_uid checks)
+ * gets no start; it and a stub or a daemonless one get no bus.  The
+ * keyboard's spawn and the control socket's (wl_ctl.c) both come here.
+ */
+struct bus_session *
+session_spawn_bus(struct swm_session *cs)
+{
+	struct bus_session	*bs;
+
+	if ((bs = bus_session_for_name(cs->name)) == NULL)
+		bs = bus_session_starting(cs->name);
+	if (bs != NULL || !cs->defined || cs->daemon_path == NULL ||
+	    cs->daemon_path[0] == '\0')
+		return (bs);
+	if (!cs->booted || cs->isolation != cs->boot_isolation ||
+	    cs->uid != cs->boot_uid) {
+		warnx("spawn: session %s is down, and not as the boot "
+		    "launched it (a reload changed its isolation or uid); not "
+		    "starting it", cs->name);
+		return (NULL);
+	}
+	warnx("spawn: session %s is down; starting it again", cs->name);
+	if (session_bus_launch(cs) != 0)
+		return (NULL);
+	if ((bs = bus_session_for_name(cs->name)) == NULL)
+		bs = bus_session_starting(cs->name);
+	return (bs);
+}
+
 static void
 action_spawn_custom(const char *name)
 {
@@ -3622,37 +3659,7 @@ action_spawn_custom(const char *name)
 		 * session flipped to none by a reload while it was -- must
 		 * not fall through to the host.
 		 */
-		if ((bs = bus_session_for_name(cs->name)) == NULL)
-			bs = bus_session_starting(cs->name);
-		/*
-		 * A session that is down -- ended from F2, or its daemon
-		 * gone -- starts again here, the way the boot starts it
-		 * (session_bus_launch), and the spawn goes to it: held
-		 * until its handshake, a guest's whole boot, has come
-		 * (bus_session_send_spawn).  Only a defined session with a
-		 * daemon that the boot launched, and only as the boot
-		 * launched it: a reload that changed its isolation or
-		 * its uid (past the boot's session_uid checks) gets no
-		 * start; it and a stub or a daemonless one fail closed
-		 * below.
-		 */
-		if (bs == NULL && cs->defined && cs->daemon_path != NULL &&
-		    cs->daemon_path[0] != '\0') {
-			if (!cs->booted || cs->isolation != cs->boot_isolation ||
-			    cs->uid != cs->boot_uid)
-				warnx("spawn_custom: session %s is down, and not "
-				    "as the boot launched it (a reload changed "
-				    "its isolation or uid); not starting it",
-				    cs->name);
-			else {
-				warnx("spawn_custom: session %s is down; "
-				    "starting it again", cs->name);
-				if (session_bus_launch(cs) == 0 &&
-				    (bs = bus_session_for_name(cs->name)) ==
-				    NULL)
-					bs = bus_session_starting(cs->name);
-			}
-		}
+		bs = session_spawn_bus(cs);
 		if (bs == NULL && (cs->daemon_path != NULL ||
 		    cs->isolation != SWM_SESSION_NONE || !cs->defined)) {
 			warnx("spawn_custom: session %s has no daemon; "
@@ -3677,64 +3684,18 @@ action_spawn_custom(const char *name)
 	/* host session, or a daemonless stub: bs stays NULL, fork on host. */
 	if (bs != NULL) {
 		char	cmd[BUS_SPAWN_CMD_MAX];
-		int	len, off;
-
-		argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
 
 		/*
-		 * Reconstruct the command line for the session daemon.
-		 * It will run it through /bin/sh -c.
-		 *
-		 * Shell-quote each argument with single quotes to
-		 * prevent metacharacter injection.  Internal single
-		 * quotes are escaped as '\'' (end quote, escaped
-		 * literal, resume quote).
+		 * The words as one command line for the session daemon's
+		 * /bin/sh -c, each single-quoted (bus_spawn_cmd): no
+		 * metacharacter reaches the shell as one.
 		 */
-		off = 0;
-		for (i = 0; i < argc; i++) {
-			const char	*arg = real_args[i];
-			const char	*p;
-
-			if (i > 0 && off < (int)sizeof(cmd) - 1)
-				cmd[off++] = ' ';
-
-			if (off < (int)sizeof(cmd) - 1)
-				cmd[off++] = '\'';
-
-			for (p = arg; *p != '\0'; p++) {
-				if (*p == '\'') {
-					/* '\'' = end + escaped + resume */
-					len = snprintf(cmd + off,
-					    sizeof(cmd) - (size_t)off,
-					    "'\\''");
-				} else {
-					len = snprintf(cmd + off,
-					    sizeof(cmd) - (size_t)off,
-					    "%c", *p);
-				}
-				if (len < 0 ||
-				    (size_t)(off + len) >= sizeof(cmd))
-					goto toolong;
-				off += len;
-			}
-
-			if (off >= (int)sizeof(cmd) - 1)
-				goto toolong;
-			cmd[off++] = '\'';
-		}
-		if (off >= (int)sizeof(cmd))
-			goto toolong;
-		cmd[off] = '\0';
-
-		for (i = 0; i < argc; i++)
-			free(real_args[i]);
-		free(real_args);
-
-		bus_session_send_spawn(bs, cmd,
-		    (sr != NULL && sr->ws != NULL) ? sr->ws->idx : -1);
-		return;
-toolong:
-		warnx("spawn_custom: command too long");
+		argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
+		if (bus_spawn_cmd(cmd, argc, real_args) == 0)
+			bus_session_send_spawn(bs, cmd,
+			    (sr != NULL && sr->ws != NULL) ? sr->ws->idx : -1);
+		else
+			warnx("spawn_custom: command too long");
 		for (i = 0; i < argc; i++)
 			free(real_args[i]);
 		free(real_args);
@@ -6727,10 +6688,17 @@ settings_device(struct wlr_input_device *device)
 	    LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
 	(void)libinput_device_config_accel_set_speed(ldev, settings.speed != 0 ?
 	    (settings.speed - 11) / 10.0 : DEFAULT_ACCEL_SPEED);
-	if (settings.natural != 0 &&
-	    libinput_device_config_scroll_has_natural_scroll(ldev))
+	/*
+	 * F12's, where the world set it; else the config's natural_scroll;
+	 * else the device's own.  Always set: a reload that turned it off
+	 * finds it on.
+	 */
+	if (libinput_device_config_scroll_has_natural_scroll(ldev))
 		(void)libinput_device_config_scroll_set_natural_scroll_enabled(
-		    ldev, settings.natural == KEYS_SET_ON);
+		    ldev, settings.natural != 0 ?
+		    settings.natural == KEYS_SET_ON : natural_scroll ? 1 :
+		    libinput_device_config_scroll_get_default_natural_scroll_enabled(
+		    ldev));
 	if (settings.tap != 0 &&
 	    libinput_device_config_tap_get_finger_count(ldev) > 0)
 		(void)libinput_device_config_tap_set_enabled(ldev,
@@ -6794,6 +6762,18 @@ settings_now(struct keys_settings *s)
 		s->uplink = KEYS_SET_UPLINK_WIRED;
 }
 
+/* Each device there as F12's settings and the config say. */
+static void
+settings_devices(void)
+{
+	int	i;
+
+	for (i = 0; i < input_nrec; i++)
+		if (!input_rec[i].gone && !input_rec[i].refused &&
+		    input_rec[i].dev != NULL)
+			settings_device(input_rec[i].dev);
+}
+
 /*
  * SETTINGS SET's reply: the world's settings as saved, put to the devices,
  * the cursor and the net VM; then the asker told (settings_set).
@@ -6806,7 +6786,6 @@ settings_set_done(int rc, const char *err, void *arg)
 {
 	void		(*told)(int, const char *) = settings_told;
 	struct keys_settings	w = settings_req.s;
-	int			i;
 	bool			mode;
 
 	(void)arg;
@@ -6814,10 +6793,7 @@ settings_set_done(int rc, const char *err, void *arg)
 	if (rc == 0) {
 		mode = w.uplink != settings.uplink;
 		settings = w;
-		for (i = 0; i < input_nrec; i++)
-			if (!input_rec[i].gone && !input_rec[i].refused &&
-			    input_rec[i].dev != NULL)
-				settings_device(input_rec[i].dev);
+		settings_devices();
 		cursor_size(settings_cursor());
 		/* The net VM told only of its own: F12's rows are not its. */
 		if (mode)
@@ -10501,8 +10477,13 @@ main(int argc, char **argv)
 	 */
 	net_dns_early();
 	net_ntp_early();
-	/* Off PID 1 is byol: the host's network (privsep.h). */
+	/*
+	 * Off PID 1 is byol: the host's network; byol_peers = 1: its nat
+	 * clients reach one another (privsep.h).
+	 */
 	privsep_byol = getpid() != 1;
+	privsep_byol_peers = privsep_byol &&
+	    conf_early_bool(conf_file, "byol_peers");
 #ifdef SWM_TEST_CRASH
 	warnx("swm-wl: the TEST release's crash key, Ctrl+Alt+Shift+Pause: "
 	    "never ship it");
@@ -11237,6 +11218,15 @@ main(int argc, char **argv)
 	/* Launch configured bus sessions (after config + backend start). */
 	session_bus_launch_configured();
 
+	/*
+	 * The control socket, for its owner's programs (wl_ctl.c).  Not on
+	 * the appliance's dom0, where no program of its owner runs.
+	 */
+#ifdef SWM_DOM0
+	if (!swm_is_pid1)
+#endif
+		(void)ctl_start(wl_dpy);
+
 	/* Start the external bar script if bar_action is set. */
 	bar_extra_setup();
 
@@ -11264,9 +11254,11 @@ main(int argc, char **argv)
 
 	/*
 	 * Stop spawned app trees and sessions first, the display still
-	 * up: clients left behind would linger disconnected forever.
+	 * up: clients left behind would linger disconnected forever.  The
+	 * control socket's clients go with it, their jobs stopped.
 	 */
 	the_end();
+	ctl_stop();
 
 	/* Cleanup: remove server-level listeners before destroying owners. */
 	if (sigchld_source != NULL)

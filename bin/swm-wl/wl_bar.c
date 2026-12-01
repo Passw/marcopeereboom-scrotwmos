@@ -925,6 +925,7 @@ static void
 bar_build_sections(struct swm_region *r, int avail_width)
 {
 	struct bar_section	*bs;
+	const char		*mark;
 	int			 i, n;
 
 	if (r == NULL || r->ws == NULL)
@@ -933,8 +934,21 @@ bar_build_sections(struct swm_region *r, int avail_width)
 	/* Expand format string and split into sections. */
 	bar_expand_format(r);
 
-	/* Measure each section's text width with FreeType2. */
+	/*
+	 * The control socket's mark (ctl_bar_mark) after the last section,
+	 * whatever bar_format says: a program that asks to run jobs, or
+	 * runs them, is never left out by a format.
+	 */
 	bs = bar_get_sections(&n);
+	mark = ctl_bar_mark();
+	if (n > 0 && mark[0] != '\0') {
+		if (bs[n - 1].fmtrep[0] != '\0')
+			(void)strlcat(bs[n - 1].fmtrep, "    ",
+			    sizeof(bs[n - 1].fmtrep));
+		(void)strlcat(bs[n - 1].fmtrep, mark, sizeof(bs[n - 1].fmtrep));
+	}
+
+	/* Measure each section's text width with FreeType2. */
 	for (i = 0; i < n; i++)
 		bs[i].text_width = measure_text_width(bs[i].fmtrep);
 

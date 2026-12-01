@@ -296,6 +296,7 @@ struct swm_session {
 	int			 sclass;	/* SWM_SESSION_CLASS_* */
 	int			 resume;	/* clear a crash-dirty template */
 	int			 gpu;		/* SWM_SESSION_GPU_* */
+	int			 jobs;		/* session_jobs: takes scrotwmctl's jobs */
 	char			*rootfs;
 	char			*image;		/* encrypted session image */
 	char			*home;		/* the world's home image */
@@ -352,7 +353,8 @@ enum {
 	SWM_S_SESSION_RESUME,
 	SWM_S_SESSION_GPU,
 	SWM_S_SESSION_RAM,
-	SWM_S_SESSION_VCPUS
+	SWM_S_SESSION_VCPUS,
+	SWM_S_SESSION_JOBS
 };
 
 /* --- Spawn --------------------------------------------------------------- */

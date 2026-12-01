@@ -1372,8 +1372,11 @@ session, and get its output and exit status back, through the
 compositor's control socket with
 .Xr scrotwmctl 1 ,
 by the same route: a session that is down starts again.
-Only a session these keywords name takes one, never
-.Li host .
+Only a session with
+.Ic session_jobs
+set takes one, never
+.Li host ;
+with none set there is no control socket.
 .Bl -tag -width 2m
 .It Ic session_default
 The session of every workspace that
@@ -1520,6 +1523,17 @@ is
 and
 .Ic session_env
 may name no other.
+.It Ic session_jobs Ns Bq Ar s
+Set to 1 to let
+.Xr scrotwmctl 1
+run programs in session
+.Ar s .
+The default is 0.
+The control socket opens only when a session has it set; a reload that
+clears it refuses the session's next job.
+Each program that connects waits until the user approves it with
+.Xr scrotwmctl 1
+.Cm approve .
 .It Ic session_kernel Ns Bq Ar s
 A VM's kernel.
 Without it, the VM boots the signed guest kernel.

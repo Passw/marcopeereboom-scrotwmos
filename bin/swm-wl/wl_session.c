@@ -284,7 +284,7 @@ bus_session_watch_out(struct bus_session *bs)
 		mask |= WL_EVENT_READABLE;
 	if (bus_conn_queued(&bs->conn) > 0 || bs->keymap_owed ||
 	    bs->formats_owed || fbuf_owed_ready(&bs->fbuf) > 0 ||
-	    bs->gives_owed > 0)
+	    bs->gives_owed > 0 || (bs->ready && ctl_session_owed(bs)))
 		mask |= WL_EVENT_WRITABLE;
 	if (bs->bus_source == NULL || mask == bs->bus_mask)
 		return;
@@ -331,8 +331,36 @@ bus_session_drain(struct bus_session *bs)
 		bus_session_send_buf_formats(bs);
 	bus_session_gives(bs);
 	bus_session_releases(bs);
+	ctl_session_drain(bs);
 	bus_session_watch_out(bs);
 	return (0);
+}
+
+/*
+ * A job's message to its session (wl_ctl.c), never dropped: queued when
+ * the queue has room past half of it, the rest left for what the screen
+ * and the keys send; else 1, and the session's writable event asks for it
+ * again (ctl_session_drain).  0 queued, 1 no room yet (or the session
+ * still starting), -1 an error, or a session of a minor before
+ * BUS_MINOR_SPAWN_JOB, which takes no job.
+ */
+int
+bus_session_job_send(struct bus_session *bs, const struct bus_msg *msg)
+{
+	size_t	len = sizeof(msg->hdr) + (size_t)msg->hdr.len;
+
+	if (!bs->ready)
+		return (1);
+	if (bs->conn.peer_minor < BUS_MINOR_SPAWN_JOB) {
+		warnx("session %s: minor %llu takes no job; refused",
+		    bs->name, (unsigned long long)bs->conn.peer_minor);
+		return (-1);
+	}
+	if (bus_conn_queued(&bs->conn) + len > BUS_OUT_MAX / 2) {
+		bus_session_watch_out(bs);
+		return (1);
+	}
+	return (bus_session_out(bs, msg, -1));
 }
 
 
@@ -1512,8 +1540,7 @@ static void
 bus_session_gives(struct bus_session *bs)
 {
 	while (bs->gives_owed > 0) {
-		if (bus_conn_queued(&bs->conn) + sizeof(struct bus_hdr) +
-		    sizeof(struct bus_buf_add) > BUS_OUT_MAX ||
+		if (!bus_conn_room(&bs->conn, sizeof(struct bus_buf_add)) ||
 		    bs->conn.out_nfd == BUS_OUT_FDS) {
 			bus_session_watch_out(bs);
 			return;
@@ -2366,6 +2393,11 @@ bus_session_msg(void *arg, struct bus_msg *msg)
 	}
 	if (shm_fd >= 0)
 		close(shm_fd);
+	/* A job's output, stdin taken and end, the control socket's. */
+	if (msg->hdr.type == BUS_MSG_SPAWN_OUT ||
+	    msg->hdr.type == BUS_MSG_SPAWN_IN_TAKEN ||
+	    msg->hdr.type == BUS_MSG_SPAWN_EXIT)
+		return (ctl_session_msg(bs, msg));
 	if ((vm = bus_msg_vm_only(msg->hdr.type)) != 0) {
 		warnx("session %s: sent %s, %s alone", bs->name,
 		    bus_msg_type_name(msg->hdr.type), vm == BUS_VM_NET ?
@@ -3712,8 +3744,7 @@ bus_session_send_buf_formats(struct bus_session *bs)
 	if (ep.n > 0 && bus_buf_gives(bs) && bus_buf_capped(bs) != 0)
 		return;
 	/* Not dropped as the queue drops: sent when it has room. */
-	if (bus_conn_queued(&bs->conn) + sizeof(struct bus_hdr) +
-	    sizeof(struct bus_buf_formats) > BUS_OUT_MAX) {
+	if (!bus_conn_room(&bs->conn, sizeof(struct bus_buf_formats))) {
 		bs->formats_owed = true;
 		bus_session_watch_out(bs);
 		return;
@@ -3757,8 +3788,7 @@ bus_session_releases(struct bus_session *bs)
 
 	if (fbuf_owed_ready(&bs->fbuf) == 0)
 		return;
-	if (bus_conn_queued(&bs->conn) + sizeof(struct bus_hdr) +
-	    sizeof(struct bus_buf_release) > BUS_OUT_MAX) {
+	if (!bus_conn_room(&bs->conn, sizeof(struct bus_buf_release))) {
 		bus_session_watch_out(bs);
 		return;
 	}
@@ -3873,6 +3903,9 @@ bus_session_destroy(struct bus_session *bs)
 	press_session_gone(bs);
 	if (input_bs == bs)
 		input_bs = NULL;
+
+	/* Its jobs end lost: their output is all it sent. */
+	ctl_session_gone(bs);
 
 	/* Destroy all surfaces belonging to this session. */
 	bus_session_destroy_surfaces(bs);
@@ -4021,6 +4054,8 @@ bus_session_ready(struct bus_session *bs)
 	warnx("session %s: launched (pid %d, bus fd %d)",
 	    bs->name, (int)bs->pid, bs->bus_fd);
 	(void)ans_owed_take(&bs->owed, bus_session_owed_run, bs);
+	/* The jobs that waited for it (wl_ctl.c). */
+	ctl_session_drain(bs);
 }
 
 /*
@@ -4157,6 +4192,17 @@ bus_session_not_started(struct bus_session *bs)
 }
 
 /*
+ * A session that never came up, let go: the jobs that waited for it end
+ * first (ctl_session_gone), then it is freed.
+ */
+static void
+bus_session_free_unstarted(struct bus_session *bs)
+{
+	ctl_session_gone(bs);
+	free(bs);
+}
+
+/*
  * CREATE's answer (privsep_async_create), never waited on: the session
  * up (bus_session_up), or not started; one ended meanwhile (dropped)
  * destroyed at once.
@@ -4190,13 +4236,13 @@ bus_session_created(int rc, const char *err, void *arg)
 			    bs->name, 1);
 			guru_refresh();
 		}
-		free(bs);
+		bus_session_free_unstarted(bs);
 		return;
 	case ANS_START_FAILED:
 		warnx("session %s: create failed: %s", bs->name, err);
 		(void)bus_session_owed_drop(bs);
 		bus_session_not_started(bs);
-		free(bs);
+		bus_session_free_unstarted(bs);
 		return;
 	case ANS_START_UP:
 		break;
@@ -4206,7 +4252,7 @@ bus_session_created(int rc, const char *err, void *arg)
 		    BUS_DESTROY_TIMEOUT_MS);
 		(void)bus_session_owed_drop(bs);
 		bus_session_not_started(bs);
-		free(bs);
+		bus_session_free_unstarted(bs);
 	}
 }
 

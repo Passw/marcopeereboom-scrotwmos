@@ -55,6 +55,12 @@
  */
 #define BUS_ROLE_COMPOSITOR	1
 #define BUS_ROLE_SESSION	2
+/*
+ * The control socket's two ends (bus_ctl.h): the compositor's, which
+ * takes the requests, and its client's, scrotwmctl's, the answers.
+ */
+#define BUS_ROLE_CTL_SERVER	3
+#define BUS_ROLE_CTL_CLIENT	4
 
 /*
  * How long a compositor waits for a session's HELLO_ACK after its launch:
@@ -168,9 +174,16 @@ int		bus_conn_hello_take(struct bus_conn *conn,
 
 /*
  * Server-side handshake: wait for HELLO, send HELLO_ACK.
- * Returns 0 on success, -1 on error or version mismatch.
+ * Returns 0 on success, -1 on error or version mismatch.  Its half for
+ * a server that cannot wait: bus_conn_hello_answer checks a message
+ * received (by bus_conn_recv_nb, say) as the HELLO -- the type, the
+ * endian, the major -- records the peer's version, marks the handshake
+ * done and fills ack with the HELLO_ACK to send (bus_conn_queue).  0 or
+ * -1.
  */
 int		bus_conn_handshake_server(struct bus_conn *conn);
+int		bus_conn_hello_answer(struct bus_conn *conn,
+		    const struct bus_msg *msg, struct bus_msg *ack);
 
 /*
  * Send a PING and wait for PONG; what the peer sends before it is
@@ -285,6 +298,8 @@ int		bus_conn_queue(struct bus_conn *conn,
 		    const struct bus_msg *msg, int fd);
 int		bus_conn_flush(struct bus_conn *conn);
 size_t		bus_conn_queued(const struct bus_conn *conn);
+/* Whether the queue takes one more message of len bytes of payload. */
+int		bus_conn_room(const struct bus_conn *conn, size_t len);
 
 /*
  * Nonblocking receive.  Call when poll/epoll says the fd is readable.

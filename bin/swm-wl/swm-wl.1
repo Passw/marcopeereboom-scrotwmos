@@ -92,12 +92,46 @@ On the appliance,
 is the first process and its own seat manager.
 It reads
 .Pa /etc/scrotwmos/dom0.conf .
+.Pp
+Off the appliance, when a session has
+.Ic session_jobs
+set in
+.Xr scrotwmos.conf 5 ,
+.Nm
+listens on a control socket,
+.Pa $XDG_RUNTIME_DIR/ctl ,
+mode 0600, for programs of its own user alone, checked by the peer's
+credentials:
+.Xr scrotwmctl 1
+lists the sessions there, runs a program in one as the keyboard's spawn
+would, with its standard input, output and exit status passed back, and
+stops it.
+Any program of the user can connect, so a connection's first request
+for the sessions or a job waits, and nothing more of it is read, until
+the user approves it with
+.Xr scrotwmctl 1
+.Cm approve ,
+or refuses it, which closes it.
+Nothing pops up and the focus stays: the bar shows
+.Dq jobs?
+while a program waits and
+.Dq jobs Ar N ,
+with
+.Ar N
+programs running, while approved ones are connected.
+Each decision is logged.
+The approval lasts until the program disconnects.
+A program's output that a session sends is checked against the
+programs given that session; a session that sends another's, or a bad
+one, is ended.
+When a client goes, its programs are stopped.
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
 .It Ev XDG_RUNTIME_DIR
 Where the Wayland socket goes.
 It must be set.
 A short path is best.
+The control socket goes there too.
 .It Ev SWM_LOG
 Where the diagnostics go once the console turns graphical, if the
 standard error is the terminal.
@@ -179,6 +213,8 @@ the appliance's settings
 the root monitor's seat
 .It Pa $XDG_RUNTIME_DIR/swm-wl.log
 the console's diagnostics
+.It Pa $XDG_RUNTIME_DIR/ctl
+the control socket
 .El
 .Sh SIGNALS
 .Bl -tag -width "SIGTERMXX" -compact
@@ -216,6 +252,7 @@ With no screen, for tests:
 .Pp
 .Dl $ WLR_BACKENDS=headless WLR_RENDERER=pixman swm-wl
 .Sh SEE ALSO
+.Xr scrotwmctl 1 ,
 .Xr swm-x11 1 ,
 .Xr scrotwmos.conf 5 ,
 .Xr scrotwmos 7 ,

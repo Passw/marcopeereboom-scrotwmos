@@ -1,0 +1,1235 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@scrotwmos.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The control socket: $XDG_RUNTIME_DIR/ctl, the compositor's, where a
+ * program of its own uid in the host session -- scrotwmctl(1) -- lists
+ * the sessions that take jobs (session_jobs), spawns a job in one and
+ * stops it.  With no such session there is no socket.  A job is a
+ * SPAWN_JOB (bus_msg.h) by the keyboard's route (session_spawn_bus), a
+ * session that is down started again: its words, which the client sent
+ * in CTL_ARGs, go to the session in SPAWN_ARGs; its stdin goes as
+ * SPAWN_IN; its stdout and stderr come back as SPAWN_OUT and its end as
+ * SPAWN_EXIT, each passed to the client that asked.  A client that goes
+ * stops its jobs.
+ *
+ * A program of the same uid can pose as any client, so the uid lets a
+ * client in and no more.  Its first request for the sessions or a job
+ * is held, and nothing more of it read, until the user approves it:
+ * scrotwmctl waiting lists the clients that wait, scrotwmctl approve or
+ * refuse decides one (CTL_WAITS, CTL_APPROVE, CTL_REFUSE, which any
+ * client may send); a refusal closes it.  The approval is that
+ * connection's alone, each new one waits again.  Every decision is
+ * logged.  While one waits the bar says "jobs?"; while approved clients
+ * are connected, "jobs N", the jobs that run (ctl_bar_mark).
+ *
+ * Nothing here waits, and nothing is capped or dropped: each side holds
+ * at most BUS_SPAWN_WINDOW of a job's stdin and of its output, and a
+ * side that has not taken it holds the other back.  The socket and each
+ * client are nonblocking; what a client is sent waits in its
+ * connection's queue (bus_conn_queue).  A job's output is held here, one
+ * window, and passed on as the client's queue has room; what is passed
+ * goes back to the session as SPAWN_OUT_TAKEN, and only then does the
+ * session send more: a client that does not read holds its own jobs and
+ * no one else's.  A job's stdin is held here, one window, while the
+ * client sends it; a client one of whose jobs holds a full window is not
+ * read.  It goes to the session as its window has room (SPAWN_IN_TAKEN),
+ * a chunk only while half of the session's queue is free
+ * (bus_session_job_send), so the screen and the keys keep their room.
+ * And a session's SPAWN_OUT, SPAWN_IN_TAKEN and SPAWN_EXIT are its own
+ * word, untrusted: an id this compositor did not give that session, more
+ * than its window, or a bad one, ends the session (ctl_session_msg).
+ */
+
+#include "bin/swm-wl/wl.h"
+#include "lib/libbus/bus_conn.h"
+#include "lib/libbus/bus_ctl.h"
+#include "lib/libbus/bus_msg.h"
+#include "lib/libcompat/strl.h"
+#include "lib/libsession/session.h"	/* session_now_ms */
+
+#include <sys/socket.h>
+
+#include <err.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CTL_CLIENTS_MAX		8
+#define CTL_JOBS_MAX		16		/* a client's at once */
+#define CTL_BURST		64		/* requests a wakeup */
+#define CTL_KILL_MS		5000		/* TERM, then KILL, an orphan */
+#define CTL_MARK_MAX		24		/* the bar's "jobs N" */
+
+struct ctl_client;
+
+struct ctl_job {
+	uint64_t		 id;
+	struct bus_session	*bs;		/* NULL: its session gone */
+	struct ctl_client	*cl;		/* NULL: its client gone */
+
+	/*
+	 * Its words, argc of them, sent to the session from words_off on,
+	 * after its SPAWN_JOB (started); freed once all are sent.
+	 */
+	char			*words;
+	size_t			 words_off, words_len;
+	uint64_t		 argc;
+	bool			 started;
+
+	/*
+	 * Its stdin held, in[in_off..in_len); what the session was sent and
+	 * has not taken; the client's end; n 0 sent.
+	 */
+	uint8_t			*in;
+	size_t			 in_off, in_len;
+	uint64_t		 in_flight;
+	bool			 in_end, in_closed;
+
+	/*
+	 * Its stdout and stderr held, out[0] and out[1], each
+	 * buf[off..len); what the client was passed and the session not yet
+	 * told (SPAWN_OUT_TAKEN).
+	 */
+	struct {
+		uint8_t		*buf;
+		size_t		 off, len;
+	}			 out[2];
+	uint64_t		 out_taken;
+
+	int			 stops;		/* asked for */
+	int			 stops_owed;	/* not yet on the bus */
+	uint64_t		 term_ms;	/* its TERM went then */
+
+	bool			 exited;
+	struct bus_spawn_exit	 exit;
+	struct wl_list		 link;		/* ctl_jobs */
+};
+
+struct ctl_client {
+	struct bus_conn		 conn;
+	int			 fd;
+	uint64_t		 id;		/* CTL_WAIT's: never reused */
+	pid_t			 pid;		/* SO_PEERCRED's */
+	char			 exe[BUS_CTL_EXE_MAX];	/* /proc/pid/exe */
+	bool			 approved;
+	bool			 waits;		/* held: not read */
+	struct bus_msg		 held;		/* the request that waits */
+	char			*words;		/* CTL_ARGs, for its SPAWN */
+	size_t			 words_len;
+	struct wl_event_source	*source;
+	uint32_t		 mask;
+	int			 njobs;
+	struct wl_list		 link;		/* ctl_clients */
+};
+
+static struct wl_display	*ctl_dpy;
+static int			 ctl_fd = -1;
+static char			 ctl_path[BUS_CTL_PATH_MAX];
+static struct wl_event_source	*ctl_source, *ctl_timer;
+/* Empty, not zero, from the start: walked whether ctl_start ran or not. */
+static struct wl_list		 ctl_clients = { &ctl_clients, &ctl_clients };
+static struct wl_list		 ctl_jobs = { &ctl_jobs, &ctl_jobs };
+static int			 ctl_nclients;
+static uint64_t			 ctl_next_id = 1;
+static uint64_t			 ctl_next_client = 1;
+/* What the bar last showed: a change redraws it. */
+static char			 ctl_mark_was[CTL_MARK_MAX];
+
+static void	ctl_client_flush(struct ctl_client *);
+static void	ctl_timer_arm(void);
+static void	ctl_client_watch(struct ctl_client *);
+static void	ctl_shown(void);
+static int	ctl_job_request(struct ctl_client *, const struct bus_msg *);
+
+static struct ctl_job *
+ctl_job_find(uint64_t id)
+{
+	struct ctl_job	*job;
+
+	wl_list_for_each(job, &ctl_jobs, link)
+		if (job->id == id)
+			return (job);
+	return (NULL);
+}
+
+/* The job's output held, stdout and stderr. */
+static size_t
+ctl_job_held(const struct ctl_job *job)
+{
+	return (job->out[0].len - job->out[0].off +
+	    job->out[1].len - job->out[1].off);
+}
+
+/* The job's output let go: what it held, taken. */
+static void
+ctl_job_out_free(struct ctl_job *job)
+{
+	int	i;
+
+	job->out_taken += ctl_job_held(job);
+	for (i = 0; i < 2; i++) {
+		free(job->out[i].buf);
+		job->out[i].buf = NULL;
+		job->out[i].off = job->out[i].len = 0;
+	}
+}
+
+static void
+ctl_job_free(struct ctl_job *job)
+{
+	if (job->cl != NULL)
+		job->cl->njobs--;
+	wl_list_remove(&job->link);
+	free(job->words);
+	free(job->in);
+	ctl_job_out_free(job);
+	free(job);
+}
+
+static void	ctl_job_over(struct ctl_job *, const struct bus_spawn_exit *);
+
+/*
+ * The job ends without its session's word: refused if its session never
+ * had it, else lost.  It may be freed.
+ */
+static void
+ctl_job_end(struct ctl_job *job)
+{
+	struct bus_spawn_exit	e;
+
+	memset(&e, 0, sizeof(e));
+	e.id = job->id;
+	e.flags = job->started ? BUS_SPAWN_LOST : BUS_SPAWN_REFUSED;
+	ctl_job_over(job, &e);
+}
+
+/*
+ * One message of the job to its session: 0 sent, 1 no room yet, -1 the
+ * session takes no job, or broke; the job then ends (ctl_job_end).
+ */
+static int
+ctl_job_send(struct ctl_job *job, const struct bus_msg *msg)
+{
+	int	rv;
+
+	if ((rv = bus_session_job_send(job->bs, msg)) != -1)
+		return (rv);
+	ctl_job_end(job);
+	return (-1);
+}
+
+/* Whether the job has stdin to send now: held, and room in its window. */
+static bool
+ctl_job_in_ready(const struct ctl_job *job)
+{
+	if (job->in_closed || job->words != NULL)
+		return (false);
+	if (job->in_len > job->in_off)
+		return (job->in_flight < BUS_SPAWN_WINDOW);
+	return (job->in_end);
+}
+
+/*
+ * What the job owes its session, while the bus has room: its SPAWN_JOB
+ * and words, its stops, the output its client took, its stdin, its
+ * stdin's end.  The rest when the bus drains (ctl_session_drain).  0, or
+ * -1 when the job ended (and may be freed).
+ */
+static int
+ctl_job_push(struct ctl_job *job)
+{
+	struct bus_msg	msg;
+	size_t		n;
+	int		rv;
+
+	if (job->bs == NULL || job->exited)
+		return (0);
+	if (!job->started) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN_JOB;
+		msg.hdr.len = sizeof(msg.u.spawn_job);
+		msg.u.spawn_job.id = job->id;
+		msg.u.spawn_job.argc = job->argc;
+		msg.u.spawn_job.len = job->words_len;
+		if ((rv = ctl_job_send(job, &msg)) != 0)
+			return (rv == -1 ? -1 : 0);
+		job->started = true;
+	}
+	while (job->words != NULL) {
+		n = job->words_len - job->words_off;
+		if (n > BUS_SPAWN_CHUNK)
+			n = BUS_SPAWN_CHUNK;
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN_ARG;
+		msg.hdr.len = sizeof(msg.u.spawn_arg);
+		msg.u.spawn_arg.id = job->id;
+		msg.u.spawn_arg.n = n;
+		memcpy(msg.u.spawn_arg.data, job->words + job->words_off, n);
+		if ((rv = ctl_job_send(job, &msg)) != 0)
+			return (rv == -1 ? -1 : 0);
+		if ((job->words_off += n) == job->words_len) {
+			free(job->words);
+			job->words = NULL;
+		}
+	}
+	while (job->stops_owed > 0) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN_STOP;
+		msg.hdr.len = sizeof(msg.u.spawn_stop);
+		msg.u.spawn_stop.id = job->id;
+		if ((rv = ctl_job_send(job, &msg)) != 0)
+			return (rv == -1 ? -1 : 0);
+		job->stops_owed--;
+	}
+	if (job->out_taken > 0) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN_OUT_TAKEN;
+		msg.hdr.len = sizeof(msg.u.spawn_out_taken);
+		msg.u.spawn_out_taken.id = job->id;
+		msg.u.spawn_out_taken.n = job->out_taken;
+		if ((rv = ctl_job_send(job, &msg)) != 0)
+			return (rv == -1 ? -1 : 0);
+		job->out_taken = 0;
+	}
+	while (ctl_job_in_ready(job)) {
+		n = job->in_len - job->in_off;
+		if (n > BUS_SPAWN_WINDOW - job->in_flight)
+			n = BUS_SPAWN_WINDOW - job->in_flight;
+		if (n > BUS_SPAWN_CHUNK)
+			n = BUS_SPAWN_CHUNK;
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN_IN;
+		msg.hdr.len = sizeof(msg.u.spawn_in);
+		msg.u.spawn_in.id = job->id;
+		msg.u.spawn_in.n = n;
+		memcpy(msg.u.spawn_in.data, job->in + job->in_off, n);
+		if ((rv = ctl_job_send(job, &msg)) != 0)
+			return (rv == -1 ? -1 : 0);
+		job->in_off += n;
+		job->in_flight += n;
+		if (n == 0)
+			job->in_closed = true;
+	}
+	if (job->in_off == job->in_len) {
+		free(job->in);
+		job->in = NULL;
+		job->in_off = job->in_len = 0;
+	}
+	return (0);
+}
+
+/*
+ * The job's group signalled: TERM, KILL the next time (scrotwmd).  A job
+ * its session was never sent ends here, refused.
+ */
+static void
+ctl_job_stop(struct ctl_job *job)
+{
+	if (job->exited || job->stops >= 2)
+		return;
+	if (!job->started) {
+		ctl_job_end(job);
+		return;
+	}
+	if (job->stops++ == 0)
+		job->term_ms = session_now_ms();
+	job->stops_owed++;
+	(void)ctl_job_push(job);
+}
+
+/*
+ * The job is over: freed, or its client told once its output is sent,
+ * when its socket is writable (ctl_client_flush).
+ */
+static void
+ctl_job_over(struct ctl_job *job, const struct bus_spawn_exit *e)
+{
+	job->exited = true;
+	job->exit = *e;
+	job->bs = NULL;
+	if (job->cl == NULL)
+		ctl_job_free(job);
+	else
+		ctl_client_watch(job->cl);
+}
+
+/* A job its client left: stopped, its output let go, freed at its end. */
+static void
+ctl_job_orphan(struct ctl_job *job)
+{
+	ctl_job_out_free(job);
+	job->cl = NULL;
+	if (job->exited) {
+		ctl_job_free(job);
+		return;
+	}
+	/* Its TERM now, or the one its client asked for stands. */
+	if (job->stops == 0)
+		ctl_job_stop(job);
+	else
+		(void)ctl_job_push(job);
+	ctl_timer_arm();
+}
+
+/*
+ * The timer at the soonest orphan's KILL: CTL_KILL_MS after its TERM.
+ * Each orphan has its own; none is pushed back by another's.
+ */
+static void
+ctl_timer_arm(void)
+{
+	struct ctl_job	*job;
+	uint64_t	 now = session_now_ms(), due = 0, at;
+
+	if (ctl_timer == NULL)
+		return;
+	wl_list_for_each(job, &ctl_jobs, link) {
+		if (job->cl != NULL || job->exited || job->stops != 1)
+			continue;
+		at = job->term_ms + CTL_KILL_MS;
+		if (due == 0 || at < due)
+			due = at;
+	}
+	(void)wl_event_source_timer_update(ctl_timer, due == 0 ? 0 :
+	    due <= now ? 1 : (int)(due - now));
+}
+
+/* An orphan its TERM did not end gets KILL. */
+static int
+ctl_timer_fired(void *data)
+{
+	struct ctl_job	*job, *tmp;
+	uint64_t	 now = session_now_ms();
+
+	(void)data;
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
+		if (job->cl == NULL && !job->exited && job->stops == 1 &&
+		    now - job->term_ms >= CTL_KILL_MS)
+			ctl_job_stop(job);
+	ctl_timer_arm();
+	return (0);
+}
+
+/* The client closed, its jobs orphaned; said by the caller. */
+static void
+ctl_client_free(struct ctl_client *cl)
+{
+	struct ctl_job	*job, *tmp;
+
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
+		if (job->cl == cl) {
+			cl->njobs--;
+			ctl_job_orphan(job);
+		}
+	if (cl->source != NULL)
+		wl_event_source_remove(cl->source);
+	bus_conn_close(&cl->conn);
+	close(cl->fd);
+	wl_list_remove(&cl->link);
+	ctl_nclients--;
+	free(cl->words);
+	free(cl);
+}
+
+/* The client closed, said, and the bar told. */
+static void
+ctl_client_drop(struct ctl_client *cl, const char *why)
+{
+	warnx("ctl: client %llu, pid %d (%s), dropped: %s",
+	    (unsigned long long)cl->id, (int)cl->pid, cl->exe, why);
+	ctl_client_free(cl);
+	ctl_shown();
+}
+
+/* The jobs not over: what "jobs N" counts, orphans that still run too. */
+static int
+ctl_running(void)
+{
+	struct ctl_job	*job;
+	int		 n = 0;
+
+	wl_list_for_each(job, &ctl_jobs, link)
+		if (!job->exited)
+			n++;
+	return (n);
+}
+
+const char *
+ctl_bar_mark(void)
+{
+	static char		 mark[CTL_MARK_MAX];
+	struct ctl_client	*cl;
+	bool			 any = false;
+
+	wl_list_for_each(cl, &ctl_clients, link) {
+		if (cl->waits)
+			return ("jobs?");
+		if (cl->approved)
+			any = true;
+	}
+	if (!any)
+		return ("");
+	(void)snprintf(mark, sizeof(mark), "jobs %d", ctl_running());
+	return (mark);
+}
+
+/*
+ * The bar redrawn when what it shows of the clients changed: not on each
+ * chunk of a job's output.
+ */
+static void
+ctl_shown(void)
+{
+	const char	*mark = ctl_bar_mark();
+
+	if (strcmp(mark, ctl_mark_was) == 0)
+		return;
+	(void)strlcpy(ctl_mark_was, mark, sizeof(ctl_mark_was));
+	bar_update();
+}
+
+/* One message to the client: 0, or -1 when it would not fit (drop it). */
+static int
+ctl_send(struct ctl_client *cl, const struct bus_msg *msg)
+{
+	return (bus_conn_queue(&cl->conn, msg, -1) == 0 ? 0 : -1);
+}
+
+static int
+ctl_done(struct ctl_client *cl, uint64_t code, const char *fmt, ...)
+{
+	struct bus_msg	msg;
+	va_list		ap;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_CTL_DONE;
+	msg.hdr.len = sizeof(msg.u.ctl_done);
+	msg.u.ctl_done.code = code;
+	va_start(ap, fmt);
+	(void)vsnprintf(msg.u.ctl_done.why, sizeof(msg.u.ctl_done.why), fmt,
+	    ap);
+	va_end(ap);
+	return (ctl_send(cl, &msg));
+}
+
+/*
+ * Whether a job of the client holds so much of its stdin that one more
+ * chunk would pass its window: then the client is not read.
+ */
+static bool
+ctl_client_full(const struct ctl_client *cl)
+{
+	const struct ctl_job	*job;
+
+	wl_list_for_each(job, &ctl_jobs, link)
+		if (job->cl == cl && job->in_len - job->in_off +
+		    BUS_SPAWN_CHUNK > BUS_SPAWN_WINDOW)
+			return (true);
+	return (false);
+}
+
+/*
+ * The client's events: READABLE unless it waits, so a client that waits
+ * is told nothing and asks nothing more, or a job of its holds a full
+ * window of stdin; WRITABLE too while its queue or a job's output or end
+ * waits.  HANGUP alone tells of one that goes while it waits.
+ */
+static void
+ctl_client_watch(struct ctl_client *cl)
+{
+	struct ctl_job	*job;
+	uint32_t	 mask = WL_EVENT_HANGUP | WL_EVENT_ERROR;
+
+	if (!cl->waits && !ctl_client_full(cl))
+		mask |= WL_EVENT_READABLE;
+	if (bus_conn_queued(&cl->conn) > 0)
+		mask |= WL_EVENT_WRITABLE;
+	wl_list_for_each(job, &ctl_jobs, link) {
+		if (job->cl == cl && (ctl_job_held(job) > 0 || job->exited))
+			mask |= WL_EVENT_WRITABLE;
+	}
+	if (mask != cl->mask && cl->source != NULL) {
+		wl_event_source_fd_update(cl->source, mask);
+		cl->mask = mask;
+	}
+}
+
+/*
+ * What waits for the client, while its queue has room: each job's
+ * stdout and stderr, then its end.  What it was passed, the session is
+ * told (ctl_job_push).  The rest when it is writable.
+ */
+static void
+ctl_client_flush(struct ctl_client *cl)
+{
+	struct ctl_job	*job, *tmp;
+	struct bus_msg	 msg;
+	size_t		 n;
+	int		 i;
+
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link) {
+		if (job->cl != cl)
+			continue;
+		for (i = 0; i < 2; i++)
+			while ((n = job->out[i].len - job->out[i].off) > 0 &&
+			    bus_conn_room(&cl->conn, sizeof(msg.u.ctl_out))) {
+				if (n > BUS_SPAWN_CHUNK)
+					n = BUS_SPAWN_CHUNK;
+				memset(&msg, 0, sizeof(msg));
+				msg.hdr.type = BUS_MSG_CTL_OUT;
+				msg.hdr.len = sizeof(msg.u.ctl_out);
+				msg.u.ctl_out.id = job->id;
+				msg.u.ctl_out.fd = (uint64_t)i + 1;
+				msg.u.ctl_out.n = n;
+				memcpy(msg.u.ctl_out.data,
+				    job->out[i].buf + job->out[i].off, n);
+				if (ctl_send(cl, &msg) != 0)
+					break;
+				job->out[i].off += n;
+				job->out_taken += n;
+			}
+		if (ctl_job_held(job) > 0) {
+			(void)ctl_job_push(job);
+			continue;
+		}
+		ctl_job_out_free(job);
+		if (!job->exited) {
+			(void)ctl_job_push(job);
+			continue;
+		}
+		if (!bus_conn_room(&cl->conn, sizeof(msg.u.ctl_exit)))
+			continue;
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_CTL_EXIT;
+		msg.hdr.len = sizeof(msg.u.ctl_exit);
+		msg.u.ctl_exit = job->exit;
+		if (ctl_send(cl, &msg) == 0)
+			ctl_job_free(job);
+	}
+	ctl_client_watch(cl);
+}
+
+/* Whether session ss takes jobs: one the config names, never the host. */
+static bool
+ctl_takes(const struct swm_session *ss)
+{
+	return (!ss->host && ss->defined && ss->jobs);
+}
+
+/* CTL_SESSIONS: each session that takes jobs, as F2 shows it, then DONE. */
+static int
+ctl_sessions(struct ctl_client *cl)
+{
+	struct swm_session	*ss;
+	struct bus_msg		 msg;
+
+	TAILQ_FOREACH(ss, &wscr.base.sessions, entry) {
+		if (!ctl_takes(ss))
+			continue;
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_CTL_SESSION;
+		msg.hdr.len = sizeof(msg.u.ctl_session);
+		strlcpy(msg.u.ctl_session.name, ss->name,
+		    sizeof(msg.u.ctl_session.name));
+		msg.u.ctl_session.kind = ss->isolation == SWM_SESSION_VM ?
+		    BUS_CTL_KIND_VM : ss->isolation == SWM_SESSION_CONTAINER ?
+		    BUS_CTL_KIND_CONTAINER : BUS_CTL_KIND_NONE;
+		msg.u.ctl_session.up = bus_session_for_name(ss->name) != NULL;
+		if (ctl_send(cl, &msg) != 0)
+			return (-1);
+	}
+	return (ctl_done(cl, BUS_CTL_OK, "ok"));
+}
+
+/*
+ * CTL_ARG: n bytes of the words of the client's next CTL_SPAWN.  Past
+ * BUS_SPAWN_ARGV_MAX is a client that lies: -1.
+ */
+static int
+ctl_arg(struct ctl_client *cl, const struct bus_spawn_data *d)
+{
+	char	*w;
+
+	if (bus_msg_validate_ctl_arg(d) != 0 ||
+	    cl->words_len + d->n > BUS_SPAWN_ARGV_MAX ||
+	    (w = realloc(cl->words, cl->words_len + d->n)) == NULL)
+		return (-1);
+	memcpy(w + cl->words_len, d->data, d->n);
+	cl->words = w;
+	cl->words_len += d->n;
+	return (0);
+}
+
+/*
+ * CTL_SPAWN: the job of the words its CTL_ARGs sent, by the keyboard's
+ * route (session_spawn_bus); answered CTL_JOB, or DONE and why not.  A
+ * session the config names alone, never the host: a job runs where its
+ * output is the session's to send.  The job goes to the session as its
+ * bus has room (ctl_job_push), once it is up.
+ */
+static int
+ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
+{
+	struct swm_session	*ss;
+	struct bus_session	*bs;
+	struct ctl_job		*job;
+	struct bus_msg		 msg;
+	char			*words = cl->words;
+	size_t			 len = cl->words_len;
+
+	/* The words are this spawn's, whatever its answer. */
+	cl->words = NULL;
+	cl->words_len = 0;
+	if (bus_msg_validate_ctl_spawn(cs) != 0 || cs->len != len ||
+	    bus_spawn_words(words, len, cs->argc) != 0) {
+		free(words);
+		return (ctl_done(cl, BUS_CTL_EBAD, "a spawn that cannot be"));
+	}
+	if (cl->njobs >= CTL_JOBS_MAX) {
+		free(words);
+		return (ctl_done(cl, BUS_CTL_EREFUSED, "%d jobs run already",
+		    CTL_JOBS_MAX));
+	}
+	ss = session_lookup(&wscr.base, cs->session);
+	if (ss == NULL || !ctl_takes(ss)) {
+		free(words);
+		return (ctl_done(cl, BUS_CTL_ENOSESSION, "no session %s",
+		    cs->session));
+	}
+	if ((bs = session_spawn_bus(ss)) == NULL) {
+		free(words);
+		return (ctl_done(cl, BUS_CTL_ENOSESSION, "session %s has no "
+		    "daemon", ss->name));
+	}
+	if ((job = calloc(1, sizeof(*job))) == NULL) {
+		free(words);
+		return (ctl_done(cl, BUS_CTL_EREFUSED, "no memory"));
+	}
+	job->id = ctl_next_id++;
+	job->bs = bs;
+	job->cl = cl;
+	job->words = words;
+	job->words_len = len;
+	job->argc = cs->argc;
+	job->in_end = cs->in == 0;
+	warnx("ctl: job %llu in session %s: %s, %llu words, %zu bytes",
+	    (unsigned long long)job->id, ss->name, words,
+	    (unsigned long long)job->argc, len);
+	wl_list_insert(ctl_jobs.prev, &job->link);
+	cl->njobs++;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_CTL_JOB;
+	msg.hdr.len = sizeof(msg.u.ctl_job);
+	msg.u.ctl_job.id = job->id;
+	if (ctl_send(cl, &msg) != 0)
+		return (-1);
+	(void)ctl_job_push(job);
+	return (0);
+}
+
+/*
+ * CTL_IN: stdin for a job of this client's, or its end.  A job that is
+ * over takes it and drops it; another client's job, or stdin past its
+ * end or its window, is a client that lies.
+ */
+static int
+ctl_in(struct ctl_client *cl, const struct bus_spawn_data *d)
+{
+	struct ctl_job	*job;
+	uint8_t		*in;
+
+	if (bus_msg_validate_spawn_in(d) != 0)
+		return (-1);
+	if ((job = ctl_job_find(d->id)) == NULL)
+		return (0);
+	if (job->cl != cl || job->in_end ||
+	    job->in_len - job->in_off + d->n > BUS_SPAWN_WINDOW)
+		return (-1);
+	if (job->exited)
+		return (0);
+	if (d->n == 0)
+		job->in_end = true;
+	else {
+		if (job->in_off > 0) {
+			memmove(job->in, job->in + job->in_off,
+			    job->in_len - job->in_off);
+			job->in_len -= job->in_off;
+			job->in_off = 0;
+		}
+		if ((in = realloc(job->in, job->in_len + d->n)) == NULL)
+			return (-1);
+		memcpy(in + job->in_len, d->data, d->n);
+		job->in = in;
+		job->in_len += d->n;
+	}
+	(void)ctl_job_push(job);
+	return (0);
+}
+
+/* CTL_STOP: any job of this uid's; DONE. */
+static int
+ctl_stop_job(struct ctl_client *cl, uint64_t id)
+{
+	struct ctl_job	*job;
+
+	if ((job = ctl_job_find(id)) == NULL || job->exited)
+		return (ctl_done(cl, BUS_CTL_ENOJOB, "no job %llu",
+		    (unsigned long long)id));
+	ctl_job_stop(job);
+	return (ctl_done(cl, BUS_CTL_OK, "job %llu stopped",
+	    (unsigned long long)id));
+}
+
+/* CTL_WAITS: each client that waits, oldest first, then DONE. */
+static int
+ctl_waits(struct ctl_client *cl)
+{
+	struct ctl_client	*w;
+	struct bus_msg		 msg;
+
+	wl_list_for_each_reverse(w, &ctl_clients, link) {
+		if (!w->waits)
+			continue;
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_CTL_WAIT;
+		msg.hdr.len = sizeof(msg.u.ctl_wait);
+		msg.u.ctl_wait.id = w->id;
+		msg.u.ctl_wait.pid = (uint64_t)w->pid;
+		(void)strlcpy(msg.u.ctl_wait.exe, w->exe,
+		    sizeof(msg.u.ctl_wait.exe));
+		if (ctl_send(cl, &msg) != 0)
+			return (-1);
+	}
+	return (ctl_done(cl, BUS_CTL_OK, "ok"));
+}
+
+/*
+ * CTL_APPROVE, CTL_REFUSE: client id, if it waits, let in or closed.  Let
+ * in, its held request is answered now and it is read again; a request
+ * refused, or no room for its answer, closes it all the same.  What
+ * happened is logged and is the DONE to the client that asked.
+ */
+static int
+ctl_decide(struct ctl_client *cl, uint64_t id, bool yes)
+{
+	struct ctl_client	*w;
+	const char		*what = "refused";
+	bool			 in = false;
+
+	wl_list_for_each(w, &ctl_clients, link)
+		if (w->id == id && w->waits)
+			break;
+	if (&w->link == &ctl_clients)
+		return (ctl_done(cl, BUS_CTL_ENOCLIENT, "no client %llu waits",
+		    (unsigned long long)id));
+	if (yes) {
+		w->waits = false;
+		w->approved = true;
+		in = ctl_job_request(w, &w->held) == 0;
+		what = in ? "approved" : "approved, then dropped: its "
+		    "request refused, or no room for the answer";
+	}
+	warnx("ctl: client %llu, pid %d (%s), %s by pid %d (%s)",
+	    (unsigned long long)w->id, (int)w->pid, w->exe, what, (int)cl->pid,
+	    cl->exe);
+	if (in)
+		ctl_client_flush(w);
+	else
+		ctl_client_free(w);
+	ctl_shown();
+	return (ctl_done(cl, yes && !in ? BUS_CTL_EREFUSED : BUS_CTL_OK,
+	    "client %llu %s", (unsigned long long)id, what));
+}
+
+/*
+ * One request: 0, or -1 to drop the client.  The handshake, PING and the
+ * approval's own requests are any client's; the rest wait for approval.
+ */
+static int
+ctl_request(struct ctl_client *cl, const struct bus_msg *msg)
+{
+	struct bus_msg	reply;
+
+	if (!cl->conn.handshake_done)
+		return (bus_conn_hello_answer(&cl->conn, msg, &reply) != 0 ?
+		    -1 : ctl_send(cl, &reply));
+	switch (msg->hdr.type) {
+	case BUS_MSG_PING:
+		memset(&reply, 0, sizeof(reply));
+		reply.hdr.type = BUS_MSG_PONG;
+		return (ctl_send(cl, &reply));
+	case BUS_MSG_CTL_WAITS:
+		return (ctl_waits(cl));
+	/*
+	 * XXX Any client of this uid approves: a program can approve its
+	 * own other connection.  The uid is the bound, as for the socket.
+	 */
+	case BUS_MSG_CTL_APPROVE:
+	case BUS_MSG_CTL_REFUSE:
+		if (bus_msg_validate_spawn_id(&msg->u.ctl_approve) != 0)
+			return (-1);
+		return (ctl_decide(cl, msg->u.ctl_approve.id,
+		    msg->hdr.type == BUS_MSG_CTL_APPROVE));
+	}
+	if (cl->approved)
+		return (ctl_job_request(cl, msg));
+	cl->held = *msg;
+	cl->waits = true;
+	warnx("ctl: client %llu, pid %d (%s), waits for approval",
+	    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
+	return (0);
+}
+
+/* A request of an approved client: 0, or -1 to drop it. */
+static int
+ctl_job_request(struct ctl_client *cl, const struct bus_msg *msg)
+{
+	switch (msg->hdr.type) {
+	case BUS_MSG_CTL_SESSIONS:
+		return (ctl_sessions(cl));
+	case BUS_MSG_CTL_SPAWN:
+		return (ctl_spawn(cl, &msg->u.ctl_spawn));
+	case BUS_MSG_CTL_ARG:
+		return (ctl_arg(cl, &msg->u.ctl_arg));
+	case BUS_MSG_CTL_IN:
+		return (ctl_in(cl, &msg->u.ctl_in));
+	case BUS_MSG_CTL_STOP:
+		if (bus_msg_validate_spawn_id(&msg->u.ctl_stop) != 0)
+			return (-1);
+		return (ctl_stop_job(cl, msg->u.ctl_stop.id));
+	default:
+		return (-1);
+	}
+}
+
+/*
+ * A client's events: what waits for it sent, then up to CTL_BURST of its
+ * requests read; a client gone, broken or lying dropped.
+ */
+static int
+ctl_client_ready(int fd, uint32_t mask, void *data)
+{
+	struct ctl_client	*cl = data;
+	struct bus_msg		 msg;
+	int			 i, rv = 1;
+
+	(void)fd;
+	if ((mask & WL_EVENT_WRITABLE) && bus_conn_flush(&cl->conn) == -1) {
+		ctl_client_drop(cl, "its socket broke");
+		return (0);
+	}
+	if (cl->waits) {
+		if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
+			ctl_client_drop(cl, "it went while it waited");
+		else
+			ctl_client_watch(cl);
+		return (0);
+	}
+	/* Not read while a job of its holds a full window of stdin. */
+	for (i = 0; i < CTL_BURST && !ctl_client_full(cl); i++) {
+		if ((rv = bus_conn_recv_nb(&cl->conn, &msg)) == 1)
+			break;
+		if (rv == -1) {
+			ctl_client_drop(cl, "it went, or broke its stream");
+			return (0);
+		}
+		if (ctl_request(cl, &msg) != 0) {
+			ctl_client_drop(cl, "a request refused, or no room "
+			    "for the answer");
+			return (0);
+		}
+		if (cl->waits)
+			break;
+	}
+	if (rv == 1 && (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))) {
+		ctl_client_drop(cl, "it went");
+		return (0);
+	}
+	ctl_client_flush(cl);
+	ctl_shown();
+	return (0);
+}
+
+/*
+ * The oldest client not approved -- one that waits, or has asked for
+ * nothing yet -- or NULL.
+ */
+static struct ctl_client *
+ctl_oldest_unapproved(void)
+{
+	struct ctl_client	*cl;
+
+	wl_list_for_each_reverse(cl, &ctl_clients, link)
+		if (!cl->approved)
+			return (cl);
+	return (NULL);
+}
+
+/*
+ * A connection: let in when its peer runs as this compositor's uid
+ * (SO_PEERCRED); any other closed, said.  Its requests for jobs wait for
+ * the user (ctl_request).  At CTL_CLIENTS_MAX the oldest client not
+ * approved makes room, so clients that wait, or never ask, never shut
+ * out the one that approves or refuses them; with every client
+ * approved, the new one is refused.
+ */
+static int
+ctl_accept(int fd, uint32_t mask, void *data)
+{
+	struct ctl_client	*cl;
+	char			 proc[32];
+	pid_t			 pid;
+	ssize_t			 n;
+	int			 c;
+
+	(void)mask;
+	(void)data;
+	while ((c = accept4(fd, NULL, NULL, SOCK_NONBLOCK |
+	    SOCK_CLOEXEC)) >= 0) {
+		if (bus_ctl_peer(c, getuid(), &pid) != 0) {
+			warnx("ctl: a peer not of uid %u refused",
+			    (unsigned)getuid());
+			close(c);
+			continue;
+		}
+		if (ctl_nclients >= CTL_CLIENTS_MAX) {
+			if ((cl = ctl_oldest_unapproved()) == NULL) {
+				warnx("ctl: %d clients approved already; one "
+				    "more refused", ctl_nclients);
+				close(c);
+				continue;
+			}
+			ctl_client_drop(cl, "the oldest not approved, at "
+			    "the most clients");
+		}
+		if ((cl = calloc(1, sizeof(*cl))) == NULL) {
+			warnx("ctl: no memory for a client; refused");
+			close(c);
+			continue;
+		}
+		cl->fd = c;
+		cl->id = ctl_next_client++;
+		cl->pid = pid;
+		(void)snprintf(proc, sizeof(proc), "/proc/%d/exe", (int)pid);
+		if ((n = readlink(proc, cl->exe, sizeof(cl->exe) - 1)) < 0)
+			(void)strlcpy(cl->exe, "unknown", sizeof(cl->exe));
+		else
+			cl->exe[n] = '\0';
+		bus_conn_init(&cl->conn, c, BUS_ROLE_CTL_SERVER);
+		cl->mask = WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR;
+		if (bus_conn_set_nonblock(&cl->conn) != 0 ||
+		    (cl->source = wl_event_loop_add_fd(
+		    wl_display_get_event_loop(ctl_dpy), c, cl->mask,
+		    ctl_client_ready, cl)) == NULL) {
+			warnx("ctl: a client not watched; closed");
+			close(c);
+			free(cl);
+			continue;
+		}
+		wl_list_insert(&ctl_clients, &cl->link);
+		ctl_nclients++;
+		warnx("ctl: client %llu, pid %d (%s), connected",
+		    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
+	}
+	if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+		warn("ctl: accept");
+	ctl_shown();
+	return (0);
+}
+
+int
+ctl_start(struct wl_display *dpy)
+{
+	struct wl_event_loop	*loop = wl_display_get_event_loop(dpy);
+	struct swm_session	*ss;
+
+	/* Opt-in: none at all unless a session takes jobs (session_jobs). */
+	TAILQ_FOREACH(ss, &wscr.base.sessions, entry)
+		if (ctl_takes(ss))
+			break;
+	if (ss == NULL)
+		return (0);
+
+	ctl_dpy = dpy;
+	if (bus_ctl_path(ctl_path, sizeof(ctl_path)) != 0) {
+		warnx("ctl: no XDG_RUNTIME_DIR to put it in; no control "
+		    "socket");
+		return (-1);
+	}
+	if ((ctl_fd = bus_ctl_listen(ctl_path)) < 0) {
+		warn("ctl: %s", ctl_path);
+		return (-1);
+	}
+	if ((ctl_source = wl_event_loop_add_fd(loop, ctl_fd,
+	    WL_EVENT_READABLE, ctl_accept, NULL)) == NULL ||
+	    (ctl_timer = wl_event_loop_add_timer(loop, ctl_timer_fired,
+	    NULL)) == NULL) {
+		warnx("ctl: %s not watched; closed", ctl_path);
+		ctl_stop();
+		return (-1);
+	}
+	warnx("ctl: listening on %s", ctl_path);
+	return (0);
+}
+
+void
+ctl_stop(void)
+{
+	struct ctl_client	*cl, *tmp;
+
+	if (ctl_fd < 0)
+		return;
+	wl_list_for_each_safe(cl, tmp, &ctl_clients, link)
+		ctl_client_drop(cl, "the compositor ends");
+	if (ctl_source != NULL)
+		wl_event_source_remove(ctl_source);
+	if (ctl_timer != NULL)
+		wl_event_source_remove(ctl_timer);
+	ctl_source = ctl_timer = NULL;
+	close(ctl_fd);
+	ctl_fd = -1;
+	(void)unlink(ctl_path);
+}
+
+/*
+ * A session's SPAWN_OUT, SPAWN_IN_TAKEN or SPAWN_EXIT, untrusted: each
+ * checked by its validator and its id against the jobs given that very
+ * session and not over; anything else -- an id it was not given, one
+ * over, output past its window, stdin taken that was not sent, a bad
+ * length (bus_conn has refused that already), a chunk with bytes past
+ * its n -- is -1, and the caller ends the session.  The output of a job
+ * whose client left is taken at once, dropped.
+ */
+int
+ctl_session_msg(struct bus_session *bs, const struct bus_msg *msg)
+{
+	const struct bus_spawn_data	*d = &msg->u.spawn_out;
+	const struct bus_spawn_taken	*t = &msg->u.spawn_in_taken;
+	struct ctl_job			*job;
+	uint8_t				*out;
+	uint64_t			 id;
+	int				 bad, i;
+
+	switch (msg->hdr.type) {
+	case BUS_MSG_SPAWN_OUT:
+		bad = bus_msg_validate_spawn_out(d);
+		id = d->id;
+		break;
+	case BUS_MSG_SPAWN_IN_TAKEN:
+		bad = bus_msg_validate_spawn_taken(t);
+		id = t->id;
+		break;
+	default:
+		bad = bus_msg_validate_spawn_exit(&msg->u.spawn_exit,
+		    BUS_SPAWN_REFUSED);
+		id = msg->u.spawn_exit.id;
+		break;
+	}
+	if (bad != 0) {
+		warnx("session %s: a bad %s", bus_session_name(bs),
+		    bus_msg_type_name(msg->hdr.type));
+		return (-1);
+	}
+	if ((job = ctl_job_find(id)) == NULL || job->bs != bs) {
+		warnx("session %s: %s of job %llu, which it was not given",
+		    bus_session_name(bs), bus_msg_type_name(msg->hdr.type),
+		    (unsigned long long)id);
+		return (-1);
+	}
+	if (msg->hdr.type == BUS_MSG_SPAWN_EXIT) {
+		ctl_job_over(job, &msg->u.spawn_exit);
+		ctl_shown();
+		return (0);
+	}
+	if (msg->hdr.type == BUS_MSG_SPAWN_IN_TAKEN) {
+		if (t->n > job->in_flight) {
+			warnx("session %s: job %llu: %llu bytes of stdin "
+			    "taken, %llu sent", bus_session_name(bs),
+			    (unsigned long long)id, (unsigned long long)t->n,
+			    (unsigned long long)job->in_flight);
+			return (-1);
+		}
+		job->in_flight -= t->n;
+		if (ctl_job_push(job) == 0 && job->cl != NULL)
+			ctl_client_watch(job->cl);
+		return (0);
+	}
+	if (ctl_job_held(job) + job->out_taken + d->n > BUS_SPAWN_WINDOW) {
+		warnx("session %s: job %llu: output past its window",
+		    bus_session_name(bs), (unsigned long long)id);
+		return (-1);
+	}
+	if (job->cl == NULL) {
+		job->out_taken += d->n;
+		(void)ctl_job_push(job);
+		return (0);
+	}
+	i = (int)d->fd - 1;
+	if (job->out[i].off > 0) {
+		memmove(job->out[i].buf, job->out[i].buf + job->out[i].off,
+		    job->out[i].len - job->out[i].off);
+		job->out[i].len -= job->out[i].off;
+		job->out[i].off = 0;
+	}
+	if ((out = realloc(job->out[i].buf, job->out[i].len + d->n)) == NULL) {
+		ctl_client_drop(job->cl, "no memory for its output");
+		return (0);
+	}
+	job->out[i].buf = out;
+	memcpy(out + job->out[i].len, d->data, d->n);
+	job->out[i].len += d->n;
+	ctl_client_flush(job->cl);
+	return (0);
+}
+
+int
+ctl_session_owed(const struct bus_session *bs)
+{
+	const struct ctl_job	*job;
+
+	wl_list_for_each(job, &ctl_jobs, link)
+		if (job->bs == bs && !job->exited && (!job->started ||
+		    job->words != NULL || job->stops_owed > 0 ||
+		    job->out_taken > 0 || ctl_job_in_ready(job)))
+			return (1);
+	return (0);
+}
+
+void
+ctl_session_drain(struct bus_session *bs)
+{
+	struct ctl_job	*job, *tmp;
+
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
+		if (job->bs == bs)
+			ctl_job_push(job);
+}
+
+/* Each job of the session ends (ctl_job_end); its client is told. */
+void
+ctl_session_gone(struct bus_session *bs)
+{
+	struct ctl_job	*job, *tmp;
+
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
+		if (job->bs == bs)
+			ctl_job_end(job);
+	ctl_shown();
+}

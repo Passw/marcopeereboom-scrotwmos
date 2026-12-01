@@ -81,6 +81,30 @@ When the bus closes,
 shuts down as on
 .Dv SIGTERM
 and exits 0.
+.Ss Programs
+.Nm
+runs the programs the host compositor asks for, each through
+.Pa /bin/sh
+in its own process group, with its output sent to its own log.
+A program asked for as a job, from the compositor's control socket
+.Pq Xr scrotwmctl 1 ,
+runs its words as given, with no shell between, and reads the standard
+input the compositor sends it, as it comes.
+Its standard output and standard error go back to the compositor
+instead, each apart, read only while the bus has room and the
+compositor has taken what came before: at most 64 kilobytes are out at
+once.
+A program that writes faster than its output is taken waits on its own
+output.
+Its exit status goes back once it has ended and its output is all sent.
+A stop sends its process group
+.Dv SIGTERM ,
+and
+.Dv SIGKILL
+the second time.
+.Nm
+tracks 64 programs at once.
+A job past that is refused at once.
 .Ss Rendering
 .Nm
 composites the windows into one frame.

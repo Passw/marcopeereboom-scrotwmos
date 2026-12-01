@@ -38,7 +38,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	15	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	16	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -51,7 +51,9 @@
 					 * 13: NET_STATS's NICs;
 					 * 14: MENU, POINTER on surface 0;
 					 * 15: DEV_USB, DEV_GONE, DEV_AUTH,
-					 * DEV_INPUT */
+					 * DEV_INPUT; 16: SPAWN_JOB,
+					 * _ARG, _IN, _STOP, _OUT, _EXIT,
+					 * _IN_TAKEN, _OUT_TAKEN */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -104,6 +106,12 @@
 #define BUS_MINOR_SCENE		9
 /* The minor dev.vm's USB types need, both ways (see below). */
 #define BUS_MINOR_DEV		15
+/*
+ * The minor of a spawn's job (scrotwmctl(1)): SPAWN_JOB and the
+ * messages of its job, both ways.  The keyboard's SPAWN goes to any
+ * session.
+ */
+#define BUS_MINOR_SPAWN_JOB	16
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -221,8 +229,62 @@
 #define BUS_MSG_SCENE_ITEMS	0x0703	/* dom0 -> screen */
 #define BUS_MSG_SCENE		0x0704	/* dom0 -> screen */
 
-/* Process control — compositor → session */
-#define BUS_MSG_SPAWN		0x0500	/* launch a program in the session */
+/*
+ * Process control.  SPAWN launches the keyboard's program in the
+ * session, answered with nothing.  SPAWN_JOB starts a job (scrotwmctl(1)):
+ * its words follow in SPAWN_ARG, len bytes in all, and it runs when the
+ * last one comes.  SPAWN_IN carries its stdin, n 0 closing it; the
+ * session answers SPAWN_IN_TAKEN as it writes stdin to the job.  The
+ * session sends the job's stdout and stderr in SPAWN_OUT, and
+ * SPAWN_OUT_TAKEN answers what the compositor passed on.  Neither side
+ * sends more than BUS_SPAWN_WINDOW of a job's stdin or output that the
+ * other has not taken: a job that is not read waits, and nothing is
+ * dropped or capped.  One SPAWN_EXIT ends the job, after its output,
+ * once the program is reaped and its pipes are closed.  SPAWN_STOP
+ * signals the job's process group, TERM, KILL the second time.  A
+ * session that cannot track one more job refuses it at once
+ * (SPAWN_EXIT, BUS_SPAWN_REFUSED), never runs it with its output lost.
+ * The compositor drops a session that names an id it did not give it,
+ * or sends past the window.
+ */
+#define BUS_MSG_SPAWN		0x0500	/* compositor -> session */
+#define BUS_MSG_SPAWN_IN	0x0501	/* compositor -> session */
+#define BUS_MSG_SPAWN_STOP	0x0502	/* compositor -> session */
+#define BUS_MSG_SPAWN_OUT	0x0503	/* session -> compositor */
+#define BUS_MSG_SPAWN_EXIT	0x0504	/* session -> compositor */
+#define BUS_MSG_SPAWN_JOB	0x0505	/* compositor -> session */
+#define BUS_MSG_SPAWN_ARG	0x0506	/* compositor -> session */
+#define BUS_MSG_SPAWN_IN_TAKEN	0x0507	/* session -> compositor */
+#define BUS_MSG_SPAWN_OUT_TAKEN	0x0508	/* compositor -> session */
+
+/*
+ * The control socket (bin/swm-wl/wl_ctl.c, scrotwmctl(1)): a program of
+ * the compositor's own uid asks it, never a session.  These go on no bus,
+ * and no bus message goes on it but the handshake and PING.  SESSIONS is
+ * answered by a CTL_SESSION per session, then CTL_DONE.  SPAWN takes the
+ * words its CTL_ARGs sent before it; it is answered by CTL_JOB, then the
+ * job's CTL_OUT and one CTL_EXIT, or by CTL_DONE when refused.  STOP is
+ * answered by CTL_DONE.  CTL_IN is a job's stdin, as SPAWN_IN; the
+ * compositor reads no more of a client while one of its jobs holds
+ * BUS_SPAWN_WINDOW of stdin, and sends it no faster than it reads.  A client
+ * the user has not approved gets an answer to WAITS, APPROVE and REFUSE
+ * alone: WAITS by a CTL_WAIT per client that waits, then CTL_DONE;
+ * APPROVE and REFUSE, of a client that waits, by CTL_DONE.
+ */
+#define BUS_MSG_CTL_SESSIONS	0x0900	/* client -> compositor */
+#define BUS_MSG_CTL_SESSION	0x0901	/* compositor -> client */
+#define BUS_MSG_CTL_SPAWN	0x0902	/* client -> compositor */
+#define BUS_MSG_CTL_IN		0x0903	/* client -> compositor */
+#define BUS_MSG_CTL_STOP	0x0904	/* client -> compositor */
+#define BUS_MSG_CTL_JOB		0x0905	/* compositor -> client */
+#define BUS_MSG_CTL_OUT		0x0906	/* compositor -> client */
+#define BUS_MSG_CTL_EXIT	0x0907	/* compositor -> client */
+#define BUS_MSG_CTL_DONE	0x0908	/* compositor -> client */
+#define BUS_MSG_CTL_WAITS	0x0909	/* client -> compositor */
+#define BUS_MSG_CTL_WAIT	0x090a	/* compositor -> client */
+#define BUS_MSG_CTL_APPROVE	0x090b	/* client -> compositor */
+#define BUS_MSG_CTL_REFUSE	0x090c	/* client -> compositor */
+#define BUS_MSG_CTL_ARG		0x090d	/* client -> compositor */
 
 /*
  * The net VM's ports -- between the compositor and the net VM's agent
@@ -757,6 +819,131 @@ struct bus_spawn {
 };
 
 /*
+ * BUS_MSG_SPAWN_JOB -- job id runs argc words, len bytes of them, each
+ * NUL-terminated, sent next in SPAWN_ARGs; CTL_SPAWN says the same of the
+ * CTL_ARGs before it.  len is at most BUS_SPAWN_ARGV_MAX, what the
+ * kernel's exec takes at its default stack (ARG_MAX), the environment's
+ * room aside: what does not fit goes on stdin.
+ */
+#define BUS_SPAWN_ARGV_MAX	(1024 * 1024)
+struct bus_spawn_job {
+	uint64_t	id;
+	uint64_t	argc;
+	uint64_t	len;
+};
+
+/*
+ * BUS_MSG_SPAWN_ARG, _IN, _OUT, BUS_MSG_CTL_ARG, _IN, _OUT -- n bytes of
+ * a job's words, stdin or output, the rest zeros.  fd is 1 or 2 for an
+ * OUT, the job's stdout or stderr, and 0 for the rest.  An ARG or an
+ * OUT has 1 to BUS_SPAWN_CHUNK; an IN 0 to BUS_SPAWN_CHUNK, 0 the end of
+ * the job's stdin.  A CTL_ARG has id 0: its job has none yet.
+ */
+#define BUS_SPAWN_CHUNK		1024
+/*
+ * The most of a job's stdin, and of its output, that one side sends the
+ * other before it is taken (SPAWN_IN_TAKEN, SPAWN_OUT_TAKEN); what each
+ * side holds for a job.
+ */
+#define BUS_SPAWN_WINDOW	(64 * 1024)
+struct bus_spawn_data {
+	uint64_t	id;
+	uint64_t	fd;
+	uint64_t	n;
+	uint8_t		data[BUS_SPAWN_CHUNK];
+};
+
+/*
+ * BUS_MSG_SPAWN_IN_TAKEN, _OUT_TAKEN -- n bytes of job id's stdin or
+ * output taken: written to the job, or passed to the client.  n 1 to
+ * BUS_SPAWN_WINDOW.
+ */
+struct bus_spawn_taken {
+	uint64_t	id;
+	uint64_t	n;
+};
+
+/*
+ * BUS_MSG_SPAWN_STOP, BUS_MSG_CTL_STOP, BUS_MSG_CTL_JOB -- a job by id;
+ * BUS_MSG_CTL_APPROVE, BUS_MSG_CTL_REFUSE -- a client that waits, by
+ * CTL_WAIT's id.
+ */
+struct bus_spawn_id {
+	uint64_t	id;
+};
+
+/*
+ * BUS_MSG_SPAWN_EXIT, BUS_MSG_CTL_EXIT -- the job is over: its wait(2)
+ * status, or none (0) when it never ran (REFUSED) or its session went
+ * away (LOST, the compositor's alone).  A session sends REFUSED and no
+ * other flag.
+ */
+#define BUS_SPAWN_REFUSED	0x1
+#define BUS_SPAWN_LOST		0x2
+#define BUS_SPAWN_FLAGS		0x3
+struct bus_spawn_exit {
+	uint64_t	id;
+	uint64_t	status;	/* 0 to 0xffff */
+	uint64_t	flags;	/* BUS_SPAWN_* */
+};
+
+/*
+ * BUS_MSG_CTL_SESSION -- a session as F2 shows it: its name,
+ * NUL-terminated, the rest zeros; its kind; up 1 while its daemon runs.
+ */
+#define BUS_CTL_NAME_MAX	64
+#define BUS_CTL_KIND_NONE	0	/* a daemon, no isolation */
+#define BUS_CTL_KIND_CONTAINER	1
+#define BUS_CTL_KIND_VM		2
+struct bus_ctl_session {
+	char		name[BUS_CTL_NAME_MAX];
+	uint64_t	kind;
+	uint64_t	up;
+};
+
+/*
+ * BUS_MSG_CTL_SPAWN -- a program for a session: argc words, len bytes,
+ * in the CTL_ARGs before it (as SPAWN_JOB); in 1 when CTL_IN follows the
+ * CTL_JOB, 0 for none.
+ */
+struct bus_ctl_spawn {
+	char		session[BUS_CTL_NAME_MAX];
+	uint64_t	argc;
+	uint64_t	len;
+	uint64_t	in;	/* 1: CTL_IN follows */
+};
+
+/*
+ * BUS_MSG_CTL_DONE -- a request's end: code BUS_CTL_OK, or why it was
+ * refused, and a line that says so, NUL-terminated.
+ */
+#define BUS_CTL_OK		0
+#define BUS_CTL_EBAD		1	/* a request that cannot be */
+#define BUS_CTL_ENOSESSION	2	/* no such session, or not up */
+#define BUS_CTL_ENOJOB		3	/* no such job */
+#define BUS_CTL_EREFUSED	4	/* too long, too many, too old */
+#define BUS_CTL_ENOCLIENT	5	/* no such client waits */
+#define BUS_CTL_CODE_MAX	BUS_CTL_ENOCLIENT
+#define BUS_CTL_WHY_MAX		120
+struct bus_ctl_done {
+	uint64_t	code;
+	char		why[BUS_CTL_WHY_MAX];
+};
+
+/*
+ * BUS_MSG_CTL_WAIT -- a client that waits for the user: its id, not 0,
+ * never used again; its pid (SO_PEERCRED's); the program it runs, from
+ * /proc/<pid>/exe, NUL-terminated, the rest zeros, cut at
+ * BUS_CTL_EXE_MAX - 1 bytes.
+ */
+#define BUS_CTL_EXE_MAX		256
+struct bus_ctl_wait {
+	uint64_t	id;
+	uint64_t	pid;
+	char		exe[BUS_CTL_EXE_MAX];
+};
+
+/*
  * BUS_MSG_NET_PORT_ADD — a client's port.  A port is a /30 of the client
  * block, 100.64.0.0/10 (RFC 6598), as net_tap_plan carves it: the client
  * holds addr, the /30's .2, and the net VM holds addr - 1, its .1.  addr
@@ -1078,6 +1265,26 @@ struct bus_msg {
 		struct bus_scene_items		scene_items;
 		struct bus_scene		scene;
 		struct bus_spawn		spawn;
+		struct bus_spawn_job		spawn_job;
+		struct bus_spawn_data		spawn_arg;
+		struct bus_spawn_data		spawn_in;
+		struct bus_spawn_data		spawn_out;
+		struct bus_spawn_taken		spawn_in_taken;
+		struct bus_spawn_taken		spawn_out_taken;
+		struct bus_spawn_id		spawn_stop;
+		struct bus_spawn_exit		spawn_exit;
+		struct bus_ctl_session		ctl_session;
+		struct bus_ctl_spawn		ctl_spawn;
+		struct bus_spawn_data		ctl_arg;
+		struct bus_spawn_data		ctl_in;
+		struct bus_spawn_data		ctl_out;
+		struct bus_spawn_id		ctl_stop;
+		struct bus_spawn_id		ctl_job;
+		struct bus_spawn_exit		ctl_exit;
+		struct bus_ctl_done		ctl_done;
+		struct bus_ctl_wait		ctl_wait;
+		struct bus_spawn_id		ctl_approve;
+		struct bus_spawn_id		ctl_refuse;
 		struct bus_net_port_add		net_port_add;
 		struct bus_net_port_del		net_port_del;
 		struct bus_net_port_dropped	net_port_dropped;
@@ -1104,6 +1311,19 @@ _Static_assert(sizeof(struct bus_wifi_net) == 40 &&
 _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
     sizeof(struct bus_spawn),
     "bus_msg union too small for largest payload");
+_Static_assert(sizeof(struct bus_spawn) == 8 + BUS_SPAWN_CMD_MAX &&
+    sizeof(struct bus_spawn_job) == 3 * 8 &&
+    sizeof(struct bus_spawn_data) == 3 * 8 + BUS_SPAWN_CHUNK &&
+    sizeof(struct bus_spawn_taken) == 2 * 8 &&
+    sizeof(struct bus_spawn_exit) == 3 * 8 &&
+    sizeof(struct bus_ctl_session) == BUS_CTL_NAME_MAX + 2 * 8 &&
+    sizeof(struct bus_ctl_spawn) == BUS_CTL_NAME_MAX + 3 * 8 &&
+    sizeof(struct bus_ctl_done) == 8 + BUS_CTL_WHY_MAX &&
+    sizeof(struct bus_ctl_wait) == 2 * 8 + BUS_CTL_EXE_MAX,
+    "the spawn's and the control socket's messages are packed");
+_Static_assert(sizeof(((struct bus_msg *)0)->u) >=
+    sizeof(struct bus_spawn_data),
+    "bus_msg union too small for spawn_data");
 _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
     sizeof(struct bus_surface_meta),
     "bus_msg union too small for surface_meta");
@@ -1134,7 +1354,9 @@ _Static_assert(sizeof(struct bus_scene_item) == 15 * 8 &&
  */
 #define BUS_DIR_TO_SESSION	0x01	/* compositor → session */
 #define BUS_DIR_TO_COMPOSITOR	0x02	/* session → compositor */
-#define BUS_DIR_BIDIR		0x03	/* either direction */
+#define BUS_DIR_CTL_TO_SERVER	0x04	/* control client → compositor */
+#define BUS_DIR_CTL_TO_CLIENT	0x08	/* compositor → control client */
+#define BUS_DIR_BIDIR		0x0f	/* every way: the handshake, PING */
 
 /* --- Surface limits ------------------------------------------------------ */
 
@@ -1346,6 +1568,59 @@ int		bus_msg_validate_scene_items(const struct bus_scene_items *si,
 		    uint64_t width, uint64_t height);
 int		bus_msg_validate_scene(const struct bus_scene *sc,
 		    uint64_t width, uint64_t height);
+
+/*
+ * Validate the spawn's messages, each field's bounds alone (which ids
+ * were given is the receiver's check).  SPAWN: the command
+ * NUL-terminated, not empty.  SPAWN_JOB: id not 0, argc 1..len, len
+ * 1..BUS_SPAWN_ARGV_MAX.  SPAWN_ARG: id not 0, fd 0, n 1..BUS_SPAWN_CHUNK,
+ * the bytes past n 0; CTL_ARG the same with id 0.  SPAWN_IN, CTL_IN: id
+ * not 0, fd 0, n 0..BUS_SPAWN_CHUNK, the bytes past n 0; SPAWN_OUT,
+ * CTL_OUT: fd 1 or 2, n at least 1, else the same.  SPAWN_IN_TAKEN,
+ * SPAWN_OUT_TAKEN: id not 0, n 1..BUS_SPAWN_WINDOW.  SPAWN_STOP,
+ * CTL_STOP, CTL_JOB: id not 0.  SPAWN_EXIT, CTL_EXIT: id not 0, no flag
+ * outside flags_ok (a session's BUS_SPAWN_REFUSED alone), status
+ * 0..0xffff, and 0 when REFUSED or LOST.  Each 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_spawn(const struct bus_spawn *sp);
+int		bus_msg_validate_spawn_job(const struct bus_spawn_job *sj);
+int		bus_msg_validate_spawn_arg(const struct bus_spawn_data *d);
+int		bus_msg_validate_ctl_arg(const struct bus_spawn_data *d);
+int		bus_msg_validate_spawn_in(const struct bus_spawn_data *d);
+int		bus_msg_validate_spawn_out(const struct bus_spawn_data *d);
+int		bus_msg_validate_spawn_taken(const struct bus_spawn_taken *t);
+int		bus_msg_validate_spawn_id(const struct bus_spawn_id *si);
+int		bus_msg_validate_spawn_exit(const struct bus_spawn_exit *e,
+		    uint64_t flags_ok);
+
+/*
+ * Validate the control socket's messages.  CTL_SESSION: the name
+ * NUL-terminated and not empty, the rest zeros; kind one of the three;
+ * up 0 or 1.  CTL_SPAWN: the session as CTL_SESSION's name; argc
+ * and len as SPAWN_JOB's; in 0 or 1.  CTL_DONE: code 0..BUS_CTL_CODE_MAX, why
+ * NUL-terminated.  CTL_WAIT: id not 0, pid 1..INT_MAX, exe as
+ * CTL_SESSION's name.  Each 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_ctl_session(const struct bus_ctl_session *cs);
+int		bus_msg_validate_ctl_spawn(const struct bus_ctl_spawn *cs);
+int		bus_msg_validate_ctl_done(const struct bus_ctl_done *cd);
+int		bus_msg_validate_ctl_wait(const struct bus_ctl_wait *cw);
+
+/*
+ * Whether words, len bytes, are argc words, each NUL-terminated, the last
+ * byte the last one's NUL: SPAWN_JOB's and CTL_SPAWN's, once their ARGs
+ * came.  A word may be empty.  0, or -1 when they are not.
+ */
+int		bus_spawn_words(const char *words, size_t len, uint64_t argc);
+
+/*
+ * The words of argv as one command for a session's /bin/sh -c, each in
+ * single quotes, a quote inside as '\'': cmd, NUL-terminated, at most
+ * BUS_SPAWN_CMD_MAX bytes.  0, or -1 when it does not fit (cmd then
+ * holds no command).
+ */
+int		bus_spawn_cmd(char cmd[BUS_SPAWN_CMD_MAX], int argc,
+		    char *const argv[]);
 
 /*
  * Whether a message of type carries a descriptor: SHM_CREATE, BUF_ADD,

@@ -304,6 +304,8 @@ session_cfg_reload_reset(struct swm_screen *s)
 	TAILQ_FOREACH(ss, &s->sessions, entry) {
 		ss->nmounts = 0;
 		ss->nenvp = 0;
+		/* The re-parse restores it; a reload that drops it revokes it. */
+		ss->jobs = 0;
 	}
 	/* The re-parse restores it; a reload that drops it clears it. */
 	s->session_default = NULL;

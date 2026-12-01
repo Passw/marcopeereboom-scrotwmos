@@ -1,0 +1,490 @@
+#
+# Copyright (c) 2026 Marco Peereboom <marco@scrotwmos.org>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+# The compositor's control socket (scrotwmctl(1)), end to
+# end, unprivileged: swm-wl with sessions of isolation none, scrotwmd in
+# them, scrotwmctl on $XDG_RUNTIME_DIR/ctl.  The socket's mode; a
+# client that asks waits, is answered nothing, is listed, and is
+# approved or refused by scrotwmctl, each decision logged; one that goes
+# while it waits; eight that wait shut out no refusal; then, each client
+# approved as it waits, the sessions as F2 lists them; a job's stdout,
+# stderr and status, its words as given, long and empty ones too, its
+# stdin; eight megabytes of stdin and seventy of output whole; a client
+# that does not read for a while holds its job, loses nothing, and is
+# not dropped; a stop; a client gone stops its jobs; refusals said;
+# sessions that lie about a job dropped, their jobs lost; scrotwmctl's
+# test commands on scrotwmd's own socket.  The peer of another uid takes
+# root to make: test_bus_conn checks the door with a uid not ours.
+#
+# Usage: sh test_ctl.sh <swm-wl> <scrotwmd> <scrotwmctl> <lying_session>
+
+SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <scrotwmctl> <lying_session>}"
+SCROTWMD="${2:?usage}"
+CTL="${3:?usage}"
+LYING="${4:?usage}"
+
+PLAN=50
+. "$(cd "$(dirname "$0")" && pwd)/tally.sh"
+
+for _b in "$SWM_WL" "$SCROTWMD" "$CTL" "$LYING"; do
+	[ -x "$_b" ] || { echo "ERROR: $_b not found"; exit 1; }
+done
+abs() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
+SCROTWMD=$(abs "$SCROTWMD")
+LYING=$(abs "$LYING")
+
+WORK=$(mktemp -d)
+WM_PID=""
+BG_PID=""
+APPROVER=""
+cleanup() {
+	trap : INT TERM HUP
+	kill_bounded "$APPROVER" 20
+	kill_bounded "$BG_PID" 20
+	kill_bounded "$WM_PID" 50
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+fail() {
+	tally_fail "$@"
+	printf "  --- compositor log (last 20 lines) ---\n"
+	tail -20 "$WORK/wm.log" 2>/dev/null || true
+}
+
+# The lying daemon's lie by its name (lying_session.c).
+for _m in other pastn twice flood taken; do
+	ln -s "$LYING" "$WORK/lying_$_m"
+done
+cat > "$WORK/swm.conf" <<EOF2
+bar_enabled		= 0
+workspace_limit		= 4
+session_default		= test
+session_isolation[test]	= none
+session_daemon[test]	= $SCROTWMD
+session_jobs[test]	= 1
+session_isolation[shut]	= none
+session_daemon[shut]	= $SCROTWMD
+session_isolation[lie1]	= none
+session_daemon[lie1]	= $WORK/lying_other
+session_jobs[lie1]	= 1
+session_isolation[lie2]	= none
+session_daemon[lie2]	= $WORK/lying_pastn
+session_jobs[lie2]	= 1
+session_isolation[lie3]	= none
+session_daemon[lie3]	= $WORK/lying_twice
+session_jobs[lie3]	= 1
+session_isolation[lie4]	= none
+session_daemon[lie4]	= $WORK/lying_flood
+session_jobs[lie4]	= 1
+session_isolation[lie5]	= none
+session_daemon[lie5]	= $WORK/lying_taken
+session_jobs[lie5]	= 1
+EOF2
+
+WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
+    "$SWM_WL" -f "$WORK/swm.conf" > "$WORK/wm.stdout" 2> "$WORK/wm.log" &
+WM_PID=$!
+wl_socket "$WORK/wm.log" "$WORK" 50 "$WM_PID" > /dev/null || {
+	echo "ERROR: the compositor did not start"
+	cat "$WORK/wm.log"
+	exit 1
+}
+ctl() { XDG_RUNTIME_DIR="$WORK" "$CTL" "$@"; }
+
+echo "=== the control socket ==="
+if wait_log "ctl: listening on $WORK/ctl" "$WORK/wm.log" 50 &&
+    [ -S "$WORK/ctl" ] && [ "$(stat -c %a "$WORK/ctl")" = 600 ]; then
+	pass "the socket at \$XDG_RUNTIME_DIR/ctl, mode 0600"
+else
+	fail "no socket of mode 0600 at $WORK/ctl"
+fi
+wait_log "session test: launched" "$WORK/wm.log" 100 || true
+
+echo "--- approval ---"
+# <pid>: the id of the client of that pid that waits, from the list.
+waits() {
+	ctl waiting 2> /dev/null | awk -v p="$1" '$2 == p { print $1 }'
+}
+exe=$(readlink -f "$CTL")
+# A refused client: an answer, early or late, comes before its close.
+XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- touch "$WORK/ran" \
+    > /dev/null 2> "$WORK/err" &
+BG_PID=$!
+if wait_log "ctl: client [0-9]*, pid $BG_PID ($exe), waits for approval" \
+    "$WORK/wm.log" 50; then
+	pass "a client that asks waits, said with its pid and program"
+else
+	fail "no wait said for pid $BG_PID"
+fi
+cid=$(waits "$BG_PID")
+[ -n "$cid" ] && ctl waiting | grep -qx "$cid $BG_PID $exe" &&
+    pass "waiting: its id, pid and program" ||
+    fail "waiting" "$(ctl waiting 2>&1)"
+ctl refuse "$cid" > /dev/null 2>&1
+wait "$BG_PID"
+rc=$?
+BG_PID=""
+[ "$rc" != 0 ] && ! grep -q "^job " "$WORK/err" && [ ! -e "$WORK/ran" ] &&
+    pass "refused: it was answered nothing, its job never run" ||
+    fail "refuse $cid: $rc" "$(cat "$WORK/err")"
+grep -q "ctl: client $cid, pid .*, refused by pid" "$WORK/wm.log" &&
+    pass "the refusal logged, with who refused" ||
+    fail "no refusal in the log"
+refused=$cid
+XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- touch "$WORK/ran" \
+    > /dev/null 2>&1 &
+BG_PID=$!
+poll 50 test -n "$(waits "$BG_PID")"
+cid=$(waits "$BG_PID")
+ctl approve "$cid" > "$WORK/dec" 2>&1
+rc=$?
+wait "$BG_PID"
+wrc=$?
+BG_PID=""
+[ "$rc" = 0 ] && [ "$wrc" = 0 ] && [ -e "$WORK/ran" ] &&
+    pass "approve: the client is answered, its job run" ||
+    fail "approve $cid: $rc, $wrc" "$(cat "$WORK/dec")"
+grep -q "ctl: client $cid, pid .*, approved by pid" "$WORK/wm.log" &&
+    pass "the approval logged, with who approved" ||
+    fail "no approval in the log"
+ctl approve "$refused" > "$WORK/dec" 2>&1
+rc=$?
+[ "$rc" = 1 ] && grep -q "no client $refused waits" "$WORK/dec" &&
+    pass "approve of a client decided already: refused, said" ||
+    fail "approve $refused again: $rc" "$(cat "$WORK/dec")"
+ctl approve 99999 > "$WORK/dec" 2>&1
+rc=$?
+[ "$rc" = 1 ] && grep -q "no client 99999 waits" "$WORK/dec" &&
+    pass "approve of no client: refused, said" ||
+    fail "approve 99999: $rc" "$(cat "$WORK/dec")"
+XDG_RUNTIME_DIR="$WORK" "$CTL" sessions > /dev/null 2>&1 &
+BG_PID=$!
+poll 50 test -n "$(waits "$BG_PID")"
+cid=$(waits "$BG_PID")
+kill -9 "$BG_PID"
+wait "$BG_PID" 2> /dev/null
+if wait_log "ctl: client $cid, .*dropped: it went while it waited" \
+    "$WORK/wm.log" 50 && [ -z "$(waits "$BG_PID")" ]; then
+	pass "a client that goes while it waits: dropped, said, not listed"
+else
+	fail "client $cid gone while it waited"
+fi
+BG_PID=""
+
+echo "--- the most clients, all waiting ---"
+FILL=""
+for _i in 1 2 3 4 5 6 7 8; do
+	XDG_RUNTIME_DIR="$WORK" "$CTL" sessions > /dev/null 2>&1 &
+	FILL="$FILL $!"
+done
+for _p in $FILL; do
+	poll 50 grep -q "pid $_p (.*), waits for approval" "$WORK/wm.log"
+done
+last=${FILL##* }
+cid=$(waits "$last")
+if [ -n "$cid" ] && ctl refuse "$cid" > /dev/null 2>&1 &&
+    poll 50 exited "$last"; then
+	pass "eight waiting: one refused all the same"
+else
+	fail "eight waiting: no refusal" "$(tail -5 "$WORK/wm.log")"
+fi
+grep -q "dropped: the oldest not approved, at the most clients" \
+    "$WORK/wm.log" &&
+    pass "at the most clients, the oldest not approved makes room" ||
+    fail "no room made at the most clients"
+for _p in $FILL; do
+	kill_bounded "$_p" 20
+done
+
+# From here each client is approved as it waits.
+( while :; do
+	ctl waiting 2> /dev/null | while read -r _id _; do
+		ctl approve "$_id" > /dev/null 2>&1
+	done
+	sleep 0.1
+done ) &
+APPROVER=$!
+
+ctl sessions > "$WORK/sessions" 2>&1
+if grep -qx "test none up" "$WORK/sessions" &&
+    grep -qx "lie1 none up" "$WORK/sessions" &&
+    ! grep -q "^host " "$WORK/sessions"; then
+	pass "sessions: each, its kind, up; not the host"
+else
+	fail "sessions" "$(cat "$WORK/sessions")"
+fi
+! grep -q "^shut " "$WORK/sessions" &&
+    pass "sessions: not one without session_jobs" ||
+    fail "sessions: shut listed" "$(cat "$WORK/sessions")"
+ctl spawn shut -- true > /dev/null 2>&1
+rc=$?
+[ "$rc" = 125 ] && pass "spawn: refused in a session without session_jobs" ||
+    fail "spawn in shut: $rc, not 125"
+
+echo "--- a job ---"
+ctl spawn test -- sh -c 'echo hello; echo there >&2; exit 4' \
+    > "$WORK/out" 2> "$WORK/err"
+rc=$?
+if [ "$(cat "$WORK/out")" = hello ] && grep -qx there "$WORK/err"; then
+	pass "its stdout here, its stderr here apart"
+else
+	fail "its output" "$(cat "$WORK/out" "$WORK/err")"
+fi
+[ "$rc" = 4 ] && pass "its status, 4, scrotwmctl's" ||
+    fail "status $rc, not 4"
+grep -q "^job [0-9]*$" "$WORK/err" && pass "its id on stderr" ||
+    fail "no job id" "$(cat "$WORK/err")"
+ctl spawn test -- sh -c 'kill -TERM $$' > /dev/null 2>&1
+rc=$?
+[ "$rc" = 143 ] && pass "a job killed by TERM: 128 + 15" ||
+    fail "a killed job: $rc, not 143"
+ctl spawn test -- printf "%s|" "it's" 'a $HOME' '' x > "$WORK/out" \
+    2>/dev/null
+[ "$(cat "$WORK/out")" = "it's|a \$HOME||x|" ] &&
+    pass "its words reach it as they were, quote, dollar, an empty one" ||
+    fail "the words" "$(cat "$WORK/out")"
+long=$(head -c 120000 /dev/zero | tr '\0' a)
+n=$(ctl spawn test -- sh -c 'for w; do printf %s "$w"; done | wc -c' sh \
+    "$long" "$long" "$long" 2>/dev/null)
+[ "$n" = 360000 ] && pass "three words of 120000 bytes, whole" ||
+    fail "long words: $n"
+
+echo "--- its stdin ---"
+printf "a prompt\nof two lines\n" > "$WORK/prompt"
+ctl spawn test --stdin-file "$WORK/prompt" -- cat > "$WORK/out" 2>/dev/null
+cmp -s "$WORK/prompt" "$WORK/out" && pass "--stdin-file: the job reads it" ||
+    fail "stdin" "$(cat "$WORK/out")"
+head -c 8388608 /dev/urandom > "$WORK/big"
+ctl spawn test --stdin-file "$WORK/big" -- cat > "$WORK/out" 2>/dev/null
+cmp -s "$WORK/big" "$WORK/out" &&
+    pass "eight megabytes of stdin, through and back, whole" ||
+    fail "the big stdin" "$(wc -c < "$WORK/out") bytes back"
+n=$(head -c 5000000 /dev/zero |
+    ctl spawn test --stdin-file - -- wc -c 2>/dev/null)
+[ "$n" = 5000000 ] && pass "five megabytes streamed from a pipe, whole" ||
+    fail "the streamed stdin: $n"
+# Its stdin window full while its output waits on a slow reader: the
+# client is read no more until the job takes some, and never dropped.
+n=$(ctl spawn test --stdin-file "$WORK/big" -- cat 2>/dev/null |
+    { sleep 3; wc -c; })
+[ "$n" = 8388608 ] &&
+    pass "stdin and output both held back: whole, the client kept" ||
+    fail "stdin to a slow reader: $n bytes"
+echo "a line" | ctl spawn test --stdin-file - -- wc -l > "$WORK/out" \
+    2>/dev/null
+[ "$(tr -d ' ' < "$WORK/out")" = 1 ] && pass "--stdin-file -: ours" ||
+    fail "stdin -" "$(cat "$WORK/out")"
+ctl spawn test -- cat > "$WORK/out" 2>/dev/null
+rc=$?
+[ "$rc" = 0 ] && [ ! -s "$WORK/out" ] &&
+    pass "no --stdin-file: the job's stdin ends at once" ||
+    fail "no stdin: $rc"
+n=$(ctl spawn test -- head -c 70000000 /dev/zero 2>/dev/null | wc -c)
+[ "$n" = 70000000 ] && pass "seventy megabytes of output, whole" ||
+    fail "the chatty job: $n bytes"
+
+echo "--- a stop ---"
+XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- sleep 60 > /dev/null \
+    2> "$WORK/err" &
+BG_PID=$!
+poll 50 grep -q "^job " "$WORK/err"
+id=$(sed -n 's/^job //p' "$WORK/err")
+if ctl stop "$id" > "$WORK/stop" 2>&1; then
+	pass "stop $id: answered ok"
+else
+	fail "stop $id" "$(cat "$WORK/stop")"
+fi
+wait "$BG_PID"
+rc=$?
+BG_PID=""
+[ "$rc" = 143 ] && pass "the stopped job ends by TERM" ||
+    fail "the stopped job: $rc"
+ctl stop 99999 > "$WORK/stop" 2>&1
+rc=$?
+[ "$rc" = 1 ] && grep -q "no job 99999" "$WORK/stop" &&
+    pass "stop of no job: refused, said" || fail "stop 99999: $rc"
+
+echo "--- a child of its own session ---"
+# Its leader gone, its group empty: what holds its pipe left the group,
+# and no signal reaches it.  A stop ends the job all the same.
+XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- \
+    sh -c "echo \$\$ > $WORK/lpid; setsid sleep 60 & echo \$! > $WORK/cpid" \
+    > /dev/null 2> "$WORK/err" &
+BG_PID=$!
+poll 50 grep -q "^job " "$WORK/err"
+poll 50 test -s "$WORK/cpid"
+id=$(sed -n 's/^job //p' "$WORK/err")
+# The leader reaped, not a zombie: its group is empty.
+poll 50 test ! -e "/proc/$(cat "$WORK/lpid")"
+if ctl stop "$id" > "$WORK/stop" 2>&1 && poll 50 exited "$BG_PID"; then
+	pass "a stop ends a job whose pipe a setsid child holds"
+else
+	fail "the job of a setsid child did not end on stop"
+fi
+wait "$BG_PID" 2>/dev/null
+BG_PID=""
+kill "$(cat "$WORK/cpid")" 2>/dev/null
+ctl sessions > /dev/null 2>&1 && pass "the compositor answers after it" ||
+    fail "the compositor does not answer"
+
+echo "--- a client gone ---"
+XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- \
+    sh -c "echo \$\$ > $WORK/pid; exec sleep 60" > /dev/null 2>&1 &
+BG_PID=$!
+poll 50 test -s "$WORK/pid"
+jpid=$(cat "$WORK/pid")
+kill -9 "$BG_PID"
+wait "$BG_PID" 2>/dev/null
+BG_PID=""
+if [ -n "$jpid" ] && poll 80 exited "$jpid"; then
+	pass "its client killed, the job is stopped"
+else
+	fail "the job $jpid outlived its client"
+fi
+
+# A job that takes no TERM, stopped, then its client gone: its KILL
+# comes CTL_KILL_MS (5 s) after its TERM, not at once.
+XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- \
+    sh -c "trap '' TERM; echo \$\$ > $WORK/pid2; while :; do sleep 1; done" \
+    > /dev/null 2> "$WORK/err" &
+BG_PID=$!
+poll 50 grep -q "^job " "$WORK/err"
+poll 50 test -s "$WORK/pid2"
+id=$(sed -n 's/^job //p' "$WORK/err")
+jpid=$(cat "$WORK/pid2")
+ctl stop "$id" > /dev/null 2>&1
+t0=$(date +%s)
+kill -9 "$BG_PID"
+wait "$BG_PID" 2>/dev/null
+BG_PID=""
+if poll 100 exited "$jpid"; then
+	pass "its KILL within the grace's end"
+	[ $(($(date +%s) - t0)) -ge 4 ] &&
+	    pass "stopped, then its client gone: its grace stands" ||
+	    fail "the job was killed at once"
+else
+	fail "the job $jpid that takes no TERM outlived its grace"
+	kill -9 "$jpid" 2>/dev/null
+fi
+
+echo "--- a client that does not read for a while ---"
+n=$(ctl spawn test -- head -c 4000000 /dev/zero 2>/dev/null |
+    { sleep 3; wc -c; })
+[ "$n" = 4000000 ] &&
+    pass "its job waits for it, and all of its output comes" ||
+    fail "a slow client: $n bytes"
+! grep -q "does not read" "$WORK/wm.log" &&
+    pass "a slow client is not dropped" || fail "a slow client dropped"
+
+echo "--- refusals ---"
+ctl spawn nosuch -- true > /dev/null 2> "$WORK/err"
+rc=$?
+[ "$rc" = 125 ] && grep -q "no session nosuch" "$WORK/err" &&
+    pass "no such session: 125, said" || fail "nosuch: $rc"
+ctl spawn host -- true > /dev/null 2> "$WORK/err"
+rc=$?
+[ "$rc" = 125 ] && grep -q "no session host" "$WORK/err" &&
+    pass "the host: no session for a job" || fail "host: $rc"
+long=$(head -c 120000 /dev/zero | tr '\0' a)
+ctl spawn test -- echo "$long" "$long" "$long" "$long" "$long" "$long" \
+    "$long" "$long" "$long" > /dev/null 2> "$WORK/err"
+rc=$?
+[ "$rc" = 1 ] && grep -q "give the rest on stdin" "$WORK/err" &&
+    pass "words past a megabyte: refused before they are sent, said" ||
+    fail "words past a megabyte: $rc" "$(cat "$WORK/err")"
+
+echo "--- sessions that lie ---"
+for _s in lie1 lie2; do
+	ctl spawn "$_s" -- true > /dev/null 2> "$WORK/err"
+	rc=$?
+	if [ "$rc" = 125 ] && grep -q "went away" "$WORK/err" &&
+	    wait_log "session $_s: .*session gone" "$WORK/wm.log" 30; then
+		pass "$_s: dropped, its job lost"
+	else
+		fail "$_s: $rc" "$(cat "$WORK/err")"
+	fi
+done
+# Its first end is the job's; the second, of a job over, the lie.
+ctl spawn lie3 -- true > /dev/null 2> "$WORK/err"
+rc=$?
+if [ "$rc" = 0 ] && wait_log "session lie3: .*session gone" \
+    "$WORK/wm.log" 30; then
+	pass "lie3: its job ends at its first end, dropped at its second"
+else
+	fail "lie3: $rc" "$(cat "$WORK/err")"
+fi
+ctl spawn lie4 -- true 2> "$WORK/err" | sleep 3
+if wait_log "session lie4: job [0-9]*: output past its window" \
+    "$WORK/wm.log" 30 &&
+    wait_log "session lie4: .*session gone" "$WORK/wm.log" 30; then
+	pass "lie4: output past its window, dropped"
+else
+	fail "lie4" "$(cat "$WORK/err")"
+fi
+ctl spawn lie5 --stdin-file /dev/null -- true > /dev/null 2> "$WORK/err"
+rc=$?
+if [ "$rc" = 125 ] && grep -q "went away" "$WORK/err" &&
+    wait_log "session lie5: job [0-9]*: 1 bytes of stdin taken, 0 sent" \
+    "$WORK/wm.log" 30; then
+	pass "lie5: stdin taken that was never sent, dropped, its job lost"
+else
+	fail "lie5: $rc" "$(cat "$WORK/err")"
+fi
+grep -q "session lie1: SPAWN_OUT of job .*which it was not given" \
+    "$WORK/wm.log" && grep -q "session lie2: a bad SPAWN_OUT" \
+    "$WORK/wm.log" && grep -q "session lie3: SPAWN_EXIT of job" \
+    "$WORK/wm.log" && pass "each lie said for what it is" ||
+    fail "the lies' words"
+
+echo "--- scrotwmctl's test commands ---"
+"$CTL" > /dev/null 2> "$WORK/usage"
+grep -q "^  ping$" "$WORK/usage" && grep -q "spawn <session>" \
+    "$WORK/usage" && pass "usage: both sets of commands" ||
+    fail "usage" "$(cat "$WORK/usage")"
+"$SCROTWMD" -s "$WORK/swd.sock" > "$WORK/swd.log" 2>&1 &
+BG_PID=$!
+poll 50 test -S "$WORK/swd.sock"
+"$CTL" -s "$WORK/swd.sock" shutdown > /dev/null 2>&1
+poll 50 exited "$BG_PID" && pass "shutdown on scrotwmd's socket" ||
+    fail "scrotwmd did not shut down"
+kill_bounded "$BG_PID" 10
+BG_PID=""
+
+echo "--- no session takes jobs ---"
+W2=$WORK/nojobs
+mkdir -m 0700 "$W2"
+cat > "$W2/swm.conf" <<EOF3
+bar_enabled		= 0
+session_default		= test
+session_isolation[test]	= none
+session_daemon[test]	= $SCROTWMD
+EOF3
+WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$W2" \
+    "$SWM_WL" -f "$W2/swm.conf" > /dev/null 2> "$W2/wm.log" &
+BG_PID=$!
+if wl_socket "$W2/wm.log" "$W2" 50 "$BG_PID" > /dev/null &&
+    wait_log "session test: launched" "$W2/wm.log" 100 &&
+    [ ! -e "$W2/ctl" ] && ! grep -q "ctl: listening" "$W2/wm.log"; then
+	pass "no control socket when no session sets session_jobs"
+else
+	fail "a control socket with no session_jobs" "$(ls -l "$W2")"
+fi
+kill_bounded "$BG_PID" 50
+BG_PID=""
+
+tally_done

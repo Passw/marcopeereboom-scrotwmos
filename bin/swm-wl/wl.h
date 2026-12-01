@@ -612,6 +612,7 @@ void	config_fatal(const char *, ...)
 /* --- wl_session.c -------------------------------------------------------- */
 
 struct bus_session;	/* opaque, defined in wl_session.c */
+struct bus_msg;		/* lib/libbus/bus_msg.h */
 
 void	session_bus_init(struct wl_display *);
 void	bus_session_pid_reaped(pid_t, int);
@@ -664,6 +665,40 @@ const char *bus_session_name(const struct bus_session *);
 /* The session a buffer was given to by dom0 (minor 7), or NULL: any other. */
 const struct bus_session *bus_buffer_given(struct wlr_buffer *);
 int	bus_session_send_spawn(struct bus_session *, const char *cmd, int ws);
+/* A job's messages to its session (wl_ctl.c, bus_session_job_send). */
+int	bus_session_job_send(struct bus_session *, const struct bus_msg *);
+
+/* --- main.c: the spawn's route ------------------------------------------- */
+
+/*
+ * The daemon a spawn for session cs goes to: its bus, or, when it is
+ * down and the boot launched it as it is now, its bus started again
+ * (session_bus_launch); NULL when it has none.
+ */
+struct bus_session *session_spawn_bus(struct swm_session *cs);
+
+/* --- wl_ctl.c ------------------------------------------------------------ */
+
+/*
+ * The control socket, $XDG_RUNTIME_DIR/ctl (bus_ctl.h, scrotwmctl(1)):
+ * its owner's programs list the sessions, spawn a job in one -- its
+ * output and its status back -- and stop it.  ctl_start opens it (0, or
+ * -1, said), ctl_stop closes it and every client, stopping their jobs.
+ * wl_session.c hands it a session's SPAWN_OUT, SPAWN_IN_TAKEN and
+ * SPAWN_EXIT (ctl_session_msg, -1: the session lied, drop it), asks
+ * whether a job waits on a session's bus (ctl_session_owed), lets it send
+ * when the bus has room or the session is up (ctl_session_drain), and
+ * says when a session is gone (ctl_session_gone).  ctl_bar_mark is the
+ * bar's word on its clients: "jobs?" while one waits for approval, "jobs
+ * N" while approved ones are connected, "" with none.
+ */
+int	ctl_start(struct wl_display *);
+void	ctl_stop(void);
+int	ctl_session_msg(struct bus_session *, const struct bus_msg *);
+int	ctl_session_owed(const struct bus_session *);
+void	ctl_session_drain(struct bus_session *);
+void	ctl_session_gone(struct bus_session *);
+const char *ctl_bar_mark(void);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */
 

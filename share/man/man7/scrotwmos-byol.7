@@ -178,6 +178,23 @@ The sessions that join the share see
 .Xr scrotwmos.conf 5
 describes the sessions, in
 .Pa /etc/scrotwmos/swm-wl.conf .
+.Ss Jobs
+A program on the host can run a program in a session and get its
+output and exit status back, with
+.Xr scrotwmctl 1 .
+It talks to the compositor's control socket,
+.Pa /run/swm/ctl .
+Only a session with
+.Ic session_jobs
+set in
+.Xr scrotwmos.conf 5
+takes jobs; with none set, there is no control socket.
+Each connection waits until the user approves it with
+.Cm scrotwmctl approve
+from another terminal.
+An approved connection runs any command in those sessions, as each
+session's uid.
+The appliance has no control socket.
 .Ss The network
 The network is the host's.
 dhcpcd takes the lease.
@@ -445,6 +462,7 @@ Then read its password and open its console:
 has the rest: Fedora and OpenBSD images, a VM moved over from another
 box, clones, and temporary VMs.
 .Sh SEE ALSO
+.Xr scrotwmctl 1 ,
 .Xr swm-wl 1 ,
 .Xr scrotwmos.conf 5 ,
 .Xr swmtool-answer 5 ,

@@ -24,6 +24,7 @@
 #define _GNU_SOURCE	/* F_SETPIPE_SZ */
 
 #include "lib/libbus/bus_conn.h"
+#include "lib/libbus/bus_ctl.h"
 #include "lib/libbus/bus_msg.h"
 #include "tally.h"
 
@@ -2313,6 +2314,211 @@ test_buf_give_queue(void)
 	(void)close(sv[1]);
 }
 
+/*
+ * The control socket's roles: each end takes what goes its way and the
+ * handshake, no bus message; and the bus's roles take no control message.
+ */
+static void
+test_ctl_roles(void)
+{
+	check_direction(BUS_ROLE_CTL_SERVER, BUS_MSG_CTL_SPAWN, 0,
+	    "ctl roles: the compositor's end takes CTL_SPAWN");
+	check_direction(BUS_ROLE_CTL_CLIENT, BUS_MSG_CTL_SPAWN, -1,
+	    "ctl roles: the client's end refuses CTL_SPAWN");
+	check_direction(BUS_ROLE_CTL_CLIENT, BUS_MSG_CTL_EXIT, 0,
+	    "ctl roles: the client's end takes CTL_EXIT");
+	check_direction(BUS_ROLE_CTL_SERVER, BUS_MSG_CTL_EXIT, -1,
+	    "ctl roles: the compositor's end refuses CTL_EXIT");
+	check_direction(BUS_ROLE_CTL_SERVER, BUS_MSG_SPAWN, -1,
+	    "ctl roles: the compositor's end refuses a bus SPAWN");
+	check_direction(BUS_ROLE_CTL_SERVER, BUS_MSG_SURFACE_CREATE, -1,
+	    "ctl roles: the compositor's end refuses SURFACE_CREATE");
+	check_direction(BUS_ROLE_CTL_CLIENT, BUS_MSG_SPAWN_OUT, -1,
+	    "ctl roles: the client's end refuses a bus SPAWN_OUT");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_CTL_SPAWN, -1,
+	    "ctl roles: a session refuses CTL_SPAWN");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_CTL_SESSIONS, -1,
+	    "ctl roles: the compositor's bus refuses CTL_SESSIONS");
+	check_direction(BUS_ROLE_CTL_SERVER, BUS_MSG_PING, 0,
+	    "ctl roles: PING on the control socket");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SPAWN_STOP, 0,
+	    "ctl roles: a session takes SPAWN_STOP");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SPAWN_STOP, -1,
+	    "ctl roles: the compositor refuses SPAWN_STOP");
+	check_direction(BUS_ROLE_COMPOSITOR, BUS_MSG_SPAWN_EXIT, 0,
+	    "ctl roles: the compositor takes SPAWN_EXIT");
+	check_direction(BUS_ROLE_SESSION, BUS_MSG_SPAWN_EXIT, -1,
+	    "ctl roles: a session refuses SPAWN_EXIT");
+}
+
+/*
+ * The keyboard's SPAWN reaches a session at its one length; a job's
+ * SPAWN_JOB carries its id; and a SPAWN_OUT cut short ends the receive,
+ * as any short message.
+ */
+static void
+test_spawn_lengths(void)
+{
+	struct bus_conn	a, b;
+	struct bus_msg	msg, out;
+	int		sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&a, sv[0], BUS_ROLE_COMPOSITOR);
+	bus_conn_init(&b, sv[1], BUS_ROLE_SESSION);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, "foot", BUS_SPAWN_CMD_MAX);
+	tally_check(bus_conn_send(&a, &msg) == 0 &&
+	    bus_conn_recv(&b, &out) == 0 &&
+	    out.hdr.len == sizeof(out.u.spawn) &&
+	    strcmp((char *)out.u.spawn.cmd, "foot") == 0,
+	    "spawn lengths: the keyboard's SPAWN arrives");
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN_JOB;
+	msg.hdr.len = sizeof(msg.u.spawn_job);
+	msg.u.spawn_job.id = 77;
+	msg.u.spawn_job.argc = 1;
+	msg.u.spawn_job.len = 5;
+	tally_check(bus_conn_send(&a, &msg) == 0 &&
+	    bus_conn_recv(&b, &out) == 0 && out.u.spawn_job.id == 77 &&
+	    out.u.spawn_job.len == 5,
+	    "spawn lengths: a SPAWN_JOB carries its id");
+
+	/* A session's SPAWN_OUT whose header says less than it is. */
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN_OUT;
+	msg.hdr.len = sizeof(msg.u.spawn_out) - 8;
+	msg.hdr.seq = 2;
+	tally_check(write(sv[1], &msg, sizeof(msg.hdr) + msg.hdr.len) ==
+	    (ssize_t)(sizeof(msg.hdr) + msg.hdr.len) &&
+	    bus_conn_recv(&a, &out) == -1,
+	    "spawn lengths: a SPAWN_OUT of a bad length ends the receive");
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * The nonblocking server's handshake (bus_conn_hello_answer), as the
+ * compositor's control socket does it: the HELLO through recv_nb, the
+ * ACK queued; the client's blocking handshake takes it.  A HELLO of
+ * another major is refused.
+ */
+static void
+test_hello_answer(void)
+{
+	struct bus_conn	srv, cli;
+	struct bus_msg	msg, ack;
+	int		sv[2], rv;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	bus_conn_init(&srv, sv[0], BUS_ROLE_CTL_SERVER);
+	bus_conn_init(&cli, sv[1], BUS_ROLE_CTL_CLIENT);
+	bus_conn_set_nonblock(&srv);
+	tally_check(bus_conn_hello_send(&cli) == 0, "hello answer: sent");
+	while ((rv = bus_conn_recv_nb(&srv, &msg)) == 1)
+		;
+	tally_check(rv == 0 && bus_conn_hello_answer(&srv, &msg, &ack) == 0 &&
+	    srv.handshake_done && srv.peer_minor == BUS_VERSION_MINOR &&
+	    bus_conn_queue(&srv, &ack, -1) == 0,
+	    "hello answer: the HELLO taken, the ACK queued");
+	tally_check(bus_conn_recv(&cli, &msg) == 0 &&
+	    bus_conn_hello_take(&cli, &msg) == 0,
+	    "hello answer: the client takes the ACK");
+	msg.hdr.type = BUS_MSG_HELLO;
+	msg.u.hello.endian = BUS_ENDIAN_MAGIC;
+	msg.u.hello.version_major = BUS_VERSION_MAJOR + 1;
+	tally_check(bus_conn_hello_answer(&srv, &msg, &ack) == -1,
+	    "hello answer: another major refused");
+	msg.hdr.type = BUS_MSG_PING;
+	tally_check(bus_conn_hello_answer(&srv, &msg, &ack) == -1,
+	    "hello answer: a PING is no HELLO");
+	bus_conn_close(&srv);
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
+ * The control socket's door: a path made absolute only, mode 0600, one
+ * left by a compositor gone taken over, one that answers not; and each
+ * peer by its uid (SO_PEERCRED).  A peer of another uid takes root to
+ * make, so the check is fed a uid that is not ours instead.
+ */
+static void
+test_ctl_socket(void)
+{
+	struct stat	 st;
+	const char	*tmp = getenv("TMPDIR");
+	char		 dir[128], path[160], got[160];
+	int		 l, c, a, l2, sv[2];
+	pid_t		 pid = 0;
+
+	(void)snprintf(dir, sizeof(dir), "%s/ctl-XXXXXX",
+	    tmp != NULL && tmp[0] == '/' ? tmp : "/var/tmp");
+	if (mkdtemp(dir) == NULL) {
+		tally_fail("ctl socket: mkdtemp %s: %s", dir,
+		    strerror(errno));
+		return;
+	}
+	(void)snprintf(path, sizeof(path), "%s/ctl", dir);
+
+	tally_check(bus_ctl_listen("ctl") == -1 && errno == EINVAL,
+	    "ctl socket: a relative path refused");
+	tally_check(bus_ctl_listen("") == -1 && errno == EINVAL,
+	    "ctl socket: an abstract name refused");
+	(void)setenv("XDG_RUNTIME_DIR", dir, 1);
+	tally_check(bus_ctl_path(got, sizeof(got)) == 0 &&
+	    strcmp(got, path) == 0, "ctl socket: $XDG_RUNTIME_DIR/ctl");
+	(void)setenv("XDG_RUNTIME_DIR", "run", 1);
+	tally_check(bus_ctl_path(got, sizeof(got)) == -1,
+	    "ctl socket: a relative XDG_RUNTIME_DIR refused");
+	(void)unsetenv("XDG_RUNTIME_DIR");
+	tally_check(bus_ctl_path(got, sizeof(got)) == -1,
+	    "ctl socket: no XDG_RUNTIME_DIR, no path");
+
+	l = bus_ctl_listen(path);
+	tally_check(l >= 0 && stat(path, &st) == 0 && S_ISSOCK(st.st_mode) &&
+	    (st.st_mode & 07777) == 0600, "ctl socket: listening, mode 0600");
+	tally_check(l >= 0 && (fcntl(l, F_GETFL) & O_NONBLOCK),
+	    "ctl socket: nonblocking");
+	l2 = bus_ctl_listen(path);
+	tally_check(l2 == -1 && errno == EADDRINUSE,
+	    "ctl socket: one that answers is not taken over");
+	c = bus_ctl_connect(path);
+	a = l >= 0 ? accept4(l, NULL, NULL, SOCK_CLOEXEC) : -1;
+	tally_check(c >= 0 && a >= 0 && bus_ctl_peer(a, getuid(), &pid) == 0 &&
+	    pid == getpid(), "ctl socket: a peer of our uid let in, its pid "
+	    "said");
+	tally_check(a >= 0 && bus_ctl_peer(a, getuid() + 1, NULL) == -1,
+	    "ctl socket: a peer of another uid refused");
+	if (c >= 0)
+		close(c);
+	if (a >= 0)
+		close(a);
+	if (l >= 0)
+		close(l);
+	/* Closed, its path stays: a compositor gone. */
+	l = bus_ctl_listen(path);
+	tally_check(l >= 0, "ctl socket: one left by a compositor gone "
+	    "taken over");
+	if (l >= 0)
+		close(l);
+	tally_check(bus_ctl_peer(-1, getuid(), NULL) == -1,
+	    "ctl socket: no fd, no peer");
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+		tally_check(bus_ctl_peer(sv[0], getuid(), NULL) == 0,
+		    "ctl socket: a socketpair's peer is ours");
+		close(sv[0]);
+		close(sv[1]);
+	} else
+		tally_fail("ctl socket: socketpair");
+	(void)unlink(path);
+	(void)rmdir(dir);
+}
+
 int
 main(void)
 {
@@ -2321,7 +2527,7 @@ main(void)
 	int		sv[2];
 	int		status;
 
-	tally_plan(210);
+	tally_plan(245);
 	fprintf(stderr, "--- test_bus_conn ---\n");
 	/*
 	 * A peer that answers nothing must fail the run, not hang it —
@@ -2394,6 +2600,10 @@ main(void)
 	test_direction_violations();
 	test_direction_recovery();
 	test_hello_replay();
+	test_ctl_roles();
+	test_spawn_lengths();
+	test_hello_answer();
+	test_ctl_socket();
 
 	/*
 	 * Nonblocking recv tests.  Fresh socketpairs, no fork needed.

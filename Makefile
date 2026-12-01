@@ -245,7 +245,7 @@ lint-man: $(BUILDDIR)/man.lint
 check-x11.needs = swm-x11 scrotwmd libswm libbus libsession libcompat libkeys
 check-wl.needs = swm-wl scrotwmd
 check-e2e.needs = libbus libcompat scrotwmd
-check-compositor-e2e.needs = swm-wl swm-x11 scrotwmd libcompat
+check-compositor-e2e.needs = swm-wl swm-x11 scrotwmd scrotwmctl libcompat
 check-x11-e2e.needs = swm-x11
 check-container.needs = swm-wl scrotwmd libcompat
 check-ns.needs = libbus libsession libcompat

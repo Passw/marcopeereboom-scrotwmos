@@ -17,32 +17,204 @@
 .Os
 .Sh NAME
 .Nm scrotwmctl
-.Nd send one bus command to scrotwmd
+.Nd run a program in a scrotwmos session and get its output back
 .Sh SYNOPSIS
 .Nm scrotwmctl
 .Op Fl s Ar socket
+.Cm sessions
+.Nm scrotwmctl
+.Op Fl s Ar socket
+.Cm spawn
+.Ar session
+.Op Fl \-stdin\-file Ar file
+.Fl \-
 .Ar command
+.Op Ar argument ...
+.Nm scrotwmctl
+.Op Fl s Ar socket
+.Cm stop
+.Ar id
+.Nm scrotwmctl
+.Op Fl s Ar socket
+.Cm waiting
+.Nm scrotwmctl
+.Op Fl s Ar socket
+.Cm approve | refuse
+.Ar client
+.Nm scrotwmctl
+.Op Fl s Ar socket
+.Cm ping | shutdown
+.Nm scrotwmctl
+.Fl h
 .Sh DESCRIPTION
 .Nm
-is a test client for the bus protocol.
-It connects to
-.Xr scrotwmd 8
-on a unix socket, does the bus handshake as the compositor, sends one
-.Ar command ,
-prints what it sent, and exits.
-It waits for no answer, except for
-.Cm ping .
+talks to the control socket of the compositor,
+.Xr swm-wl 1 .
+It is how a program in the host session runs a
+program in another session and gets its output and its exit status
+back.
+Root has no part in it.
+.Pp
+The control socket is
+.Pa $XDG_RUNTIME_DIR/ctl ,
+mode 0600, a path socket, never abstract and never on the network.
+The compositor lets in only a peer that runs as its own user.
+On byol,
+.Ev XDG_RUNTIME_DIR
+is
+.Pa /run/swm ,
+mode 0700, the login user's.
+It exists only when a session has
+.Ic session_jobs
+set in
+.Xr scrotwmos.conf 5 ,
+and only those sessions take jobs.
+The appliance's dom0 has no control socket.
+.Pp
+Any program of the user can connect, so
+.Cm sessions ,
+.Cm spawn
+and
+.Cm stop
+wait, each time, until the user approves the connection with
+.Cm approve
+from another terminal;
+.Nm
+prints nothing while it waits.
+A refusal closes the connection, and
+.Nm
+fails.
+.Cm waiting ,
+.Cm approve
+and
+.Cm refuse
+need no approval.
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm sessions
+Print each session that the compositor's configuration names, one to a
+line: its name, its kind
+.Pf ( Cm container ,
+.Cm vm ,
+or
+.Cm none
+for a daemon without isolation) and whether it is
+.Cm up
+or
+.Cm down .
+The host session is not one of them.
+.It Cm spawn Ar session Oo Fl \-stdin\-file Ar file Oc Fl \- Ar command ...
+Run
+.Ar command
+with its arguments in
+.Ar session ,
+as the keyboard's spawn does: a session that is down is started again.
+Each word reaches the program as it was given, an empty one too; no
+shell reads them.
+The words may take a megabyte, 1048576 bytes, with their NULs: what
+does not fit goes on standard input.
+.Pp
+.Nm
+prints the job's id,
+.Dq job Ar id ,
+on standard error, then the job's standard output on its standard
+output and the job's standard error on its standard error, and exits
+with the job's exit status:
+128 and the signal's number for a job a signal ended, and 125 for a job
+the compositor refused, that never ran, or whose session went away.
+.Pp
+With
+.Fl \-stdin\-file ,
+the job reads
+.Ar file
+on its standard input, or the standard input of
+.Nm
+when
+.Ar file
+is
+.Sq \- ,
+as it comes: a pipe that runs as long as the job does is read as long.
+Without it the job's standard input is empty.
+.Pp
+When
+.Nm
+ends before the job does, interrupted or killed, the compositor stops
+the job.
+.It Cm stop Ar id
+Stop job
+.Ar id :
+its process group gets
+.Dv SIGTERM ,
+and
+.Dv SIGKILL
+the second time.
+Any job of the user's may be stopped, not only one this
+.Nm
+started.
+.It Cm waiting
+Print each connection that waits for approval, oldest first, one to a
+line: its client number, its process id and its program, as
+.Pa /proc/ Ns Ar pid Ns Pa /exe
+names it.
+.It Cm approve Ar client
+Let the connection
+.Ar client
+that waits in: its request is answered, and it may run jobs until it
+disconnects.
+.It Cm refuse Ar client
+Close the connection
+.Ar client
+that waits; its request is never answered.
+.El
+.Pp
+Each approval and refusal is logged by the compositor with the process
+id and program of both connections.
+Any program of the user can approve, its own other connection too: the
+user's uid is the bound.
+.Pp
+Nothing a job reads or writes is capped, and nothing is dropped.
+The compositor and the session each hold 64 kilobytes of a job's
+standard input and of its output; past that the side that sends waits.
+A job whose output
+.Nm
+is slow to take waits to write; a job slow to read its standard input
+holds
+.Nm
+back from sending more.
+.Pp
+With
+.Fl h ,
+.Fl \-help
+or
+.Cm help
+alone,
+.Nm
+prints its usage on standard output and exits 0.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
 .It Fl s Ar socket
-Connect to the unix socket
+Talk to
 .Ar socket
 instead of
-.Pa /tmp/scrotwmd.sock .
+.Pa $XDG_RUNTIME_DIR/ctl ,
+or
+.Pa /tmp/scrotwmd.sock
+for a test command.
 .El
-.Pp
-The commands are as follows:
+.Ss Test commands
+.Cm ping
+and
+.Cm shutdown
+test the bus protocol; they run no job.
+.Nm
+connects to
+.Xr scrotwmd 8
+on a unix socket, does the bus handshake as the compositor, sends one
+command, prints what it sent, and exits.
+It waits for no answer, except for
+.Cm ping .
 .Bl -tag -width Ds
 .It Cm ping
 Send a ping and read messages up to the pong, then print
@@ -52,17 +224,92 @@ Tell
 .Xr scrotwmd 8
 to shut down.
 .El
+.Sh ENVIRONMENT
+.Bl -tag -width XDG_RUNTIME_DIR
+.It Ev XDG_RUNTIME_DIR
+Where the control socket is.
+.El
 .Sh FILES
-.Bl -tag -width "/tmp/scrotwmd.sockXX" -compact
+.Bl -tag -width "$XDG_RUNTIME_DIR/ctl" -compact
+.It Pa $XDG_RUNTIME_DIR/ctl
+The compositor's control socket.
 .It Pa /tmp/scrotwmd.sock
-the bus socket without
-.Fl s
+The bus socket of a test command without
+.Fl s .
 .El
 .Sh EXIT STATUS
-.Ex -std
+For
+.Cm spawn ,
+the job's exit status, as above; 1 when
+.Nm
+fails before it asks for the job, for words past a megabyte or a
+socket it cannot reach.
+For the other commands, 0 on success and 1 on failure.
 A failed connect, handshake, send, or ping is a failure.
 So is a wrong number of arguments or an unknown command.
 .Sh EXAMPLES
+Run a program in session
+.Ar dev-a ,
+its input in a file:
+.Bd -literal -offset indent
+$ scrotwmctl spawn dev-a --stdin-file input.txt -- wc -l
+.Ed
+.Pp
+Count the lines of a diff in session
+.Ar dev-a ,
+the diff on standard input:
+.Bd -literal -offset indent
+$ git diff | scrotwmctl spawn dev-a --stdin-file - -- wc -l
+job 12
+42
+.Ed
+.Pp
+Run the tests in sessions
+.Ar dev-a
+and
+.Ar dev-b
+and check each exit status.
+Each
+.Cm spawn
+is its own connection and waits for its own approval:
+.Bd -literal -offset indent
+#!/bin/sh
+rc=0
+for s in dev-a dev-b; do
+	if scrotwmctl spawn "$s" -- make test > "$s.log" 2>&1; then
+		echo "$s: ok"
+	else
+		echo "$s: failed, exit $?"
+		rc=1
+	fi
+done
+exit $rc
+.Ed
+.Pp
+Approve a connection from a second terminal.
+The first terminal waits and prints nothing:
+.Bd -literal -offset indent
+$ scrotwmctl spawn dev-a -- uname -m
+.Ed
+.Pp
+The second terminal lists the connections that wait, and approves one:
+.Bd -literal -offset indent
+$ scrotwmctl waiting
+3 4711 /usr/bin/scrotwmctl
+$ scrotwmctl approve 3
+.Ed
+.Pp
+Then the first terminal prints the job and its output:
+.Bd -literal -offset indent
+job 1
+x86_64
+.Ed
+.Pp
+Stop job 7:
+.Bd -literal -offset indent
+$ scrotwmctl stop 7
+.Ed
+.Pp
 Start a daemon on a test socket and stop it:
 .Bd -literal -offset indent
 $ scrotwmd -s /tmp/test.sock &
@@ -70,6 +317,28 @@ $ scrotwmctl -s /tmp/test.sock shutdown
 SHUTDOWN sent
 .Ed
 .Sh SEE ALSO
+.Xr swm-wl 1 ,
+.Xr scrotwmos.conf 5 ,
 .Xr scrotwmd 8
 .Sh AUTHORS
 .An Marco Peereboom Aq Mt marco@peereboom.us
+.Sh SECURITY CONSIDERATIONS
+An approved connection is a shell into each session that sets
+.Ic session_jobs :
+it runs any command there, as that session's uid, until it
+disconnects.
+Approve only a program that you started.
+.Pp
+Approval stops a program of the user's that connects without the
+user's knowledge: it waits, and
+.Cm waiting
+shows its process id and its program.
+.Pp
+Approval does not stop a program of the user's that approves itself, or
+another program, from a second connection: any program with the user's
+uid can approve.
+It does not show what an interpreter runs: a script shows as its
+interpreter, such as
+.Pa /usr/bin/python3 .
+It does not take back an approval: the connection keeps it until it
+disconnects.

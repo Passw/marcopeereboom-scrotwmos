@@ -172,7 +172,11 @@ find_test_binary(const char *name)
 static int
 setup_tmpdir(void)
 {
-	(void)snprintf(tmpdir, sizeof(tmpdir), "/tmp/scrotwm-e2e-XXXXXX");
+	const char	*t = getenv("TMPDIR");
+
+	/* $TMPDIR when it is a path, as mkstemp's callers take it. */
+	(void)snprintf(tmpdir, sizeof(tmpdir), "%s/scrotwm-e2e-XXXXXX",
+	    t != NULL && t[0] == '/' ? t : "/tmp");
 	if (mkdtemp(tmpdir) == NULL)
 		return (-1);
 	(void)snprintf(logpath, sizeof(logpath), "%s/scrotwmd.log", tmpdir);
@@ -2063,6 +2067,312 @@ test_spawn_no_token(void)
 	cleanup_tmpdir();
 
 	PASS("spawn_no_token");
+}
+
+/*
+ * A job's message to send: SPAWN_IN of n bytes of s (s NULL: its end),
+ * or SPAWN_STOP.
+ */
+static int
+job_send(uint64_t type, uint64_t id, const char *s, size_t n)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = type;
+	if (type == BUS_MSG_SPAWN_STOP) {
+		msg.hdr.len = sizeof(msg.u.spawn_stop);
+		msg.u.spawn_stop.id = id;
+	} else {
+		msg.hdr.len = sizeof(msg.u.spawn_in);
+		msg.u.spawn_in.id = id;
+		msg.u.spawn_in.n = s != NULL ? n : 0;
+		if (s != NULL)
+			memcpy(msg.u.spawn_in.data, s, n);
+	}
+	return (bus_conn_send(&bus, &msg));
+}
+
+/* Job id of the argc words of argv: its SPAWN_JOB, then its SPAWN_ARGs. */
+static int
+job_start(uint64_t id, int argc, const char *const argv[])
+{
+	struct bus_msg	msg;
+	char		*words;
+	size_t		 len = 0, off, n;
+	int		 i, rv = 0;
+
+	for (i = 0; i < argc; i++)
+		len += strlen(argv[i]) + 1;
+	if ((words = malloc(len)) == NULL)
+		return (-1);
+	for (i = 0, off = 0; i < argc; i++) {
+		memcpy(words + off, argv[i], strlen(argv[i]) + 1);
+		off += strlen(argv[i]) + 1;
+	}
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN_JOB;
+	msg.hdr.len = sizeof(msg.u.spawn_job);
+	msg.u.spawn_job.id = id;
+	msg.u.spawn_job.argc = (uint64_t)argc;
+	msg.u.spawn_job.len = len;
+	rv |= bus_conn_send(&bus, &msg);
+	for (off = 0; rv == 0 && off < len; off += n) {
+		n = len - off < BUS_SPAWN_CHUNK ? len - off : BUS_SPAWN_CHUNK;
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN_ARG;
+		msg.hdr.len = sizeof(msg.u.spawn_arg);
+		msg.u.spawn_arg.id = id;
+		msg.u.spawn_arg.n = n;
+		memcpy(msg.u.spawn_arg.data, words + off, n);
+		rv |= bus_conn_send(&bus, &msg);
+	}
+	free(words);
+	return (rv);
+}
+
+/* A job of one shell line: sh -c line. */
+static int
+job_sh(uint64_t id, const char *line)
+{
+	const char	*argv[] = { "sh", "-c", line };
+
+	return (job_start(id, 3, argv));
+}
+
+/* n bytes of job id's output taken, as the compositor tells it. */
+static int
+job_taken(uint64_t id, uint64_t n)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN_OUT_TAKEN;
+	msg.hdr.len = sizeof(msg.u.spawn_out_taken);
+	msg.u.spawn_out_taken.id = id;
+	msg.u.spawn_out_taken.n = n;
+	return (bus_conn_send(&bus, &msg));
+}
+
+/*
+ * Job id's stdout into out and its stderr into err (each up to len - 1
+ * bytes, NUL-terminated; err NULL: not kept), each chunk taken as it
+ * comes, until its SPAWN_EXIT, which lands in *ex: 0, or -1 when it does
+ * not come, or a message of another job's does.  Its SPAWN_IN_TAKENs
+ * pass.
+ */
+static int
+job_wait(uint64_t id, char *out, char *err, size_t len,
+    struct bus_spawn_exit *ex)
+{
+	struct bus_msg	msg;
+	size_t		off[2] = { 0, 0 };
+	char		*buf[2] = { out, err };
+	int		 i;
+
+	while (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) == 0) {
+		if (msg.hdr.type == BUS_MSG_SPAWN_OUT) {
+			if (msg.u.spawn_out.id != id ||
+			    bus_msg_validate_spawn_out(&msg.u.spawn_out) != 0 ||
+			    job_taken(id, msg.u.spawn_out.n) != 0)
+				return (-1);
+			i = (int)msg.u.spawn_out.fd - 1;
+			if (buf[i] != NULL &&
+			    off[i] + msg.u.spawn_out.n < len) {
+				memcpy(buf[i] + off[i], msg.u.spawn_out.data,
+				    msg.u.spawn_out.n);
+				off[i] += msg.u.spawn_out.n;
+			}
+		} else if (msg.hdr.type == BUS_MSG_SPAWN_IN_TAKEN) {
+			if (msg.u.spawn_in_taken.id != id)
+				return (-1);
+		} else if (msg.hdr.type == BUS_MSG_SPAWN_EXIT) {
+			out[off[0]] = '\0';
+			if (err != NULL)
+				err[off[1]] = '\0';
+			*ex = msg.u.spawn_exit;
+			return (ex->id == id && bus_msg_validate_spawn_exit(ex,
+			    BUS_SPAWN_REFUSED) == 0 ? 0 : -1);
+		}
+	}
+	return (-1);
+}
+
+/*
+ * A spawn's job (scrotwmctl(1)): its words each as given, an empty one
+ * and a long one too; its stdin from the bus, its stdout and stderr
+ * apart, its status back, the output first; a stop ends it by TERM; a
+ * chatty job sends no more than its window before it is taken, and all
+ * of it once it is; a megabyte of stdin goes in as it is taken; past the
+ * table the next is refused at once; and the keyboard's SPAWN still
+ * runs, answered with nothing.
+ */
+static void
+test_spawn_job(void)
+{
+	struct bus_spawn_exit	ex;
+	struct bus_msg		msg;
+	char			out[256], err[256], cmd[512], seen[64];
+	char			chunk[BUS_SPAWN_CHUNK];
+	char			*big;
+	const char		*words[5];
+	size_t			total, sent, flight;
+	int			i, refused;
+
+	if (scene_up(0, 0, 0) != 0)
+		return;
+
+	ASSERT(job_sh(5, "printf 'got '; cat; echo oops >&2; exit 3") == 0,
+	    "send a job");
+	ASSERT(job_send(BUS_MSG_SPAWN_IN, 5, "a prompt", 8) == 0 &&
+	    job_send(BUS_MSG_SPAWN_IN, 5, NULL, 0) == 0,
+	    "send its stdin, its end");
+	ASSERT(job_wait(5, out, err, sizeof(out), &ex) == 0,
+	    "the job's exit came");
+	ASSERT(strcmp(out, "got a prompt") == 0, "its stdout, before its exit");
+	ASSERT(strcmp(err, "oops\n") == 0, "its stderr, apart");
+	ASSERT(ex.flags == 0 && WIFEXITED(ex.status) &&
+	    WEXITSTATUS(ex.status) == 3, "its status, 3");
+
+	words[0] = "printf";
+	words[1] = "%s|";
+	words[2] = "a b";
+	words[3] = "";
+	words[4] = "it's $HOME";
+	ASSERT(job_start(6, 5, words) == 0 &&
+	    job_send(BUS_MSG_SPAWN_IN, 6, NULL, 0) == 0 &&
+	    job_wait(6, out, NULL, sizeof(out), &ex) == 0 &&
+	    strcmp(out, "a b||it's $HOME|") == 0,
+	    "each word as given, an empty one too, nothing expanded");
+
+	/* One word of 100000 bytes: a hundred SPAWN_ARGs. */
+	ASSERT((big = malloc(100001)) != NULL, "a long word");
+	memset(big, 'w', 100000);
+	big[100000] = '\0';
+	words[0] = "sh";
+	words[1] = "-c";
+	words[2] = "printf %s \"$1\" | wc -c";
+	words[3] = "sh";
+	words[4] = big;
+	ASSERT(job_start(7, 5, words) == 0 &&
+	    job_send(BUS_MSG_SPAWN_IN, 7, NULL, 0) == 0 &&
+	    job_wait(7, out, NULL, sizeof(out), &ex) == 0 &&
+	    atoi(out) == 100000, "the long word, whole");
+	free(big);
+
+	ASSERT(job_sh(8, "exec sleep 30") == 0 &&
+	    job_send(BUS_MSG_SPAWN_STOP, 8, NULL, 0) == 0,
+	    "a job, then its stop");
+	ASSERT(job_wait(8, out, NULL, sizeof(out), &ex) == 0 &&
+	    out[0] == '\0' && WIFSIGNALED(ex.status) &&
+	    WTERMSIG(ex.status) == SIGTERM, "the stopped job ends by TERM");
+
+	/*
+	 * A chatty job, read late: no more than its window comes before any
+	 * of it is taken; then each chunk taken as it comes, all of it.
+	 */
+	ASSERT(job_sh(9, "head -c 1000000 /dev/zero | tr '\\0' x") == 0,
+	    "a chatty job");
+	(void)poll(NULL, 0, 500);
+	for (total = 0; recv_timeout(&bus, &msg, 200) == 0; )
+		if (msg.hdr.type == BUS_MSG_SPAWN_OUT &&
+		    msg.u.spawn_out.id == 9)
+			total += msg.u.spawn_out.n;
+	ASSERT(total == BUS_SPAWN_WINDOW, "its window, then it waits");
+	ASSERT(job_taken(9, total) == 0, "the window taken");
+	for (i = 0; i == 0; ) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			i = -1;
+		else if (msg.hdr.type == BUS_MSG_SPAWN_OUT &&
+		    msg.u.spawn_out.id == 9 && msg.u.spawn_out.data[0] == 'x') {
+			total += msg.u.spawn_out.n;
+			if (job_taken(9, msg.u.spawn_out.n) != 0)
+				i = -1;
+		} else if (msg.hdr.type == BUS_MSG_SPAWN_EXIT)
+			i = msg.u.spawn_exit.id == 9 &&
+			    msg.u.spawn_exit.status == 0 ? 1 : -1;
+	}
+	ASSERT(i == 1 && total == 1000000, "its million bytes, then its end");
+
+	/* A megabyte of stdin, sent as the job takes it. */
+	ASSERT(job_sh(10, "wc -c") == 0, "a job that counts its stdin");
+	memset(chunk, 'i', sizeof(chunk));
+	for (sent = 0, flight = 0, i = 0; i == 0 && sent < 1024 * 1024; ) {
+		while (flight + sizeof(chunk) <= BUS_SPAWN_WINDOW &&
+		    sent < 1024 * 1024) {
+			if (job_send(BUS_MSG_SPAWN_IN, 10, chunk,
+			    sizeof(chunk)) != 0)
+				i = -1;
+			sent += sizeof(chunk);
+			flight += sizeof(chunk);
+		}
+		if (sent < 1024 * 1024 &&
+		    (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0 ||
+		    msg.hdr.type != BUS_MSG_SPAWN_IN_TAKEN ||
+		    msg.u.spawn_in_taken.id != 10 ||
+		    msg.u.spawn_in_taken.n > flight))
+			i = -1;
+		else if (sent < 1024 * 1024)
+			flight -= msg.u.spawn_in_taken.n;
+	}
+	ASSERT(i == 0 && job_send(BUS_MSG_SPAWN_IN, 10, NULL, 0) == 0,
+	    "a megabyte sent, never past the window");
+	ASSERT(job_wait(10, out, NULL, sizeof(out), &ex) == 0 &&
+	    atoi(out) == 1024 * 1024 && ex.status == 0,
+	    "the job counted it whole");
+
+	/* 64 that wait on their stdin, and one more. */
+	for (i = 0; i < 64; i++)
+		ASSERT(job_sh(100 + i, "exec cat") == 0,
+		    "a job to fill the table");
+	ASSERT(job_sh(200, "echo never") == 0, "one past the table");
+	ASSERT(job_wait(200, out, NULL, sizeof(out), &ex) == 0 &&
+	    ex.flags == BUS_SPAWN_REFUSED && ex.status == 0 && out[0] == '\0',
+	    "past the table, refused at once, never run");
+	for (i = 0, refused = 0; i < 64; i++)
+		refused |= job_send(BUS_MSG_SPAWN_IN, 100 + i, NULL, 0);
+	/* Their ends in any order, each once. */
+	memset(seen, 0, sizeof(seen));
+	for (i = 0; i < 64 && refused == 0; ) {
+		if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+			refused = 1;
+		else if (msg.hdr.type == BUS_MSG_SPAWN_OUT)
+			refused = 1;
+		else if (msg.hdr.type == BUS_MSG_SPAWN_EXIT) {
+			ex = msg.u.spawn_exit;
+			refused = ex.id < 100 || ex.id >= 164 ||
+			    seen[ex.id - 100]++ || ex.status != 0 ||
+			    ex.flags != 0;
+			i++;
+		}
+	}
+	ASSERT(refused == 0, "the 64 end with their stdin, each status 0");
+
+	(void)snprintf(cmd, sizeof(cmd), "touch %s/v0", tmpdir);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	ASSERT(bus_conn_send(&bus, &msg) == 0, "the keyboard's SPAWN");
+	ASSERT(wait_for_file(tmpdir, "v0", SOCKET_TIMEOUT_MS) == 0,
+	    "it ran");
+	ASSERT(bus_ping(&bus) == 0, "answered with nothing: the bus still "
+	    "pings");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	(void)bus_conn_send(&bus, &msg);
+	ASSERT(wait_scrotwmd_exit() == 0, "scrotwmd exited after SHUTDOWN");
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("spawn_job");
 }
 
 /*
@@ -5120,6 +5430,7 @@ main(void)
 	test_stop_close();
 	test_spawn_wayland_surface();
 	test_spawn_no_token();
+	test_spawn_job();
 	test_rapid_create_destroy();
 	test_spawn_empty_command();
 	test_close_nonexistent_surface();

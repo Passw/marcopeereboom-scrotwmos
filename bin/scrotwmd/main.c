@@ -288,9 +288,23 @@ static char				 xwl_display[16];
  * end is added to the event loop; incoming data is logged line-by-line
  * with the command name so app output (errors, warnings, crash info)
  * is visible in scrotwmd's log.
+ *
+ * A job (SPAWN_JOB, scrotwmctl(1)) is the compositor's instead: its
+ * words come in SPAWN_ARGs and it runs when the last one is here; its
+ * stdout and stderr, each its own pipe, go back on the bus (SPAWN_OUT),
+ * never to the log; its stdin comes from it (SPAWN_IN), each byte
+ * written answered (SPAWN_IN_TAKEN); and once its leader is reaped and
+ * its pipes are closed, SPAWN_EXIT, after the last of its output.  Its
+ * pipes are read only while the compositor gives it credit (what it
+ * took, SPAWN_OUT_TAKEN) and the bus has room (spawn_job_room): without
+ * either the job's pipes fill and the job waits, so neither this loop
+ * nor the compositor's waits on it, and nothing is lost.  A job past
+ * SPAWN_TRACK_MAX is refused, never run with its output lost.
  */
 #define SPAWN_TRACK_MAX		64
 #define SPAWN_LOG_BUFSZ		4096
+#define SPAWN_JOB_BURST		8		/* chunks a wakeup */
+#define SPAWN_JOB_RESUME_MS	10		/* a paused job tried again */
 
 struct spawn_track {
 	pid_t			 pid;
@@ -303,11 +317,34 @@ struct spawn_track {
 	char			 cmd[128];	/* truncated command for log */
 	char			 buf[SPAWN_LOG_BUFSZ];
 	size_t			 buflen;
+
+	/*
+	 * A job's: its id, not 0; its words while they come (NULL once it
+	 * runs); its end; its stderr; the output it may send; its stdin.
+	 */
+	uint64_t		 id;
+	char			*words;
+	size_t			 words_len, words_want;
+	uint64_t		 argc;
+	int			 status;	/* its leader's, once reaped */
+	int			 reaped;
+	int			 paused;	/* the bus had no room */
+	int			 stops;		/* SPAWN_STOPs taken */
+	int			 err_fd;	/* stderr's, -1: closed */
+	struct wl_event_source	*err_source;
+	uint64_t		 credit;	/* output not yet taken: room */
+	int			 in_fd;		/* write end, -1: closed */
+	struct wl_event_source	*in_source;	/* while it has no room */
+	uint8_t			*in;		/* at most BUS_SPAWN_WINDOW */
+	size_t			 in_len;
+	int			 in_end;	/* SPAWN_IN n 0 came */
 };
 
-static struct spawn_track	 spawn_table[SPAWN_TRACK_MAX];
+/* Each slot its own allocation: a source's data stays its slot's. */
+static struct spawn_track	*spawn_table[SPAWN_TRACK_MAX];
 static int			 spawn_count;
 static int			 stopping;	/* the stop runs */
+static struct wl_event_source	*spawn_resume;	/* a paused job's timer */
 
 /* Listeners declared at file scope (wl_signal_add needs stable addresses). */
 static struct wl_listener		 new_toplevel_listener;
@@ -1914,34 +1951,67 @@ spawn_track_find(pid_t pid)
 	int	i;
 
 	for (i = 0; i < spawn_count; i++) {
-		if (spawn_table[i].pid == pid)
-			return (&spawn_table[i]);
+		if (spawn_table[i]->pid == pid)
+			return (spawn_table[i]);
 	}
 	return (NULL);
+}
+
+/* A job's slot by its id; NULL, none. */
+static struct spawn_track *
+spawn_job_find(uint64_t id)
+{
+	int	i;
+
+	for (i = 0; i < spawn_count; i++)
+		if (spawn_table[i]->id == id)
+			return (spawn_table[i]);
+	return (NULL);
+}
+
+/* A job's stdin closed, what it held for it dropped: how much. */
+static size_t
+spawn_job_in_close(struct spawn_track *st)
+{
+	size_t	dropped = st->in_len;
+
+	if (st->in_source != NULL) {
+		wl_event_source_remove(st->in_source);
+		st->in_source = NULL;
+	}
+	if (st->in_fd >= 0) {
+		close(st->in_fd);
+		st->in_fd = -1;
+	}
+	free(st->in);
+	st->in = NULL;
+	st->in_len = 0;
+	return (dropped);
 }
 
 /*
  * Remove a spawn_track entry, closing its fd and event source.
  * Called from spawn_output_handler when the pipe gets HANGUP
- * (all writers — including grandchildren — have exited).
+ * (all writers — including grandchildren — have exited), and for a
+ * job once it has ended (spawn_job_ended).
  */
-static int	spawn_output_handler(int, uint32_t, void *);
-
 static void
 spawn_track_remove(struct spawn_track *st)
 {
 	char			*p, *nl;
-	int			 last;
+	int			 i;
 
-	/* Drain any remaining data before closing. */
-	for (;;) {
-		ssize_t	n;
+	/* Drain any remaining data before closing; a job's is sent. */
+	if (st->id == 0) {
+		for (;;) {
+			ssize_t	n;
 
-		n = read(st->fd, st->buf + st->buflen,
-		    sizeof(st->buf) - st->buflen - 1);
-		if (n <= 0)
-			break;
-		st->buflen += n;
+			n = read(st->fd, st->buf + st->buflen,
+			    sizeof(st->buf) - st->buflen - 1);
+			if (n <= 0)
+				break;
+			st->buflen += n;
+		}
 	}
 
 	/* Flush remaining lines. */
@@ -1962,30 +2032,21 @@ spawn_track_remove(struct spawn_track *st)
 
 	if (st->source != NULL)
 		wl_event_source_remove(st->source);
-	close(st->fd);
+	if (st->fd >= 0)
+		close(st->fd);
+	if (st->err_source != NULL)
+		wl_event_source_remove(st->err_source);
+	if (st->err_fd >= 0)
+		close(st->err_fd);
+	(void)spawn_job_in_close(st);
+	free(st->words);
 
-	/*
-	 * Swap with last entry.  The swapped-in entry's event source
-	 * has a data pointer to the old slot (&spawn_table[last]).
-	 * Re-register so the callback gets the correct address.
-	 */
-	last = spawn_count - 1;
-	if (st != &spawn_table[last]) {
-		*st = spawn_table[last];
-		if (st->source != NULL) {
-			wl_event_source_remove(st->source);
-			st->source = wl_event_loop_add_fd(event_loop,
-			    st->fd, WL_EVENT_READABLE,
-			    spawn_output_handler, st);
-			if (st->source == NULL) {
-				wlr_log(WLR_ERROR,
-				    "spawn: re-register log fd failed");
-				close(st->fd);
-				st->fd = -1;
-			}
-		}
-	}
-	spawn_count--;
+	/* The last slot into this one's place. */
+	for (i = 0; i < spawn_count && spawn_table[i] != st; i++)
+		;
+	if (i < spawn_count)
+		spawn_table[i] = spawn_table[--spawn_count];
+	free(st);
 }
 
 /*
@@ -2040,6 +2101,384 @@ spawn_output_handler(int fd, uint32_t mask, void *data)
 	}
 
 	return (0);
+}
+
+/*
+ * A job's end, to the compositor: its status, or REFUSED when it never
+ * ran.  Only to a compositor that gives ids (BUS_MINOR_SPAWN_JOB).
+ */
+static void
+spawn_job_exit(uint64_t id, int status, uint64_t flags)
+{
+	struct bus_msg	msg;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN_EXIT;
+	msg.hdr.len = sizeof(msg.u.spawn_exit);
+	msg.u.spawn_exit.id = id;
+	msg.u.spawn_exit.status = (uint64_t)status & 0xffff;
+	msg.u.spawn_exit.flags = flags;
+	if (bus_conn_send(&bus, &msg) != 0)
+		wlr_log(WLR_ERROR, "spawn: job %llu: SPAWN_EXIT not sent",
+		    (unsigned long long)id);
+}
+
+/* A job whose leader is reaped and whose pipes are closed is over. */
+static void
+spawn_job_ended(struct spawn_track *st)
+{
+	if (!st->reaped || st->fd >= 0 || st->err_fd >= 0)
+		return;
+	wlr_log(WLR_INFO, "spawn: job %llu over, status 0x%x",
+	    (unsigned long long)st->id, (unsigned)st->status);
+	spawn_job_exit(st->id, st->status, 0);
+	spawn_track_remove(st);
+}
+
+/*
+ * Whether the bus takes a chunk now without waiting: writable (a
+ * socket's buffer at most a quarter full, a guest port's ring with
+ * room).  bus_conn_send waits for room up to a second; this keeps a
+ * chatty job from making it.
+ */
+static int
+spawn_job_room(void)
+{
+	struct pollfd	pfd;
+
+	pfd.fd = bus_conn_fd(&bus);
+	pfd.events = POLLOUT;
+	pfd.revents = 0;
+	return (poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLOUT));
+}
+
+/* n bytes of job id's stdin taken, to the compositor: its window's room. */
+static void
+spawn_job_taken(uint64_t id, size_t n)
+{
+	struct bus_msg	msg;
+
+	if (n == 0)
+		return;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN_IN_TAKEN;
+	msg.hdr.len = sizeof(msg.u.spawn_in_taken);
+	msg.u.spawn_in_taken.id = id;
+	msg.u.spawn_in_taken.n = n;
+	if (bus_conn_send(&bus, &msg) != 0)
+		wlr_log(WLR_ERROR, "spawn: job %llu: SPAWN_IN_TAKEN not sent",
+		    (unsigned long long)id);
+}
+
+static int	spawn_job_output(int, uint32_t, void *);
+static int	spawn_job_resume(void *);
+static void	spawn_job_pause(struct spawn_track *);
+static int	spawn_job_in_ready(int, uint32_t, void *);
+
+/*
+ * The job's pipes watched, or not.  Off, their sources are gone, not
+ * masked, since a hang-up is reported to a mask of none.  On, each pipe
+ * still open is watched while the job has credit; with none it waits for
+ * SPAWN_OUT_TAKEN.  A pipe that cannot be watched now (no fd for the
+ * loop's copy) pauses the job, tried again: unwatched and not paused, it
+ * would never end.
+ */
+static void
+spawn_job_watch(struct spawn_track *st, int on)
+{
+	struct wl_event_source	**src[2] = { &st->source, &st->err_source };
+	int			  fd[2] = { st->fd, st->err_fd }, i;
+
+	if (st->credit == 0)
+		on = 0;
+	for (i = 0; i < 2; i++) {
+		if ((!on || fd[i] < 0) && *src[i] != NULL) {
+			wl_event_source_remove(*src[i]);
+			*src[i] = NULL;
+		}
+		if (!on || fd[i] < 0 || *src[i] != NULL)
+			continue;
+		if ((*src[i] = wl_event_loop_add_fd(event_loop, fd[i],
+		    WL_EVENT_READABLE, spawn_job_output, st)) == NULL) {
+			wlr_log(WLR_ERROR, "spawn: job %llu: its pipe not "
+			    "watched; tried again", (unsigned long long)st->id);
+			spawn_job_pause(st);
+			return;
+		}
+	}
+}
+
+/* The job unwatched while the bus has no room; the timer tries it again. */
+static void
+spawn_job_pause(struct spawn_track *st)
+{
+	spawn_job_watch(st, 0);
+	st->paused = 1;
+	if (spawn_resume != NULL)
+		(void)wl_event_source_timer_update(spawn_resume,
+		    SPAWN_JOB_RESUME_MS);
+}
+
+/*
+ * Paused jobs, tried again: each watched, which reads it if the bus has
+ * room.
+ */
+static int
+spawn_job_resume(void *data)
+{
+	int	i;
+
+	(void)data;
+	for (i = 0; i < spawn_count; i++)
+		if (spawn_table[i]->paused) {
+			spawn_table[i]->paused = 0;
+			spawn_job_watch(spawn_table[i], 1);
+		}
+	return (0);
+}
+
+/* The job's pipe fd at its end: closed; the job ends if reaped. */
+static void
+spawn_job_pipe_end(struct spawn_track *st, int fd)
+{
+	struct wl_event_source	**src;
+	int			 *pfd;
+
+	if (fd == st->fd) {
+		src = &st->source;
+		pfd = &st->fd;
+	} else {
+		src = &st->err_source;
+		pfd = &st->err_fd;
+	}
+	if (*src != NULL) {
+		wl_event_source_remove(*src);
+		*src = NULL;
+	}
+	if (*pfd >= 0) {
+		close(*pfd);
+		*pfd = -1;
+	}
+	spawn_job_ended(st);
+}
+
+/*
+ * A job's stdout or stderr, up to SPAWN_JOB_BURST chunks, each a
+ * SPAWN_OUT, while it has credit and the bus has room; without, it waits
+ * (spawn_job_watch, spawn_job_pause).  The pipe at EOF -- every writer
+ * gone -- is closed; the job ends when both are and its leader is reaped.
+ */
+static int
+spawn_job_output(int fd, uint32_t mask, void *data)
+{
+	struct spawn_track	*st = data;
+	struct bus_msg		 msg;
+	ssize_t			 n;
+	size_t			 want;
+	int			 k;
+
+	(void)mask;
+	for (k = 0; k < SPAWN_JOB_BURST; k++) {
+		if (st->credit == 0) {
+			spawn_job_watch(st, 0);
+			return (0);
+		}
+		if (!spawn_job_room()) {
+			spawn_job_pause(st);
+			return (0);
+		}
+		want = st->credit < BUS_SPAWN_CHUNK ? (size_t)st->credit :
+		    BUS_SPAWN_CHUNK;
+		memset(&msg, 0, sizeof(msg));
+		n = read(fd, msg.u.spawn_out.data, want);
+		if (n < 0 && (errno == EAGAIN || errno == EINTR))
+			return (0);
+		if (n <= 0)
+			break;
+		msg.hdr.type = BUS_MSG_SPAWN_OUT;
+		msg.hdr.len = sizeof(msg.u.spawn_out);
+		msg.u.spawn_out.id = st->id;
+		msg.u.spawn_out.fd = fd == st->fd ? STDOUT_FILENO :
+		    STDERR_FILENO;
+		msg.u.spawn_out.n = (uint64_t)n;
+		if (bus_conn_send(&bus, &msg) != 0) {
+			wlr_log(WLR_ERROR, "spawn: job %llu: SPAWN_OUT not "
+			    "sent", (unsigned long long)st->id);
+			break;
+		}
+		st->credit -= (uint64_t)n;
+	}
+	if (k == SPAWN_JOB_BURST)
+		return (0);
+	/* EOF, or an error: no more of this pipe. */
+	spawn_job_pipe_end(st, fd);
+	return (0);
+}
+
+/*
+ * What the job's stdin holds, written while its pipe has room; when it
+ * has none, WRITABLE waits for it.  What is written, or dropped by a
+ * job that closed its stdin, is taken (SPAWN_IN_TAKEN).  All written and
+ * SPAWN_IN's end come, the pipe is closed: the job reads EOF.
+ */
+static void
+spawn_job_in_write(struct spawn_track *st)
+{
+	ssize_t	n;
+	size_t	took = 0;
+
+	while (st->in_fd >= 0 && st->in_len > 0) {
+		n = write(st->in_fd, st->in, st->in_len);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0 && errno == EAGAIN) {
+			if (st->in_source == NULL &&
+			    (st->in_source = wl_event_loop_add_fd(event_loop,
+			    st->in_fd, WL_EVENT_WRITABLE, spawn_job_in_ready,
+			    st)) == NULL)
+				took += spawn_job_in_close(st);
+			spawn_job_taken(st->id, took);
+			return;
+		}
+		if (n <= 0) {
+			took += spawn_job_in_close(st);
+			break;
+		}
+		memmove(st->in, st->in + n, st->in_len - (size_t)n);
+		st->in_len -= (size_t)n;
+		took += (size_t)n;
+	}
+	if (st->in_source != NULL) {
+		wl_event_source_remove(st->in_source);
+		st->in_source = NULL;
+	}
+	if (st->in_end && st->in_fd >= 0)
+		(void)spawn_job_in_close(st);
+	spawn_job_taken(st->id, took);
+}
+
+static int
+spawn_job_in_ready(int fd, uint32_t mask, void *data)
+{
+	struct spawn_track	*st = data;
+
+	(void)fd;
+	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
+		spawn_job_taken(st->id, spawn_job_in_close(st));
+	else
+		spawn_job_in_write(st);
+	return (0);
+}
+
+/*
+ * SPAWN_IN: n bytes of a job's stdin, or its end.  Held while the job's
+ * words still come, and written once it runs.  A job that closed its
+ * stdin drops them, taken; one gone takes none.  More than
+ * BUS_SPAWN_WINDOW held is a compositor past its window: the job's stdin
+ * closed, said.
+ */
+static void
+bus_handle_spawn_in(struct bus_msg *msg)
+{
+	const struct bus_spawn_data	*d = &msg->u.spawn_in;
+	struct spawn_track		*st;
+	uint8_t				*in;
+
+	if (bus_msg_validate_spawn_in(d) != 0) {
+		wlr_log(WLR_ERROR, "SPAWN_IN: invalid payload");
+		return;
+	}
+	if ((st = spawn_job_find(d->id)) == NULL || st->in_end)
+		return;
+	if (d->n == 0)
+		st->in_end = 1;
+	else if (st->words == NULL && st->in_fd < 0) {
+		spawn_job_taken(st->id, d->n);
+		return;
+	} else if (st->in_len + d->n > BUS_SPAWN_WINDOW ||
+	    (in = realloc(st->in, st->in_len + d->n)) == NULL) {
+		wlr_log(WLR_ERROR, "spawn: job %llu: past %d bytes of stdin "
+		    "held; its stdin closed", (unsigned long long)st->id,
+		    BUS_SPAWN_WINDOW);
+		(void)spawn_job_in_close(st);
+		st->in_end = 1;
+		return;
+	} else {
+		memcpy(in + st->in_len, d->data, d->n);
+		st->in = in;
+		st->in_len += d->n;
+	}
+	if (st->words == NULL)
+		spawn_job_in_write(st);
+}
+
+/* SPAWN_OUT_TAKEN: the compositor passed n bytes on; the job may send. */
+static void
+bus_handle_spawn_out_taken(struct bus_msg *msg)
+{
+	const struct bus_spawn_taken	*t = &msg->u.spawn_out_taken;
+	struct spawn_track		*st;
+
+	if (bus_msg_validate_spawn_taken(t) != 0) {
+		wlr_log(WLR_ERROR, "SPAWN_OUT_TAKEN: invalid payload");
+		return;
+	}
+	if ((st = spawn_job_find(t->id)) == NULL || st->words != NULL)
+		return;
+	if (st->credit + t->n > BUS_SPAWN_WINDOW) {
+		wlr_log(WLR_ERROR, "spawn: job %llu: more taken than sent",
+		    (unsigned long long)st->id);
+		st->credit = BUS_SPAWN_WINDOW;
+	} else
+		st->credit += t->n;
+	if (!st->paused)
+		spawn_job_watch(st, 1);
+}
+
+/*
+ * SPAWN_STOP: the job's group signalled, TERM, then KILL.  A job whose
+ * words still come never runs: refused.
+ */
+static void
+bus_handle_spawn_stop(struct bus_msg *msg)
+{
+	struct spawn_track	*st;
+	int			 sig;
+
+	if (bus_msg_validate_spawn_id(&msg->u.spawn_stop) != 0) {
+		wlr_log(WLR_ERROR, "SPAWN_STOP: invalid payload");
+		return;
+	}
+	if ((st = spawn_job_find(msg->u.spawn_stop.id)) == NULL)
+		return;
+	wlr_log(WLR_INFO, "spawn: job %llu stopped",
+	    (unsigned long long)st->id);
+	if (st->words != NULL) {
+		spawn_job_exit(st->id, 0, BUS_SPAWN_REFUSED);
+		spawn_track_remove(st);
+		return;
+	}
+	sig = st->stops++ == 0 ? SIGTERM : SIGKILL;
+	/*
+	 * A child not yet past its setsid has no group: the signal waits
+	 * on it, blocked as ours are (the loop's signalfd), until it is.
+	 */
+	if (st->pgid > 0 && (kill(-st->pgid, sig) == 0 ||
+	    (errno == ESRCH && st->pid > 0 && kill(st->pid, sig) == 0)))
+		return;
+	/*
+	 * Its group empty and its leader reaped: what holds its pipes left
+	 * the group (a setsid of its own), and no signal reaches it.  The
+	 * job ends here, its pipes let go.
+	 */
+	if (st->reaped) {
+		spawn_job_watch(st, 0);
+		if (st->err_fd >= 0) {
+			close(st->err_fd);
+			st->err_fd = -1;
+		}
+		spawn_job_pipe_end(st, st->fd);
+	}
 }
 
 /*
@@ -2304,167 +2743,305 @@ spawn_build_envp(char **out, int max, const char *token)
 	return (ei);
 }
 
+/*
+ * A child, on workspace ws (0: none): argv run by /bin/sh, in a session
+ * and group of its own, its signals unblocked, its stdin in_fd (-1:
+ * ours), its stdout and stderr out_fd and err_fd (-1: /dev/null, never
+ * ours, which in a guest is the serial console the suites read as a
+ * witness and in a container the launcher's log), the environment
+ * spawn_build_envp makes, in its HOME as a login would (one that is not
+ * there, in /, where the agent is).  Its pid, or -1.
+ *
+ * /bin/sh is hard-coded: SHELL from environ may point to a binary that
+ * doesn't exist in the container rootfs, or to a path an attacker
+ * controls via session_env.  The compositor controls which program to
+ * run via spawn_custom config.
+ */
+static pid_t
+spawn_child(uint64_t ws, char *const argv[], int in_fd, int out_fd,
+    int err_fd)
+{
+	char		 tokbuf[128];
+	char		*envp[SPAWN_ENV_MAX];
+	sigset_t	 set;
+	pid_t		 pid;
+	int		 i, nullfd = -1;
+
+	/* Mint the spawn-workspace token in the parent (compositor
+	 * side owns the token object; the child only exports it). */
+	spawn_ws_token_mint(ws, tokbuf, sizeof(tokbuf));
+	spawn_ws_left = ws;
+
+	if ((pid = fork()) != 0) {
+		if (pid < 0)
+			wlr_log(WLR_ERROR, "spawn: fork: %s", strerror(errno));
+		return (pid);
+	}
+
+	(void)setsid();
+	sigemptyset(&set);
+	(void)sigprocmask(SIG_SETMASK, &set, NULL);
+
+	if (in_fd >= 0 && dup2(in_fd, STDIN_FILENO) != STDIN_FILENO)
+		_exit(1);
+	if ((out_fd < 0 || err_fd < 0) &&
+	    (nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC)) < 0)
+		_exit(1);
+	if (out_fd < 0)
+		out_fd = nullfd;
+	if (err_fd < 0)
+		err_fd = nullfd;
+	/* The child expects blocking I/O. */
+	(void)fcntl(out_fd, F_SETFL, fcntl(out_fd, F_GETFL) & ~O_NONBLOCK);
+	(void)fcntl(err_fd, F_SETFL, fcntl(err_fd, F_GETFL) & ~O_NONBLOCK);
+	if (dup2(out_fd, STDOUT_FILENO) != STDOUT_FILENO ||
+	    dup2(err_fd, STDERR_FILENO) != STDERR_FILENO)
+		_exit(1);
+	closefrom(STDERR_FILENO + 1);
+
+	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
+		_exit(1);
+
+	spawn_build_envp(envp, SPAWN_ENV_MAX, tokbuf);
+	for (i = 0; envp[i] != NULL; i++)
+		if (strncmp(envp[i], "HOME=", 5) == 0) {
+			if (chdir(envp[i] + 5) != 0)
+				(void)chdir("/");
+			break;
+		}
+
+	execve("/bin/sh", argv, envp);
+	_exit(127);
+}
+
+/*
+ * SPAWN: the keyboard's program, its stdout and stderr logged.  With the
+ * table full, or no pipe, it runs without.
+ */
 static void
 bus_handle_spawn(struct bus_msg *msg)
 {
-	struct spawn_track	*st;
+	struct spawn_track	*st = NULL;
 	const char		*cmd;
-	pid_t			 pid;
-	char			 tokbuf[128];
 	char			 run[BUS_SPAWN_CMD_MAX + sizeof("exec ")];
-	int			 logpipe[2];
+	char			*argv[4];
+	pid_t			 pid;
+	int			 logpipe[2] = { -1, -1 };
 
-	/*
-	 * Command is a NUL-terminated string packed into uint64_t slots.
-	 * Validate the NUL terminator is present within bounds.
-	 */
+	if (bus_msg_validate_spawn(&msg->u.spawn) != 0) {
+		wlr_log(WLR_ERROR, "spawn: command empty or not "
+		    "NUL-terminated");
+		return;
+	}
 	cmd = (const char *)msg->u.spawn.cmd;
-	if (memchr(cmd, '\0', BUS_SPAWN_CMD_MAX) == NULL) {
-		wlr_log(WLR_ERROR, "spawn: command not NUL-terminated");
-		return;
-	}
-	if (cmd[0] == '\0') {
-		wlr_log(WLR_ERROR, "spawn: empty command");
-		return;
-	}
 	/* The stop has its groups: one started now would outlive it. */
 	if (stopping) {
 		wlr_log(WLR_ERROR, "spawn: %s: stopping", cmd);
 		return;
 	}
-
 	wlr_log(WLR_INFO, "spawn: %s", cmd);
 	if (spawn_cmd_exec(cmd, run, sizeof(run)) < 0)
 		return;
 
-	/*
-	 * Create pipe for capturing child stdout+stderr.
-	 * If the table is full or pipe fails, spawn without capture.
-	 */
-	logpipe[0] = logpipe[1] = -1;
-	if (spawn_count < SPAWN_TRACK_MAX) {
-		if (pipe2(logpipe, O_NONBLOCK | O_CLOEXEC) != 0) {
-			wlr_log(WLR_ERROR, "spawn: pipe: %s",
-			    strerror(errno));
-			logpipe[0] = logpipe[1] = -1;
-		}
-	} else {
+	if (spawn_count >= SPAWN_TRACK_MAX)
 		wlr_log(WLR_ERROR,
 		    "spawn: tracking table full (%d), output not captured",
 		    SPAWN_TRACK_MAX);
+	else if (pipe2(logpipe, O_NONBLOCK | O_CLOEXEC) != 0) {
+		wlr_log(WLR_ERROR, "spawn: pipe: %s", strerror(errno));
+		logpipe[0] = logpipe[1] = -1;
+	} else if ((st = calloc(1, sizeof(*st))) == NULL) {
+		wlr_log(WLR_ERROR, "spawn: no memory to track it");
+		close(logpipe[0]);
+		close(logpipe[1]);
+		logpipe[0] = logpipe[1] = -1;
 	}
 
-	/* Mint the spawn-workspace token in the parent (compositor
-	 * side owns the token object; the child only exports it). */
-	spawn_ws_token_mint(msg->u.spawn.ws, tokbuf, sizeof(tokbuf));
-	spawn_ws_left = msg->u.spawn.ws;
-
-	pid = fork();
-	if (pid < 0) {
-		wlr_log(WLR_ERROR, "spawn: fork: %s", strerror(errno));
-		if (logpipe[0] >= 0) {
-			close(logpipe[0]);
-			close(logpipe[1]);
-		}
-		return;
-	}
-	if (pid == 0) {
-		char		*argv[4];
-		char		*envp[SPAWN_ENV_MAX];
-		const char	*shell;
-		int		 i;
-		sigset_t	 set;
-
-		(void)setsid();
-
-		sigemptyset(&set);
-		(void)sigprocmask(SIG_SETMASK, &set, NULL);
-
-		/*
-		 * stdout and stderr go to the log pipe, or to nothing:
-		 * never to ours, which in a guest is the serial console
-		 * the suites read as a witness and in a container the
-		 * launcher's log.
-		 */
-		if (logpipe[1] >= 0) {
-			(void)close(logpipe[0]);
-			/* Clear O_NONBLOCK — child expects blocking I/O. */
-			(void)fcntl(logpipe[1], F_SETFL,
-			    fcntl(logpipe[1], F_GETFL) & ~O_NONBLOCK);
-			(void)dup2(logpipe[1], STDOUT_FILENO);
-			(void)dup2(logpipe[1], STDERR_FILENO);
-			(void)close(logpipe[1]);
-		} else {
-			int	nullfd;
-
-			nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC);
-			if (nullfd < 0 ||
-			    dup2(nullfd, STDOUT_FILENO) != STDOUT_FILENO ||
-			    dup2(nullfd, STDERR_FILENO) != STDERR_FILENO)
-				_exit(1);
-		}
-
-		closefrom(STDERR_FILENO + 1);
-
-		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
-			_exit(1);
-
-		spawn_build_envp(envp, SPAWN_ENV_MAX, tokbuf);
-
-		/*
-		 * The program starts in its HOME, as a login would; one
-		 * that is not there, in /, where the agent is.
-		 */
-		for (i = 0; envp[i] != NULL; i++)
-			if (strncmp(envp[i], "HOME=", 5) == 0) {
-				if (chdir(envp[i] + 5) != 0)
-					(void)chdir("/");
-				break;
-			}
-
-		/*
-		 * Hard-code /bin/sh.  SHELL from environ may point
-		 * to a binary that doesn't exist in the container
-		 * rootfs, or to a path an attacker controls via
-		 * session_env.  The compositor controls which program
-		 * to run via spawn_custom config.
-		 */
-		shell = "/bin/sh";
-
-		argv[0] = (char *)shell;
-		argv[1] = (char *)"-c";
-		argv[2] = run;
-		argv[3] = NULL;
-
-		wlr_log(WLR_INFO, "spawn: child exec: %s -c '%s'",
-		    shell, run);
-
-		execve(shell, argv, envp);
-		_exit(127);
-	}
-
-	/* Parent: track child for output capture. */
-	wlr_log(WLR_INFO, "spawn: child pid %d: %s", (int)pid, cmd);
+	argv[0] = (char *)"/bin/sh";
+	argv[1] = (char *)"-c";
+	argv[2] = run;
+	argv[3] = NULL;
+	pid = spawn_child(msg->u.spawn.ws, argv, -1, logpipe[1], logpipe[1]);
 	if (logpipe[1] >= 0)
 		close(logpipe[1]);
-
-	if (logpipe[0] >= 0) {
-		st = &spawn_table[spawn_count++];
-		memset(st, 0, sizeof(*st));
-		st->pid = pid;
-		st->pgid = pid;	/* child setsid()s: pgid == pid */
-		st->fd = logpipe[0];
-		/* Truncate command for log labels (intentional). */
-		strlcpy(st->cmd, cmd, sizeof(st->cmd));
-		st->source = wl_event_loop_add_fd(event_loop, logpipe[0],
-		    WL_EVENT_READABLE, spawn_output_handler, st);
-		if (st->source == NULL) {
-			wlr_log(WLR_ERROR,
-			    "spawn: failed to add log fd to event loop");
+	if (pid < 0) {
+		if (logpipe[0] >= 0)
 			close(logpipe[0]);
-			spawn_count--;
-		}
+		free(st);
+		return;
 	}
+	wlr_log(WLR_INFO, "spawn: child pid %d: %s", (int)pid, cmd);
+	if (st == NULL)
+		return;
+
+	/* Tracked for its output. */
+	st->pid = pid;
+	st->pgid = pid;	/* child setsid()s: pgid == pid */
+	st->fd = logpipe[0];
+	st->err_fd = -1;
+	st->in_fd = -1;
+	/* Truncate command for log labels (intentional). */
+	strlcpy(st->cmd, cmd, sizeof(st->cmd));
+	st->source = wl_event_loop_add_fd(event_loop, logpipe[0],
+	    WL_EVENT_READABLE, spawn_output_handler, st);
+	if (st->source == NULL) {
+		wlr_log(WLR_ERROR, "spawn: failed to add log fd to event loop");
+		close(logpipe[0]);
+		free(st);
+		return;
+	}
+	spawn_table[spawn_count++] = st;
+}
+
+/* *fd closed, if open, and -1. */
+static void
+spawn_close(int *fd)
+{
+	if (*fd >= 0)
+		close(*fd);
+	*fd = -1;
+}
+
+/* A job refused: said, the compositor told, its slot let go. */
+static void
+spawn_job_refuse(struct spawn_track *st, const char *why)
+{
+	wlr_log(WLR_ERROR, "spawn: job %llu refused: %s",
+	    (unsigned long long)st->id, why);
+	spawn_job_exit(st->id, 0, BUS_SPAWN_REFUSED);
+	spawn_track_remove(st);
+}
+
+/*
+ * The job's words all here: it runs, each word as given, by /bin/sh -c
+ * 'exec "$@"', which finds the program on its PATH; its stdout, stderr
+ * and stdin each a pipe.  The stdin it held is written.
+ */
+static void
+spawn_job_run(struct spawn_track *st)
+{
+	char		**argv;
+	char		 *w;
+	uint64_t	  i;
+	pid_t		  pid;
+	int		  out[2] = { -1, -1 }, err[2] = { -1, -1 };
+	int		  in[2] = { -1, -1 };
+
+	if (bus_spawn_words(st->words, st->words_len, st->argc) != 0) {
+		spawn_job_refuse(st, "its words are not its argc's");
+		return;
+	}
+	if ((argv = calloc(st->argc + 5, sizeof(*argv))) == NULL) {
+		spawn_job_refuse(st, "no memory");
+		return;
+	}
+	argv[0] = (char *)"/bin/sh";
+	argv[1] = (char *)"-c";
+	argv[2] = (char *)"exec \"$@\"";
+	argv[3] = (char *)"sh";
+	for (i = 0, w = st->words; i < st->argc; i++, w += strlen(w) + 1)
+		argv[4 + i] = w;
+	if (pipe2(out, O_NONBLOCK | O_CLOEXEC) != 0 ||
+	    pipe2(err, O_NONBLOCK | O_CLOEXEC) != 0 ||
+	    pipe2(in, O_CLOEXEC) != 0 ||
+	    fcntl(in[1], F_SETFL, O_NONBLOCK) != 0) {
+		wlr_log(WLR_ERROR, "spawn: pipe: %s", strerror(errno));
+		pid = -1;
+	} else
+		pid = spawn_child(0, argv, in[0], out[1], err[1]);
+	/* The child's ends; and ours too when it did not start. */
+	spawn_close(&out[1]);
+	spawn_close(&err[1]);
+	spawn_close(&in[0]);
+	if (pid < 0) {
+		spawn_close(&out[0]);
+		spawn_close(&err[0]);
+		spawn_close(&in[1]);
+		free(argv);
+		spawn_job_refuse(st, "it did not start");
+		return;
+	}
+	wlr_log(WLR_INFO, "spawn: job %llu, pid %d: %s, %llu words, %zu "
+	    "bytes", (unsigned long long)st->id, (int)pid, st->words,
+	    (unsigned long long)st->argc, st->words_len);
+	strlcpy(st->cmd, st->words, sizeof(st->cmd));
+	free(argv);
+	free(st->words);
+	st->words = NULL;
+	st->pid = pid;
+	st->pgid = pid;	/* child setsid()s: pgid == pid */
+	st->fd = out[0];
+	st->err_fd = err[0];
+	st->in_fd = in[1];
+	spawn_job_watch(st, 1);
+	spawn_job_in_write(st);
+}
+
+/*
+ * SPAWN_JOB: a slot for job id, its words to come in SPAWN_ARGs.  A job
+ * that cannot be tracked, while the stop runs, or of an id that runs
+ * already, is refused at once.
+ */
+static void
+bus_handle_spawn_job(struct bus_msg *msg)
+{
+	const struct bus_spawn_job	*sj = &msg->u.spawn_job;
+	struct spawn_track		*st;
+	const char			*why = NULL;
+
+	if (bus_msg_validate_spawn_job(sj) != 0) {
+		wlr_log(WLR_ERROR, "SPAWN_JOB: invalid payload");
+		if (sj->id != 0)
+			spawn_job_exit(sj->id, 0, BUS_SPAWN_REFUSED);
+		return;
+	}
+	if (stopping)
+		why = "stopping";
+	else if (spawn_count >= SPAWN_TRACK_MAX)
+		why = "the tracking table is full";
+	else if (spawn_job_find(sj->id) != NULL)
+		why = "its id runs already";
+	else if ((st = calloc(1, sizeof(*st))) == NULL ||
+	    (st->words = malloc(sj->len)) == NULL) {
+		free(st);
+		why = "no memory";
+	}
+	if (why != NULL) {
+		wlr_log(WLR_ERROR, "spawn: job %llu refused: %s",
+		    (unsigned long long)sj->id, why);
+		spawn_job_exit(sj->id, 0, BUS_SPAWN_REFUSED);
+		return;
+	}
+	st->id = sj->id;
+	st->argc = sj->argc;
+	st->words_want = sj->len;
+	st->credit = BUS_SPAWN_WINDOW;
+	st->fd = st->err_fd = st->in_fd = -1;
+	spawn_table[spawn_count++] = st;
+}
+
+/* SPAWN_ARG: n bytes of a job's words; the last runs it. */
+static void
+bus_handle_spawn_arg(struct bus_msg *msg)
+{
+	const struct bus_spawn_data	*d = &msg->u.spawn_arg;
+	struct spawn_track		*st;
+
+	if (bus_msg_validate_spawn_arg(d) != 0) {
+		wlr_log(WLR_ERROR, "SPAWN_ARG: invalid payload");
+		return;
+	}
+	/* A job refused, or one that runs: nothing more of its words. */
+	if ((st = spawn_job_find(d->id)) == NULL || st->words == NULL)
+		return;
+	if (st->words_len + d->n > st->words_want) {
+		spawn_job_refuse(st, "more words than its SPAWN_JOB said");
+		return;
+	}
+	memcpy(st->words + st->words_len, d->data, d->n);
+	st->words_len += d->n;
+	if (st->words_len == st->words_want)
+		spawn_job_run(st);
 }
 
 static void
@@ -2610,6 +3187,21 @@ bus_handle_msg(struct bus_msg *msg)
 		break;
 	case BUS_MSG_SPAWN:
 		bus_handle_spawn(msg);
+		break;
+	case BUS_MSG_SPAWN_JOB:
+		bus_handle_spawn_job(msg);
+		break;
+	case BUS_MSG_SPAWN_ARG:
+		bus_handle_spawn_arg(msg);
+		break;
+	case BUS_MSG_SPAWN_IN:
+		bus_handle_spawn_in(msg);
+		break;
+	case BUS_MSG_SPAWN_OUT_TAKEN:
+		bus_handle_spawn_out_taken(msg);
+		break;
+	case BUS_MSG_SPAWN_STOP:
+		bus_handle_spawn_stop(msg);
 		break;
 	case BUS_MSG_SHUTDOWN:
 		bus_handle_shutdown();
@@ -4714,10 +5306,16 @@ sigchld_handler(int signum, void *data)
 		 * programs launched by wmenu-run) may still hold the
 		 * write end.  Closing the read end would SIGPIPE them.
 		 * Clear the PID so the slot won't match future children;
-		 * pipe HANGUP handles the actual cleanup.
+		 * pipe HANGUP handles the actual cleanup.  A job keeps
+		 * its status, and ends once its pipe is closed too.
 		 */
-		if (st != NULL)
+		if (st != NULL) {
 			st->pid = -1;
+			st->status = status;
+			st->reaped = 1;
+			if (st->id != 0)
+				spawn_job_ended(st);
+		}
 	}
 
 	/*
@@ -4731,9 +5329,9 @@ sigchld_handler(int signum, void *data)
 		int	i;
 
 		for (i = 0; i < spawn_count; i++)
-			if (spawn_table[i].pgid > 0 &&
-			    kill(-spawn_table[i].pgid, 0) != 0)
-				spawn_table[i].pgid = -1;
+			if (spawn_table[i]->pgid > 0 &&
+			    kill(-spawn_table[i]->pgid, 0) != 0)
+				spawn_table[i]->pgid = -1;
 	}
 	return (0);
 }
@@ -5129,6 +5727,9 @@ main(int argc, char *argv[])
 	if (wl_event_loop_add_signal(event_loop, SIGCHLD,
 	    sigchld_handler, NULL) == NULL)
 		errx(1, "wl_event_loop_add_signal SIGCHLD failed");
+	if ((spawn_resume = wl_event_loop_add_timer(event_loop,
+	    spawn_job_resume, NULL)) == NULL)
+		errx(1, "wl_event_loop_add_timer (spawn) failed");
 
 	/* Headless backend (no DRM, no session). */
 	wl_backend = wlr_headless_backend_create(event_loop);
@@ -5337,7 +5938,7 @@ main(int argc, char *argv[])
 
 		stopping = 1;
 		for (i = 0; i < spawn_count; i++)
-			pg[i] = spawn_table[i].pgid;
+			pg[i] = spawn_table[i]->pgid;
 		stop_order(pg, spawn_count, &swd_stop_plan, stop_close,
 		    stop_dispatch, NULL, &res);
 		wlr_log(WLR_INFO, "stop: %d closed, %d killed",

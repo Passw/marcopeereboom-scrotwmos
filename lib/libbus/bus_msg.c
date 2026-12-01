@@ -16,8 +16,10 @@
 
 #include "lib/libbus/bus_msg.h"
 
+#include <limits.h>
 #include <stddef.h>
 #include <string.h>
+#include <unistd.h>
 
 struct msg_info {
 	uint64_t	type;
@@ -103,6 +105,50 @@ static const struct msg_info msg_table[] = {
 	    "SCENE",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SPAWN,		sizeof(struct bus_spawn),
 	    "SPAWN",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SPAWN_IN,		sizeof(struct bus_spawn_data),
+	    "SPAWN_IN",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SPAWN_STOP,		sizeof(struct bus_spawn_id),
+	    "SPAWN_STOP",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SPAWN_OUT,		sizeof(struct bus_spawn_data),
+	    "SPAWN_OUT",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SPAWN_EXIT,		sizeof(struct bus_spawn_exit),
+	    "SPAWN_EXIT",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SPAWN_JOB,		sizeof(struct bus_spawn_job),
+	    "SPAWN_JOB",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SPAWN_ARG,		sizeof(struct bus_spawn_data),
+	    "SPAWN_ARG",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SPAWN_IN_TAKEN,	sizeof(struct bus_spawn_taken),
+	    "SPAWN_IN_TAKEN",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SPAWN_OUT_TAKEN,	sizeof(struct bus_spawn_taken),
+	    "SPAWN_OUT_TAKEN",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_CTL_SESSIONS,		0,
+	    "CTL_SESSIONS",	BUS_DIR_CTL_TO_SERVER },
+	{ BUS_MSG_CTL_SESSION,		sizeof(struct bus_ctl_session),
+	    "CTL_SESSION",	BUS_DIR_CTL_TO_CLIENT },
+	{ BUS_MSG_CTL_SPAWN,		sizeof(struct bus_ctl_spawn),
+	    "CTL_SPAWN",	BUS_DIR_CTL_TO_SERVER },
+	{ BUS_MSG_CTL_IN,		sizeof(struct bus_spawn_data),
+	    "CTL_IN",		BUS_DIR_CTL_TO_SERVER },
+	{ BUS_MSG_CTL_STOP,		sizeof(struct bus_spawn_id),
+	    "CTL_STOP",		BUS_DIR_CTL_TO_SERVER },
+	{ BUS_MSG_CTL_JOB,		sizeof(struct bus_spawn_id),
+	    "CTL_JOB",		BUS_DIR_CTL_TO_CLIENT },
+	{ BUS_MSG_CTL_OUT,		sizeof(struct bus_spawn_data),
+	    "CTL_OUT",		BUS_DIR_CTL_TO_CLIENT },
+	{ BUS_MSG_CTL_EXIT,		sizeof(struct bus_spawn_exit),
+	    "CTL_EXIT",		BUS_DIR_CTL_TO_CLIENT },
+	{ BUS_MSG_CTL_DONE,		sizeof(struct bus_ctl_done),
+	    "CTL_DONE",		BUS_DIR_CTL_TO_CLIENT },
+	{ BUS_MSG_CTL_WAITS,		0,
+	    "CTL_WAITS",	BUS_DIR_CTL_TO_SERVER },
+	{ BUS_MSG_CTL_WAIT,		sizeof(struct bus_ctl_wait),
+	    "CTL_WAIT",		BUS_DIR_CTL_TO_CLIENT },
+	{ BUS_MSG_CTL_APPROVE,		sizeof(struct bus_spawn_id),
+	    "CTL_APPROVE",	BUS_DIR_CTL_TO_SERVER },
+	{ BUS_MSG_CTL_REFUSE,		sizeof(struct bus_spawn_id),
+	    "CTL_REFUSE",	BUS_DIR_CTL_TO_SERVER },
+	{ BUS_MSG_CTL_ARG,		sizeof(struct bus_spawn_data),
+	    "CTL_ARG",		BUS_DIR_CTL_TO_SERVER },
 	{ BUS_MSG_NET_PORT_ADD,		sizeof(struct bus_net_port_add),
 	    "NET_PORT_ADD",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_PORT_DEL,		sizeof(struct bus_net_port_del),
@@ -310,6 +356,205 @@ bus_msg_validate_shm_create(const struct bus_shm_create *sc)
 	if (sc->size == 0 || sc->size > BUS_SHM_MAX_SIZE)
 		return (-1);
 	return (0);
+}
+
+int
+bus_msg_validate_spawn(const struct bus_spawn *sp)
+{
+	const char	*cmd;
+
+	if (sp == NULL)
+		return (-1);
+	cmd = (const char *)sp->cmd;
+	if (memchr(cmd, '\0', BUS_SPAWN_CMD_MAX) == NULL || cmd[0] == '\0')
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_spawn_job(const struct bus_spawn_job *sj)
+{
+	if (sj == NULL || sj->id == 0 || sj->len < 1 ||
+	    sj->len > BUS_SPAWN_ARGV_MAX || sj->argc < 1 || sj->argc > sj->len)
+		return (-1);
+	return (0);
+}
+
+/*
+ * A chunk: its id 0 or not as wanted, an fd of fd_lo..fd_hi, at least
+ * min of n bytes, and zeros past them.
+ */
+static int
+spawn_data(const struct bus_spawn_data *d, int id0, uint64_t fd_lo,
+    uint64_t fd_hi, uint64_t min)
+{
+	uint64_t	i;
+
+	if (d == NULL || (d->id == 0) != id0 || d->fd < fd_lo ||
+	    d->fd > fd_hi || d->n < min || d->n > BUS_SPAWN_CHUNK)
+		return (-1);
+	for (i = d->n; i < BUS_SPAWN_CHUNK; i++)
+		if (d->data[i] != 0)
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_spawn_arg(const struct bus_spawn_data *d)
+{
+	return (spawn_data(d, 0, 0, 0, 1));
+}
+
+int
+bus_msg_validate_ctl_arg(const struct bus_spawn_data *d)
+{
+	return (spawn_data(d, 1, 0, 0, 1));
+}
+
+int
+bus_msg_validate_spawn_in(const struct bus_spawn_data *d)
+{
+	return (spawn_data(d, 0, 0, 0, 0));
+}
+
+int
+bus_msg_validate_spawn_out(const struct bus_spawn_data *d)
+{
+	return (spawn_data(d, 0, STDOUT_FILENO, STDERR_FILENO, 1));
+}
+
+int
+bus_msg_validate_spawn_taken(const struct bus_spawn_taken *t)
+{
+	if (t == NULL || t->id == 0 || t->n < 1 || t->n > BUS_SPAWN_WINDOW)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_spawn_id(const struct bus_spawn_id *si)
+{
+	if (si == NULL || si->id == 0)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_spawn_exit(const struct bus_spawn_exit *e,
+    uint64_t flags_ok)
+{
+	if (e == NULL || e->id == 0 || (e->flags & ~(flags_ok &
+	    BUS_SPAWN_FLAGS)) != 0 || e->status > 0xffff)
+		return (-1);
+	if ((e->flags & (BUS_SPAWN_REFUSED | BUS_SPAWN_LOST)) && e->status != 0)
+		return (-1);
+	return (0);
+}
+
+/* A NUL-terminated string of 1 to len - 1 bytes, zeros after it. */
+static int
+ctl_string(const char *s, size_t len)
+{
+	const char	*nul;
+
+	if ((nul = memchr(s, '\0', len)) == NULL || nul == s)
+		return (-1);
+	for (; nul < s + len; nul++)
+		if (*nul != '\0')
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_ctl_session(const struct bus_ctl_session *cs)
+{
+	if (cs == NULL || ctl_string(cs->name, sizeof(cs->name)) != 0)
+		return (-1);
+	if (cs->kind != BUS_CTL_KIND_NONE &&
+	    cs->kind != BUS_CTL_KIND_CONTAINER && cs->kind != BUS_CTL_KIND_VM)
+		return (-1);
+	if (cs->up > 1)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_ctl_spawn(const struct bus_ctl_spawn *cs)
+{
+	if (cs == NULL || ctl_string(cs->session, sizeof(cs->session)) != 0)
+		return (-1);
+	if (cs->len < 1 || cs->len > BUS_SPAWN_ARGV_MAX || cs->argc < 1 ||
+	    cs->argc > cs->len || cs->in > 1)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_ctl_done(const struct bus_ctl_done *cd)
+{
+	if (cd == NULL || cd->code > BUS_CTL_CODE_MAX ||
+	    memchr(cd->why, '\0', sizeof(cd->why)) == NULL)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_ctl_wait(const struct bus_ctl_wait *cw)
+{
+	if (cw == NULL || cw->id == 0 || cw->pid < 1 || cw->pid > INT_MAX ||
+	    ctl_string(cw->exe, sizeof(cw->exe)) != 0)
+		return (-1);
+	return (0);
+}
+
+int
+bus_spawn_words(const char *words, size_t len, uint64_t argc)
+{
+	uint64_t	n = 0;
+	size_t		i;
+
+	if (words == NULL || len == 0 || words[len - 1] != '\0')
+		return (-1);
+	for (i = 0; i < len; i++)
+		if (words[i] == '\0')
+			n++;
+	return (n == argc ? 0 : -1);
+}
+
+/* c into cmd at *off, with room left for the NUL: 0, or -1 when full. */
+static int
+cmd_put(char *cmd, size_t *off, const char *c)
+{
+	size_t	len = strlen(c);
+
+	if (*off + len >= BUS_SPAWN_CMD_MAX)
+		return (-1);
+	memcpy(cmd + *off, c, len);
+	*off += len;
+	return (0);
+}
+
+int
+bus_spawn_cmd(char cmd[BUS_SPAWN_CMD_MAX], int argc, char *const argv[])
+{
+	const char	*p;
+	char		 c[2] = { 0, 0 };
+	size_t		 off = 0;
+	int		 i, rc = argc < 1 ? -1 : 0;
+
+	for (i = 0; rc == 0 && i < argc; i++) {
+		if (i > 0)
+			rc |= cmd_put(cmd, &off, " ");
+		rc |= cmd_put(cmd, &off, "'");
+		for (p = argv[i]; rc == 0 && *p != '\0'; p++) {
+			c[0] = *p;
+			/* '\'': the quote ends, a quote escaped, it resumes. */
+			rc |= cmd_put(cmd, &off, *p == '\'' ? "'\\''" : c);
+		}
+		rc |= cmd_put(cmd, &off, "'");
+	}
+	cmd[rc == 0 ? off : 0] = '\0';
+	return (rc);
 }
 
 static int

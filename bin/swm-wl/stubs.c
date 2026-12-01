@@ -487,6 +487,9 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 		case SWM_S_SESSION_RESUME:
 			ss->resume = (atoi(value) != 0);
 			break;
+		case SWM_S_SESSION_JOBS:
+			ss->jobs = (atoi(value) != 0);
+			break;
 		case SWM_S_SESSION_GPU:
 			if (strcasecmp(value, "none") == 0)
 				ss->gpu = SWM_SESSION_GPU_NONE;

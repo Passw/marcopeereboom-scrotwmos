@@ -1406,6 +1406,12 @@ $(B)/garbage_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ garbage_
 $(B)/garbage_session: garbage_session.c $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
 	$(cmd_cc)
 
+# A daemon that lies about a job (test_ctl.sh): the compositor drops it.
+$(B)/lying_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ lying_session.c \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+$(B)/lying_session: lying_session.c $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
+
 # A session of a bus minor of its own that sends frame buffers dom0
 # must refuse (test_dom0_globals.sh).
 $(B)/buf_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ buf_session.c \
@@ -3595,7 +3601,7 @@ check-e2e: $(E2E_TESTS)
 
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
-check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/menu_session $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/hup_probe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/menu_session $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/hup_probe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/lying_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd $(BUILDDIR)/bin/scrotwmctl/scrotwmctl
 	@$(DISPLAY_ANY) sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running two-monitor tests ==="
 	@$(DISPLAY_ANY) sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp
@@ -3625,6 +3631,13 @@ check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/menu_se
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
 		$(B)/wl_test_client
+	@echo ""
+	@echo "=== Running the control socket's tests ==="
+	@$(DISPLAY_ANY) sh test_ctl.sh \
+		$(BUILDDIR)/bin/swm-wl/swm-wl \
+		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
+		$(BUILDDIR)/bin/scrotwmctl/scrotwmctl \
+		$(B)/lying_session
 	@echo ""
 
 # X11 e2e — swm-x11 under Xvfb with real XCB clients and rendered-
@@ -4440,6 +4453,7 @@ clean:
 		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test $(B)/test_signify \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
 		$(B)/secprobe $(B)/ignore_term $(B)/hup_probe $(B)/garbage_session $(B)/linger_session \
+		$(B)/lying_session \
 		$(B)/ppm_region $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file \
 		$(B)/keys_open_disk $(B)/handoff_scan $(B)/test_vm_switch \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \

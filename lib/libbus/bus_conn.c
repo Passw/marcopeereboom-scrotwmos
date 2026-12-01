@@ -97,6 +97,27 @@ writen(const struct bus_conn *conn, const void *buf, size_t len)
 	return (0);
 }
 
+/*
+ * Whether conn's role takes a message of type (direction enforcement):
+ * a compositor-role connection only what goes to the compositor, a
+ * session-role one only what goes to the session, each end of the
+ * control socket only what goes its way; the handshake and PING every
+ * one.  So a compromised session cannot send SHUTDOWN, KEY or POINTER,
+ * and no bus message rides the control socket, nor the other way.
+ */
+static int
+conn_takes(const struct bus_conn *conn, uint64_t type)
+{
+	static const int	way[] = {
+		[BUS_ROLE_COMPOSITOR] = BUS_DIR_TO_COMPOSITOR,
+		[BUS_ROLE_SESSION] = BUS_DIR_TO_SESSION,
+		[BUS_ROLE_CTL_SERVER] = BUS_DIR_CTL_TO_SERVER,
+		[BUS_ROLE_CTL_CLIENT] = BUS_DIR_CTL_TO_CLIENT,
+	};
+
+	return ((bus_msg_direction(type) & way[conn->role]) != 0);
+}
+
 void
 bus_conn_init(struct bus_conn *conn, int fd, int role)
 {
@@ -107,10 +128,10 @@ bus_conn_init(struct bus_conn *conn, int fd, int role)
 	conn->recv_fd = -1;
 
 	/*
-	 * Role must be COMPOSITOR or SESSION.  An invalid role
-	 * silently disables direction enforcement — catch it now.
+	 * Role must be one of the four.  An invalid role would take no
+	 * message, or the wrong ones -- catch it now.
 	 */
-	if (role != BUS_ROLE_COMPOSITOR && role != BUS_ROLE_SESSION)
+	if (role < BUS_ROLE_COMPOSITOR || role > BUS_ROLE_CTL_CLIENT)
 		abort();
 	conn->role = role;
 
@@ -301,24 +322,9 @@ bus_conn_recv(struct bus_conn *conn, struct bus_msg *msg)
 			return (-1);
 	}
 
-	/*
-	 * Direction enforcement.  A compositor-role connection only
-	 * accepts messages directed to the compositor (or bidirectional).
-	 * A session-role connection only accepts messages directed to
-	 * the session.  This prevents a compromised session daemon
-	 * from sending SHUTDOWN, KEY, or POINTER.
-	 */
-	{
-		int	dir;
-
-		dir = bus_msg_direction(msg->hdr.type);
-		if (conn->role == BUS_ROLE_COMPOSITOR &&
-		    !(dir & BUS_DIR_TO_COMPOSITOR))
-			return (-1);
-		if (conn->role == BUS_ROLE_SESSION &&
-		    !(dir & BUS_DIR_TO_SESSION))
-			return (-1);
-	}
+	/* Direction enforcement (conn_takes). */
+	if (!conn_takes(conn, msg->hdr.type))
+		return (-1);
 
 	/*
 	 * Reject HELLO/HELLO_ACK after handshake.  These are
@@ -396,42 +402,48 @@ bus_conn_handshake_client(struct bus_conn *conn)
 }
 
 int
-bus_conn_handshake_server(struct bus_conn *conn)
+bus_conn_hello_answer(struct bus_conn *conn, const struct bus_msg *msg,
+    struct bus_msg *ack)
 {
-	struct bus_msg	msg;
-
-	/* Wait for HELLO. */
-	if (bus_conn_recv(conn, &msg) != 0)
-		return (-1);
-
-	if (msg.hdr.type != BUS_MSG_HELLO)
+	if (msg->hdr.type != BUS_MSG_HELLO)
 		return (-1);
 
 	/* Check endian. */
-	if (msg.u.hello.endian != BUS_ENDIAN_MAGIC)
+	if (msg->u.hello.endian != BUS_ENDIAN_MAGIC)
 		return (-1);
 
-	conn->peer_major = msg.u.hello.version_major;
-	conn->peer_minor = msg.u.hello.version_minor;
+	conn->peer_major = msg->u.hello.version_major;
+	conn->peer_minor = msg->u.hello.version_minor;
 
 	/* Major version must match. */
 	if (conn->peer_major != BUS_VERSION_MAJOR)
 		return (-1);
 
-	/* Send HELLO_ACK. */
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_HELLO_ACK;
-	msg.hdr.len = sizeof(msg.u.hello_ack);
-	msg.u.hello_ack.endian = BUS_ENDIAN_MAGIC;
-	msg.u.hello_ack.version_major = BUS_VERSION_MAJOR;
-	msg.u.hello_ack.version_minor = BUS_VERSION_MINOR;
-	msg.u.hello_ack.status = 0;
-
-	if (bus_conn_send(conn, &msg) != 0)
-		return (-1);
+	memset(ack, 0, sizeof(*ack));
+	ack->hdr.type = BUS_MSG_HELLO_ACK;
+	ack->hdr.len = sizeof(ack->u.hello_ack);
+	ack->u.hello_ack.endian = BUS_ENDIAN_MAGIC;
+	ack->u.hello_ack.version_major = BUS_VERSION_MAJOR;
+	ack->u.hello_ack.version_minor = BUS_VERSION_MINOR;
+	ack->u.hello_ack.status = 0;
 
 	conn->handshake_done = 1;
+	return (0);
+}
 
+int
+bus_conn_handshake_server(struct bus_conn *conn)
+{
+	struct bus_msg	msg, ack;
+
+	/* Wait for HELLO, send HELLO_ACK. */
+	if (bus_conn_recv(conn, &msg) != 0 ||
+	    bus_conn_hello_answer(conn, &msg, &ack) != 0)
+		return (-1);
+	if (bus_conn_send(conn, &ack) != 0) {
+		conn->handshake_done = 0;
+		return (-1);
+	}
 	return (0);
 }
 
@@ -592,17 +604,8 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 	}
 
 	/* Same post-read checks as bus_conn_recv. */
-	{
-		int	dir;
-
-		dir = bus_msg_direction(msg->hdr.type);
-		if (conn->role == BUS_ROLE_COMPOSITOR &&
-		    !(dir & BUS_DIR_TO_COMPOSITOR))
-			goto fail;
-		if (conn->role == BUS_ROLE_SESSION &&
-		    !(dir & BUS_DIR_TO_SESSION))
-			goto fail;
-	}
+	if (!conn_takes(conn, msg->hdr.type))
+		goto fail;
 
 	if (conn->handshake_done &&
 	    (msg->hdr.type == BUS_MSG_HELLO ||
@@ -768,7 +771,7 @@ recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 			 * message, but for the keymap that check would come
 			 * after the buffer was already taken and read.
 			 */
-			if (conn->role == BUS_ROLE_COMPOSITOR) {
+			if (!conn_takes(conn, BUS_MSG_KEYMAP)) {
 				conn->recv_off = 0;
 				return (-1);
 			}
@@ -856,17 +859,8 @@ complete:
 	 * direction enforcement, HELLO replay, sequence ordering.  A
 	 * keymap rejected here must not leak its heap buffer.
 	 */
-	{
-		int	dir;
-
-		dir = bus_msg_direction(msg->hdr.type);
-		if (conn->role == BUS_ROLE_COMPOSITOR &&
-		    !(dir & BUS_DIR_TO_COMPOSITOR))
-			goto reject;
-		if (conn->role == BUS_ROLE_SESSION &&
-		    !(dir & BUS_DIR_TO_SESSION))
-			goto reject;
-	}
+	if (!conn_takes(conn, msg->hdr.type))
+		goto reject;
 
 	if (conn->handshake_done &&
 	    (msg->hdr.type == BUS_MSG_HELLO ||
@@ -1056,4 +1050,11 @@ size_t
 bus_conn_queued(const struct bus_conn *conn)
 {
 	return (conn->out_len - conn->out_off);
+}
+
+int
+bus_conn_room(const struct bus_conn *conn, size_t len)
+{
+	return (bus_conn_queued(conn) + sizeof(struct bus_hdr) + len <=
+	    BUS_OUT_MAX);
 }

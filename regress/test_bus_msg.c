@@ -24,9 +24,11 @@
 #include "lib/libsession/vfio_place.h"	/* VFIO_SLOT, VFIO_FN_MAX */
 #include "tally.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "lib/libcompat/strl.h"
 
 /* Whether only the net VM, or only dev.vm, sends t (bus_msg_vm_only). */
@@ -2406,10 +2408,361 @@ test_buf_bounds(void)
 	    "release: n 1, its serial 0");
 }
 
+/*
+ * A spawn's job (minor 16): SPAWN, the keyboard's, at its one length; a
+ * job's SPAWN_JOB, its words, stdin, output, what each side took, stop
+ * and exit; each bound refused.
+ */
+static void
+test_spawn_job(void)
+{
+	struct bus_hdr		hdr;
+	struct bus_spawn	sp;
+	struct bus_spawn_job	sj;
+	struct bus_spawn_data	d;
+	struct bus_spawn_taken	t;
+	struct bus_spawn_id	si;
+	struct bus_spawn_exit	e;
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.type = BUS_MSG_SPAWN;
+	hdr.len = sizeof(struct bus_spawn);
+	tally_check(sizeof(struct bus_spawn) == 8 + BUS_SPAWN_CMD_MAX &&
+	    bus_msg_validate(&hdr, 65536) == 0,
+	    "spawn: its one length, no id");
+	hdr.len = sizeof(struct bus_spawn) + 8;
+	tally_check(bus_msg_validate(&hdr, 65536) == -1,
+	    "spawn: any other length refused");
+	tally_check(BUS_MINOR_SPAWN_JOB <= BUS_VERSION_MINOR,
+	    "spawn: the job's minor is this release's");
+
+	tally_check(bus_msg_validate_spawn(NULL) == -1, "spawn: NULL");
+	memset(&sp, 0, sizeof(sp));
+	tally_check(bus_msg_validate_spawn(&sp) == -1,
+	    "spawn: an empty command refused");
+	memset(sp.cmd, 'a', sizeof(sp.cmd));
+	tally_check(bus_msg_validate_spawn(&sp) == -1,
+	    "spawn: a command with no NUL refused");
+	((char *)sp.cmd)[BUS_SPAWN_CMD_MAX - 1] = '\0';
+	tally_check(bus_msg_validate_spawn(&sp) == 0,
+	    "spawn: a command of 255 bytes");
+
+	tally_check(bus_msg_validate_spawn_job(NULL) == -1, "spawn job: NULL");
+	memset(&sj, 0, sizeof(sj));
+	sj.id = 3;
+	sj.argc = 2;
+	sj.len = 9;
+	tally_check(bus_msg_validate_spawn_job(&sj) == 0,
+	    "spawn job: 2 words, 9 bytes");
+	sj.len = BUS_SPAWN_ARGV_MAX;
+	tally_check(bus_msg_validate_spawn_job(&sj) == 0,
+	    "spawn job: BUS_SPAWN_ARGV_MAX bytes");
+	sj.len = BUS_SPAWN_ARGV_MAX + 1;
+	tally_check(bus_msg_validate_spawn_job(&sj) == -1,
+	    "spawn job: past BUS_SPAWN_ARGV_MAX refused");
+	sj.len = 1;
+	tally_check(bus_msg_validate_spawn_job(&sj) == -1,
+	    "spawn job: more words than bytes refused");
+	sj.argc = 0;
+	tally_check(bus_msg_validate_spawn_job(&sj) == -1,
+	    "spawn job: no words refused");
+	sj.argc = 1;
+	sj.len = 0;
+	tally_check(bus_msg_validate_spawn_job(&sj) == -1,
+	    "spawn job: no bytes refused");
+	sj.len = 1;
+	sj.id = 0;
+	tally_check(bus_msg_validate_spawn_job(&sj) == -1,
+	    "spawn job: id 0 refused");
+
+	memset(&d, 0, sizeof(d));
+	d.id = 7;
+	tally_check(bus_msg_validate_spawn_in(&d) == 0,
+	    "spawn in: n 0, the end of stdin");
+	tally_check(bus_msg_validate_spawn_out(&d) == -1 &&
+	    bus_msg_validate_spawn_arg(&d) == -1,
+	    "spawn out, arg: n 0 refused");
+	d.n = BUS_SPAWN_CHUNK;
+	memset(d.data, 'x', sizeof(d.data));
+	tally_check(bus_msg_validate_spawn_in(&d) == 0 &&
+	    bus_msg_validate_spawn_arg(&d) == 0,
+	    "spawn in, arg: a whole chunk, fd 0");
+	tally_check(bus_msg_validate_spawn_out(&d) == -1,
+	    "spawn out: fd 0 refused");
+	d.fd = STDOUT_FILENO;
+	tally_check(bus_msg_validate_spawn_out(&d) == 0 &&
+	    bus_msg_validate_spawn_in(&d) == -1 &&
+	    bus_msg_validate_spawn_arg(&d) == -1,
+	    "spawn out: stdout; in and arg refuse an fd");
+	d.fd = STDERR_FILENO;
+	tally_check(bus_msg_validate_spawn_out(&d) == 0,
+	    "spawn out: stderr");
+	d.fd = 3;
+	tally_check(bus_msg_validate_spawn_out(&d) == -1,
+	    "spawn out: fd 3 refused");
+	d.fd = STDOUT_FILENO;
+	d.n = BUS_SPAWN_CHUNK + 1;
+	tally_check(bus_msg_validate_spawn_out(&d) == -1,
+	    "spawn out: past the chunk refused");
+	d.n = 3;
+	tally_check(bus_msg_validate_spawn_out(&d) == -1,
+	    "spawn out: bytes past n refused");
+	memset(d.data + 3, 0, sizeof(d.data) - 3);
+	tally_check(bus_msg_validate_spawn_out(&d) == 0,
+	    "spawn out: n 3, zeros past it");
+	d.fd = 0;
+	tally_check(bus_msg_validate_ctl_arg(&d) == -1,
+	    "ctl arg: an id refused");
+	d.id = 0;
+	tally_check(bus_msg_validate_spawn_in(&d) == -1 &&
+	    bus_msg_validate_spawn_arg(&d) == -1,
+	    "spawn in, arg: id 0 refused");
+	tally_check(bus_msg_validate_ctl_arg(&d) == 0,
+	    "ctl arg: id 0, its job not given yet");
+	tally_check(bus_msg_validate_spawn_in(NULL) == -1 &&
+	    bus_msg_validate_spawn_out(NULL) == -1 &&
+	    bus_msg_validate_spawn_arg(NULL) == -1 &&
+	    bus_msg_validate_ctl_arg(NULL) == -1, "spawn in, out, arg: NULL");
+
+	tally_check(bus_msg_validate_spawn_taken(NULL) == -1,
+	    "spawn taken: NULL");
+	t.id = 5;
+	t.n = BUS_SPAWN_WINDOW;
+	tally_check(bus_msg_validate_spawn_taken(&t) == 0,
+	    "spawn taken: a whole window");
+	t.n = BUS_SPAWN_WINDOW + 1;
+	tally_check(bus_msg_validate_spawn_taken(&t) == -1,
+	    "spawn taken: past the window refused");
+	t.n = 0;
+	tally_check(bus_msg_validate_spawn_taken(&t) == -1,
+	    "spawn taken: n 0 refused");
+	t.n = 1;
+	t.id = 0;
+	tally_check(bus_msg_validate_spawn_taken(&t) == -1,
+	    "spawn taken: id 0 refused");
+
+	tally_check(bus_msg_validate_spawn_id(NULL) == -1, "spawn stop: NULL");
+	si.id = 0;
+	tally_check(bus_msg_validate_spawn_id(&si) == -1,
+	    "spawn stop: id 0 refused");
+	si.id = 1;
+	tally_check(bus_msg_validate_spawn_id(&si) == 0,
+	    "spawn stop: id 1");
+
+	memset(&e, 0, sizeof(e));
+	e.id = 9;
+	e.status = 0x8b;	/* SIGSEGV, core */
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_REFUSED) == 0,
+	    "spawn exit: a wait status");
+	e.status = 0x10000;
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_REFUSED) == -1,
+	    "spawn exit: a status past 16 bits refused");
+	e.status = 0;
+	e.flags = BUS_SPAWN_REFUSED;
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_REFUSED) == 0,
+	    "spawn exit: refused, no status");
+	e.status = 1;
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_REFUSED) == -1,
+	    "spawn exit: refused with a status refused");
+	e.status = 0;
+	e.flags = BUS_SPAWN_LOST;
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_REFUSED) == -1,
+	    "spawn exit: a session that says LOST refused");
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_FLAGS) == 0,
+	    "spawn exit: the compositor's LOST to its client");
+	e.flags = 0x4;
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_FLAGS) == -1,
+	    "spawn exit: an unknown flag refused");
+	e.flags = 0;
+	e.id = 0;
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_FLAGS) == -1,
+	    "spawn exit: id 0 refused");
+	tally_check(bus_msg_validate_spawn_exit(NULL, BUS_SPAWN_FLAGS) == -1,
+	    "spawn exit: NULL");
+
+	tally_check(bus_msg_direction(BUS_MSG_SPAWN_IN) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SPAWN_JOB) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SPAWN_ARG) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SPAWN_OUT_TAKEN) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SPAWN_STOP) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_SPAWN_OUT) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_SPAWN_IN_TAKEN) ==
+	    BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_SPAWN_EXIT) == BUS_DIR_TO_COMPOSITOR,
+	    "spawn: each job message's direction");
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_SPAWN_EXIT),
+	    "SPAWN_EXIT") == 0, "spawn: SPAWN_EXIT by name");
+}
+
+/*
+ * The control socket's messages: a session's row, a spawn and its
+ * words, the quoting into a session's command, a request's end;
+ * each bound refused, and none of them a bus message.
+ */
+static void
+test_ctl_records(void)
+{
+	struct bus_ctl_session	cs;
+	struct bus_ctl_spawn	sp;
+	struct bus_ctl_done	cd;
+	struct bus_ctl_wait	cw;
+	char			 cmd[BUS_SPAWN_CMD_MAX], big[300];
+	char			*av[2];
+
+	tally_check(bus_msg_validate_ctl_session(NULL) == -1,
+	    "ctl session: NULL");
+	memset(&cs, 0, sizeof(cs));
+	tally_check(bus_msg_validate_ctl_session(&cs) == -1,
+	    "ctl session: no name refused");
+	memset(cs.name, 'n', sizeof(cs.name));
+	tally_check(bus_msg_validate_ctl_session(&cs) == -1,
+	    "ctl session: a name with no NUL refused");
+	memset(&cs, 0, sizeof(cs));
+	strlcpy(cs.name, "host", sizeof(cs.name));
+	cs.kind = BUS_CTL_KIND_NONE;
+	tally_check(bus_msg_validate_ctl_session(&cs) == 0,
+	    "ctl session: host, no kind, down");
+	strlcpy(cs.name, "dev-a", sizeof(cs.name));
+	cs.kind = BUS_CTL_KIND_VM;
+	cs.up = 1;
+	tally_check(bus_msg_validate_ctl_session(&cs) == 0,
+	    "ctl session: dev-a, a VM, up");
+	cs.kind = 3;
+	tally_check(bus_msg_validate_ctl_session(&cs) == -1,
+	    "ctl session: an unknown kind refused");
+	cs.kind = BUS_CTL_KIND_CONTAINER;
+	cs.up = 2;
+	tally_check(bus_msg_validate_ctl_session(&cs) == -1,
+	    "ctl session: up past 1 refused");
+	cs.up = 0;
+	cs.name[10] = 'x';
+	tally_check(bus_msg_validate_ctl_session(&cs) == -1,
+	    "ctl session: bytes past the name refused");
+
+	memset(&sp, 0, sizeof(sp));
+	strlcpy(sp.session, "dev-a", sizeof(sp.session));
+	sp.argc = 3;
+	sp.len = 15;
+	sp.in = 1;
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == 0,
+	    "ctl spawn: three words, 15 bytes, stdin");
+	sp.in = 2;
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == -1,
+	    "ctl spawn: in past 1 refused");
+	sp.in = 0;
+	sp.argc = 0;
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == -1,
+	    "ctl spawn: argc 0 refused");
+	sp.argc = 16;
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == -1,
+	    "ctl spawn: more words than bytes refused");
+	sp.argc = 1;
+	sp.len = BUS_SPAWN_ARGV_MAX + 1;
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == -1,
+	    "ctl spawn: past BUS_SPAWN_ARGV_MAX refused");
+	sp.len = 0;
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == -1,
+	    "ctl spawn: no bytes refused");
+	sp.len = 1;
+	memset(sp.session, 0, sizeof(sp.session));
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == -1,
+	    "ctl spawn: no session refused");
+	tally_check(bus_msg_validate_ctl_spawn(NULL) == -1,
+	    "ctl spawn: NULL");
+
+	tally_check(bus_spawn_words("agent\0-p\0it's\0", 14, 3) == 0,
+	    "spawn words: three");
+	tally_check(bus_spawn_words("a\0\0b\0", 5, 3) == 0,
+	    "spawn words: an empty word among them");
+	tally_check(bus_spawn_words("agent\0-p\0it's\0", 14, 2) == -1 &&
+	    bus_spawn_words("agent\0-p\0it's\0", 14, 4) == -1,
+	    "spawn words: an argc not theirs refused");
+	tally_check(bus_spawn_words("agent\0-p", 8, 2) == -1,
+	    "spawn words: a last word with no NUL refused");
+	tally_check(bus_spawn_words(NULL, 1, 1) == -1 &&
+	    bus_spawn_words("", 0, 0) == -1, "spawn words: none refused");
+	memset(big, 'b', sizeof(big) - 1);
+	big[sizeof(big) - 1] = '\0';
+
+	av[0] = (char *)"echo";
+	av[1] = (char *)"it's $HOME";
+	tally_check(bus_spawn_cmd(cmd, 2, av) == 0 &&
+	    strcmp(cmd, "'echo' 'it'\\''s $HOME'") == 0,
+	    "spawn cmd: each word quoted, a quote inside escaped");
+	av[1] = big;
+	tally_check(bus_spawn_cmd(cmd, 2, av) == -1 && cmd[0] == '\0',
+	    "spawn cmd: past BUS_SPAWN_CMD_MAX refused, no command");
+	memset(big, 'c', BUS_SPAWN_CMD_MAX - 3);
+	big[BUS_SPAWN_CMD_MAX - 3] = '\0';
+	av[0] = big;
+	tally_check(bus_spawn_cmd(cmd, 1, av) == 0 &&
+	    strlen(cmd) == BUS_SPAWN_CMD_MAX - 1,
+	    "spawn cmd: 255 bytes quoted fit");
+	big[BUS_SPAWN_CMD_MAX - 3] = 'c';
+	big[BUS_SPAWN_CMD_MAX - 2] = '\0';
+	tally_check(bus_spawn_cmd(cmd, 1, av) == -1,
+	    "spawn cmd: 256 bytes quoted do not");
+	tally_check(bus_spawn_cmd(cmd, 0, av) == -1,
+	    "spawn cmd: no words refused");
+
+	tally_check(bus_msg_validate_ctl_done(NULL) == -1, "ctl done: NULL");
+	memset(&cd, 0, sizeof(cd));
+	tally_check(bus_msg_validate_ctl_done(&cd) == 0, "ctl done: ok");
+	cd.code = BUS_CTL_CODE_MAX + 1;
+	tally_check(bus_msg_validate_ctl_done(&cd) == -1,
+	    "ctl done: an unknown code refused");
+	cd.code = BUS_CTL_ENOJOB;
+	memset(cd.why, 'w', sizeof(cd.why));
+	tally_check(bus_msg_validate_ctl_done(&cd) == -1,
+	    "ctl done: a line with no NUL refused");
+
+	tally_check(bus_msg_validate_ctl_wait(NULL) == -1, "ctl wait: NULL");
+	memset(&cw, 0, sizeof(cw));
+	cw.id = 1;
+	cw.pid = 42;
+	(void)strlcpy(cw.exe, "/usr/bin/scrotwmctl", sizeof(cw.exe));
+	tally_check(bus_msg_validate_ctl_wait(&cw) == 0, "ctl wait: ok");
+	cw.id = 0;
+	tally_check(bus_msg_validate_ctl_wait(&cw) == -1,
+	    "ctl wait: client 0 refused");
+	cw.id = 1;
+	cw.pid = 0;
+	tally_check(bus_msg_validate_ctl_wait(&cw) == -1,
+	    "ctl wait: pid 0 refused");
+	cw.pid = (uint64_t)INT_MAX + 1;
+	tally_check(bus_msg_validate_ctl_wait(&cw) == -1,
+	    "ctl wait: a pid past INT_MAX refused");
+	cw.pid = 42;
+	cw.exe[sizeof(cw.exe) - 1] = 'x';
+	tally_check(bus_msg_validate_ctl_wait(&cw) == -1,
+	    "ctl wait: a byte after the program's NUL refused");
+	memset(cw.exe, 0, sizeof(cw.exe));
+	tally_check(bus_msg_validate_ctl_wait(&cw) == -1,
+	    "ctl wait: no program refused");
+	tally_check(bus_msg_direction(BUS_MSG_CTL_APPROVE) ==
+	    BUS_DIR_CTL_TO_SERVER && bus_msg_direction(BUS_MSG_CTL_REFUSE) ==
+	    BUS_DIR_CTL_TO_SERVER && bus_msg_direction(BUS_MSG_CTL_WAITS) ==
+	    BUS_DIR_CTL_TO_SERVER && bus_msg_direction(BUS_MSG_CTL_WAIT) ==
+	    BUS_DIR_CTL_TO_CLIENT, "ctl: the approval's messages, each way");
+
+	tally_check(bus_msg_direction(BUS_MSG_CTL_SPAWN) ==
+	    BUS_DIR_CTL_TO_SERVER &&
+	    bus_msg_direction(BUS_MSG_CTL_EXIT) == BUS_DIR_CTL_TO_CLIENT &&
+	    !(bus_msg_direction(BUS_MSG_CTL_SPAWN) & (BUS_DIR_TO_SESSION |
+	    BUS_DIR_TO_COMPOSITOR)) &&
+	    !(bus_msg_direction(BUS_MSG_SPAWN) & (BUS_DIR_CTL_TO_SERVER |
+	    BUS_DIR_CTL_TO_CLIENT)),
+	    "ctl: no control message is a bus message, nor the other way");
+	tally_check((bus_msg_direction(BUS_MSG_HELLO) &
+	    BUS_DIR_CTL_TO_SERVER) && (bus_msg_direction(BUS_MSG_HELLO_ACK) &
+	    BUS_DIR_CTL_TO_CLIENT),
+	    "ctl: the handshake goes on the control socket");
+}
+
 int
 main(void)
 {
-	tally_plan(427);
+	tally_plan(515);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2444,7 +2797,8 @@ main(void)
 	test_scene();
 	test_scene_bounds();
 	test_buf_bounds();
-
+	test_spawn_job();
+	test_ctl_records();
 
 	return (tally_done());
 }

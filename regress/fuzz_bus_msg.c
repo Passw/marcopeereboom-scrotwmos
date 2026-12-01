@@ -307,6 +307,34 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 		    msg.u.net_time.op != BUS_NET_TIME_STEP)
 			abort();
 		break;
+	case BUS_MSG_SPAWN_OUT:
+		/* A session's, untrusted: n bytes, zeros past them. */
+		if (bus_msg_validate_spawn_out(&msg.u.spawn_out) == 0) {
+			if (msg.u.spawn_out.id == 0 || msg.u.spawn_out.n == 0 ||
+			    msg.u.spawn_out.n > BUS_SPAWN_CHUNK ||
+			    (msg.u.spawn_out.fd != 1 &&
+			    msg.u.spawn_out.fd != 2))
+				abort();
+			for (i = msg.u.spawn_out.n; i < BUS_SPAWN_CHUNK; i++)
+				if (msg.u.spawn_out.data[i] != 0)
+					abort();
+		}
+		break;
+	case BUS_MSG_SPAWN_IN_TAKEN:
+		if (bus_msg_validate_spawn_taken(&msg.u.spawn_in_taken) == 0 &&
+		    (msg.u.spawn_in_taken.id == 0 ||
+		    msg.u.spawn_in_taken.n == 0 ||
+		    msg.u.spawn_in_taken.n > BUS_SPAWN_WINDOW))
+			abort();
+		break;
+	case BUS_MSG_SPAWN_EXIT:
+		if (bus_msg_validate_spawn_exit(&msg.u.spawn_exit,
+		    BUS_SPAWN_REFUSED) == 0 && (msg.u.spawn_exit.id == 0 ||
+		    msg.u.spawn_exit.status > 0xffff ||
+		    (msg.u.spawn_exit.flags & ~(uint64_t)BUS_SPAWN_REFUSED) ||
+		    (msg.u.spawn_exit.flags && msg.u.spawn_exit.status)))
+			abort();
+		break;
 	case BUS_MSG_NET_UPLINK:
 		if (bus_msg_validate_net_uplink(&msg.u.net_uplink) == 0 &&
 		    msg.u.net_uplink.state != BUS_NET_UPLINK_NONE &&
