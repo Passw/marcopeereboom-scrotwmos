@@ -1,0 +1,307 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 13 2026 $
+.Dt SCROTWMOS-DOM0 7
+.Os
+.Sh NAME
+.Nm scrotwmos-dom0
+.Nd the scrotwmos appliance
+.Sh DESCRIPTION
+The appliance is scrotwmos as the whole operating system of a box.
+Its host, dom0, runs the compositor and nothing else.
+Everything you use runs in a session of a world.
+.Xr swmtool 8
+installs it from the install stick.
+.Ss The boot
+The firmware starts
+.Xr swmstub 8
+from the boot partition.
+It asks for a username and the password.
+The username picks the world and its slot; there is no boot menu.
+After three wrong tries, the loader halts until a power cycle.
+It then checks the boot image against the release key and starts the
+dom0 kernel with
+.Xr swm-wl 1
+as its first process.
+The world opens on workspace 1.
+.Pp
+An A/B world has two usernames, one for each slot.
+Both open the same world; only the boot image differs.
+An update puts the new release in slot A and the previous one in slot B.
+The rescue world and a decoy world have one username each.
+Nothing at the prompt tells a decoy's username from another.
+.Pp
+TOTP codes are optional: two entries on a phone, enrolled at install or
+with
+.Cm swmtool totp on
+from the install stick.
+.Cm swmtool totp off
+there turns them off.
+With codes on, the loader shows a loader code first.
+If it is not the code on the phone, the loader is not ours.
+Then it asks for a login code, before the username.
+The TPM seals the two secrets to the loader.
+The codes are the box's, the same for every world, the decoy too.
+.Xr swmtool 8
+has the details.
+.Ss What dom0 runs
+dom0 holds three programs:
+.Xr swm-wl 1 ,
+.Xr swm-vmm 8 ,
+and
+.Xr vmm-gfx 8 .
+Its build refuses a fourth.
+There are no daemons, no shell, and no login.
+.Xr swm-wl 1
+forks the root monitor, which stays root, and the compositor, which
+runs as
+.Li _swm .
+A seccomp filter refuses the compositor every exec.
+What it can write is mounted noexec.
+The root monitor starts the sessions, opens the disks, and serves the
+seat.
+.Xr swm-vmm 8
+runs each VM.
+.Xr vmm-gfx 8
+runs a VM's GPU commands on the host GPU.
+A crash of the compositor restarts the box.
+.Ss Worlds and sessions
+A world is an encrypted desktop with its own master key.
+Worlds never talk to one another.
+A box holds up to eight worlds, of three kinds, and eight usernames in
+all.
+An A/B world is the everyday one.
+The rescue world is root in a container with the repair tools, alone on
+the box.
+A decoy world always runs as a VM, reaches the internet only, and takes
+no points.
+.Pp
+Each world has its default session; an A/B world has up to four more,
+on workspaces of their own.
+Sessions work as
+.Xr scrotwmos 7
+says.
+The sessions of a world can share one directory,
+.Pa /share .
+The bar shows the username, the session, and the workspace, such as
+.Ql alice:default:1 .
+.Xr scrotwmos.conf 5
+describes the sessions;
+.Cm swmtool session
+and
+.Cm swmtool world
+change them.
+.Ss The network
+dom0 has no network card driver, PCI or USB.
+The net VM takes the cards whole, by their IOMMU group.
+It runs DHCP, Wi-Fi, the router, NAT, the firewall, and
+.Xr swm-ntp 8 .
+dom0 takes only the time from it.
+Each session reaches what its
+.Ic session_net
+allows: the internet, the LAN, both, or nothing.
+F5 shows the uplink and joins Wi-Fi.
+F9 approves a card or measures one that the release did not.
+The rescue world has no net VM, and so no network.
+.Ss The disk
+The disk holds the boot partition, labeled
+.Li ESP ;
+an optional encrypted swap partition;
+.Li swmdata ;
+and last, the ESP's twin, which every change to the ESP is copied to.
+The ESP holds the loader,
+.Pa keys.wrap ,
+and sealed files with hashed names: each slot's boot image and
+configuration, each world's keys, and the firmware.
+.Pa keys.wrap
+has one entry for each username.
+An entry opens its world's master key with that username's password.
+swmdata is LUKS2 with XFS.
+It holds each world's images: roots, homes, the share, and the VM
+kernels.
+Each image is encrypted again under a key that only its world's master
+key opens.
+dom0 opens only the swmdata on the disk it booted from.
+.Ss Points and backups
+Each hour the home changed, the root monitor takes a point: the home as
+it was at that hour.
+It keeps every point of the last day, one a day for a week, and one a
+week for two years.
+It takes none under 5% free and deletes them all under 1%.
+A VM's disk is frozen while its point is taken, when its guest answers.
+F11 turns points on or off, mounts any of them read-only at
+.Pa /points/ Ns Ar hour
+in the session, and browses one.
+.Pp
+A backup place is a USB disk, an NFS export, or an SMB share.
+The world copies each new point there while it can reach the place.
+The copies are encrypted.
+ttvm, which runs
+.Xr swm-tt 8 ,
+holds no key to them.
+F11 makes a place on a USB disk.
+In rescue,
+.Cm swmtool points
+lists the points,
+.Cm swmtool open \-\-point
+opens one, and
+.Cm swmtool place
+lists and opens the copies at a place.
+.Pp
+The place also keeps the world's file, sealed under the place's key
+and under the world's recovery phrase,
+.Cm swmtool place phrase .
+On a new box,
+.Cm swmtool place world
+makes a new install's world the dead box's again, by its password or
+the phrase, and
+.Cm swmtool place restore
+puts each copy back.
+.Cm swmtool esp restore
+makes a dead ESP again from its twin.
+.Ss Updates
+Updates run from the rescue world or from the stick.
+.Cm swmtool update\-boot
+writes a new release: slot A gets it, and slot B gets what A had.
+It refuses an older release.
+.Cm swmtool update\-root
+updates the packages of the world's roots and its VM kernels.
+On the stick, the task
+.Cm update
+does both.
+.Cm swmtool firmware refresh
+fetches the firmware for new hardware.
+Update every world, the decoy too.
+A change takes effect at the world's next boot.
+.Ss The lock
+.Cm MOD+Shift+Delete
+locks the screen, and so does F10.
+On a keyboard with no Delete key, Delete is Fn+Backspace.
+Sleep and a closed lid lock first.
+The lock shows the hostname, how many alerts wait, and the world's
+mark.
+The mark is
+.Ql WORLD:
+and two words in one color.
+It comes from the world's key, so no program knows it.
+Learn it.
+A prompt that does not show your world's mark is not dom0's.
+Press
+.Cm MOD+Shift+Delete :
+the real lock comes up over it.
+The root monitor checks the password.
+If the compositor loses its link to the root monitor, the lock says
+.Dq MONITOR LOST: UNLOCK UNAVAILABLE ;
+power off and on.
+After a wrong password, the next try waits 1 second.
+The wait doubles up to 60 seconds.
+Under the lock, only F10 opens.
+.Ss The tabs
+dom0 has no shell, so the compositor draws tabs over the focused output.
+.Cm MOD+F1
+to
+.Cm MOD+F12
+open them, and Esc closes them.
+.Bl -tag -width "F12 settingsX" -compact
+.It F1 help
+the bindings, a tutorial, and the release
+.It F2 top
+each session's CPU, GPU, memory, and tasks; end a session
+.It F3 log
+this boot's log, and earlier boots'
+.It F4 alerts
+the alerts waiting and seen, each taken apart
+.It F5 network
+the uplink, Wi-Fi, and the net VM
+.It F6 disks
+the disks, the mounts, and each session's images
+.It F7 usb
+the input and USB devices and the outputs; let a new device in
+.It F8 machine
+CPU, memory, battery, sensors, and power
+.It F9 iommu
+the IOMMU, each device by group; approve a card or a ROM
+.It F10 power
+lock, sleep, reboot, and power off
+.It F11 backups
+points and the backup place
+.It F12 settings
+the pointer and the keyboard
+.El
+.Pp
+Another
+.Cm MOD+Fn
+switches tabs.
+A tab that a real keyboard opened belongs to that keyboard: a program cannot
+close it, switch it, or press its keys.
+These take a real keyboard: the end of a session, every key of F5 and
+F7, an approval on F9, Enter on F10, and the actions of F11 and F12.
+Each tab shows its keys on its bottom line.
+.Ss When something breaks
+An alert is a band across the top of every output, with a code.
+.Xr scrotwmos 7
+lists every code and what to do.
+.Pp
+If slot A does not boot, boot slot B's username.
+If a world does not open, boot the rescue world and use
+.Xr swmtool 8 .
+The rescue world still asks for a world's password before it opens that
+world.
+.Pp
+If the rescue world does not boot either, boot the install stick.
+Its task
+.Cm update
+writes the release and the loader again and updates the roots.
+Ctrl-C at a question leaves a shell.
+.Cm swmtool unlock
+then opens swmdata for the other commands.
+If the ESP is dead,
+.Cm swmtool esp restore
+on the stick makes it again from its twin.
+.Pp
+A lost password cannot be recovered on the box: nothing else opens its
+world there.
+A dead box needs the world's backup place and the password.
+A lost password needs the backup place and the recovery phrase.
+.Cm swmtool place world
+brings the world back on a new install, as
+.Xr swmtool 8
+shows.
+.Sh FILES
+.Bl -tag -width "/etc/scrotwmos/dom0.confXX" -compact
+.It Pa /etc/scrotwmos/dom0.conf
+the world's configuration, sealed on the ESP
+.It Pa /swmdata
+the encrypted data partition, mounted by the root monitor
+.It Pa /share
+the world's shared directory, in each session that joins it
+.It Pa /points/ Ns Ar hour
+each point that F11 mounted, in the session, by its UTC hour
+.El
+.Sh SEE ALSO
+.Xr swm-wl 1 ,
+.Xr scrotwmos.conf 5 ,
+.Xr swmtool-answer 5 ,
+.Xr scrotwmos 7 ,
+.Xr scrotwmos-byol 7 ,
+.Xr scrotwmd 8 ,
+.Xr swm-ntp 8 ,
+.Xr swm-tt 8 ,
+.Xr swm-vmm 8 ,
+.Xr swmstub 8 ,
+.Xr swmtool 8 ,
+.Xr vmm-gfx 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

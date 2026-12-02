@@ -1,0 +1,303 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 20 2026 $
+.Dt TT 8
+.Os
+.Sh NAME
+.Nm tt
+.Nd byol's time travel with no daemon
+.Sh SYNOPSIS
+.Nm tt
+.Cm status | on | off | take | delete | copy
+.Nm tt
+.Cm mount | umount
+.Ar hour
+.Nm tt
+.Cm back
+.Ar hour | Cm undo
+.Nm tt
+.Cm place
+.Ar dir
+.Sh DESCRIPTION
+.Nm
+does the time travel commands of
+.Xr ttd 8
+in its own process, with no daemon and no VM.
+Each run does its command and the jobs that the command starts, to
+their end, then exits.
+.Nm
+runs as root, on a byol whose root is the store's image,
+.Pa /swmdata/images/root.img .
+.Pp
+One writer at a time:
+.Nm
+refuses while
+.Xr ttd 8
+answers on
+.Pa /run/ttd.sock ,
+and while another
+.Nm
+or
+.Xr ttd 8
+holds
+.Pa /run/tt.lock .
+While
+.Xr ttd 8
+runs,
+.Cm swmtool tt
+is the way in; see
+.Xr swmtool 8 .
+.Pp
+A run takes no point and makes no copy that its command does not ask
+for.
+Only
+.Cm copy
+and
+.Cm place
+take the hourly point and make a copy.
+.Pp
+An
+.Ar hour
+is
+.Ar YYYYMMDD Ns Li T Ns Ar HH Ns Li Z ,
+in UTC.
+Each command answers in lines on the standard output.
+A refusal's last line starts
+.Li refused:\& .
+.Ss Commands
+.Bl -tag -width Ds
+.It Cm status
+Show time travel on or off, the store's size and free space, and each
+point's hour and size.
+Then show the place: its kind, its disk or address, its newest copy and
+its age, its state, its last job's end, and its free space.
+With no place, show the USB disks the box admits.
+.It Cm on | off
+Turn time travel on or off.
+On takes no point; the next
+.Cm copy ,
+or
+.Xr ttd 8 ,
+takes it.
+Off deletes every point, when no point is mounted and no job runs.
+.It Cm take
+Take a point of this hour now.
+When no point of this hour is there at the end,
+.Nm
+writes
+.Li failed: no point of this hour
+and exits 1.
+.It Cm delete
+Delete every point.
+With no points, the command is refused.
+.It Cm copy
+Do the hourly pass of
+.Xr ttd 8 :
+take this hour's point, then make a copy to the place, then show the
+status.
+A place gets one copy an hour.
+The byol installs no
+.Xr cron 8 ;
+a cron that the user adds can run it each hour.
+.It Cm mount Ar hour
+Mount the point of
+.Ar hour
+read\-only at
+.Pa /points/ Ns Ar hour .
+The point stays mounted after
+.Nm
+exits.
+.It Cm umount Ar hour
+Unmount
+.Pa /points/ Ns Ar hour ,
+which an earlier run mounted, and remove its directory.
+.It Cm back Ar hour
+Make the point of
+.Ar hour
+the root that the next boot boots.
+The root now is kept as
+.Pa root.prev.img .
+Then
+.Nm
+runs
+.Cm swmtool store kernels ,
+which puts the staged root's kernels on the ESP.
+When that fails,
+.Nm
+exits 1.
+.It Cm back undo
+Make the root before the last rollback,
+.Pa root.prev.img ,
+the root that the next boot boots, and put its kernels on the ESP.
+.It Cm place Ar dir
+Make the directory
+.Ar dir
+the root's backup place, then make its first copy, then show the
+status.
+.Ar dir
+is an absolute path to a directory that the user mounted:
+XFS, ext4, btrfs, FAT or exFAT on a disk, an NFS export, or an SMB share.
+FUSE is refused.
+.Nm
+does not mount it.
+The directory must be the root of the mount, as the user mounted it.
+A directory that is not a mount's root is not mounted: the place is
+absent, no copy is made, and the points go on.
+.Pp
+A place is refused when:
+.Bl -bullet -compact
+.It
+a directory on its path is not owned by root, or is writable by its
+group or by others;
+.It
+others can read its session's directory: a file system that shows its
+mount's modes, as cifs does, must be mounted with
+.Cm dir_mode=0700,file_mode=0600 ;
+.It
+its session's directory is not root's: an NFS export must be
+.Cm no_root_squash ;
+.It
+a symbolic link, or a name that is not a directory, is on its path;
+.It
+its file system is not XFS, ext4, btrfs, FAT, exFAT, NFS or SMB;
+.It
+it is on the disk that holds the root and its store, or its disk is
+not found.
+.El
+.Pp
+The copies are ciphertext: the root's image is LUKS2.
+.El
+.Ss Secrets
+.Cm place
+reads its secrets from the standard input, one line each:
+.Bl -enum -compact
+.It
+the place's password, the one that a restore asks for;
+.It
+on a terminal, the same password again.
+.El
+.Pp
+On a terminal,
+.Nm
+shows a prompt and turns the echo off.
+A signal at a prompt turns the echo on, and
+.Nm
+exits 1.
+The place's password is 1 to 128 printable ASCII characters, which a
+restore's console can type.
+An empty line, a line longer than 128 bytes, a NUL, or two passwords
+that are not the same are refused.
+.Sh FILES
+.Bl -tag -width "/swmdata/images/root.next.imgXX" -compact
+.It Pa /run/tt.lock
+the one writer's lock
+.It Pa /run/ttd.sock
+.Xr ttd 8 Ns 's
+socket; when it answers,
+.Nm
+refuses
+.It Pa /swmdata/images/root.img
+the root's image
+.It Pa /swmdata/images/root.next.img
+a rollback that the next boot takes
+.It Pa /swmdata/images/root.prev.img
+the root before the last rollback
+.It Pa /swmdata/images/tt/
+the points and the record
+.It Pa /points/ Ns Ar hour
+a point mounted read\-only
+.It Pa /usr/local/bin/swmtool
+what
+.Cm back
+runs
+.El
+.Sh SIGNALS
+.Bl -tag -width "SIGTERMXX" -compact
+.It Dv SIGINT , SIGTERM
+Start no new point or copy.
+Give a running job 10 seconds to end, stop it, then exit.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The command and its jobs are done.
+.It 1
+The command is refused or failed:
+.Nm
+is not root, the root is not a store's image, a place job failed,
+.Cm take
+made no point, or
+.Cm back
+put no kernels on the ESP.
+.It 2
+A usage error.
+.It 3
+.Xr ttd 8
+runs, or another
+.Nm
+holds
+.Pa /run/tt.lock .
+.El
+.Sh EXAMPLES
+Mount an NFS export, make it the place, and make its first copy:
+.Bd -literal -offset indent
+# mount -t nfs 192.0.2.10:/tt /mnt/tt
+# tt place /mnt/tt
+.Ed
+.Pp
+Take the hourly point and a copy each hour, from root's crontab in a
+cron that the user adds:
+.Bd -literal -offset indent
+0 * * * * /usr/local/bin/tt copy
+.Ed
+.Pp
+Mount a point, read it, and unmount it:
+.Bd -literal -offset indent
+# tt mount 20261120T09Z
+# ls /points/20261120T09Z
+# tt umount 20261120T09Z
+.Ed
+.Sh SEE ALSO
+.Xr scrotwmos-byol 7 ,
+.Xr swmtool 8 ,
+.Xr ttd 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us
+.Sh SECURITY CONSIDERATIONS
+The place is a directory that the user mounted, read on the box.
+The kernel that holds the root's key parses the place's file system,
+and a root child process of
+.Nm
+serves the place.
+A bad place that finds a bug in that parse can read the key.
+Mount only a file system that you trust.
+The child mounts its own copy of the directory nosuid, nodev and
+noexec.
+.Pp
+Each child process starts before
+.Nm
+reads the key, so it has no key in its memory.
+The child is root: a child that a bad place takes over can read the
+memory of
+.Nm .
+It runs in a mount namespace of its own.
+Its memory is locked, and it is not dumpable.
+The kernel kills it when
+.Nm
+ends.
+A run has two of them: one for the place's make and one for its
+first copy.
+A third job is refused with
+.Li run tt again .

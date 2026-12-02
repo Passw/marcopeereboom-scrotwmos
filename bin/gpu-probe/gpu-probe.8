@@ -1,0 +1,78 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 13 2026 $
+.Dt GPU-PROBE 8
+.Os
+.Sh NAME
+.Nm gpu-probe
+.Nd check that a virtual machine can compute on its NVIDIA GPU
+.Sh SYNOPSIS
+.Nm gpu-probe
+.Sh DESCRIPTION
+.Nm
+proves that CUDA works in a virtual machine that was given a whole
+NVIDIA GPU for computing.
+The guest's first process,
+.Xr scrotwmd 8 ,
+runs it once, as the session's user, when the guest's kernel command
+line holds
+.Li swm_gpu=compute .
+Nobody runs it by hand.
+.Pp
+.Nm
+opens
+.Pa libcuda.so.1
+at run time; it links no NVIDIA library.
+On the first CUDA device, it loads a small kernel written in PTX for
+.Li sm_52 ,
+adds two vectors of 1048576 floats, reads the sums back, and checks
+every one.
+.Pp
+It writes one line to the standard output.
+On success, the line names the CUDA version, the device, and the time
+taken:
+.Bd -literal -offset indent
+cuda X.Y: device: 1048576 floats added on the GPU, every sum right, in N ms
+.Ed
+.Pp
+On failure, it names the step that failed and CUDA's error code, for
+example
+.Dq cuda: cuCtxCreate failed: 999 .
+Or it says that there is no
+.Pa libcuda.so.1 ,
+that libcuda lacks a function the probe calls, that there is no device,
+or how many sums were wrong.
+.Xr scrotwmd 8
+writes each line to the guest's console after
+.Dq gpu: probe: ,
+and the exit status when it is not 0.
+.Sh ENVIRONMENT
+.Xr scrotwmd 8
+gives it
+.Ev HOME
+alone.
+.Sh FILES
+.Bl -tag -width "libcuda.so.1XX" -compact
+.It Pa libcuda.so.1
+NVIDIA's CUDA driver library, found by the dynamic linker
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmd 8 ,
+.Xr swm-vmm 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

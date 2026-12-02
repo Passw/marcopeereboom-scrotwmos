@@ -1,0 +1,166 @@
+.\" Copyright (c) 2009-2026 Marco Peereboom <marco@peereboom.us>
+.\" Copyright (c) 2009-2011 Ryan McBride <mcbride@countersiege.com>
+.\" Copyright (c) 2009 Darrin Chandler <dwchandler@stilyagin.com>
+.\" Copyright (c) 2009 Pierre-Yves Ritschard <pyr@spootnik.org>
+.\" Copyright (c) 2010 Tuukka Kataja <stuge@xor.fi>
+.\" Copyright (c) 2011 Jason L. Wright <jason@thought.net>
+.\" Copyright (c) 2011-2026 Reginald Kennedy <rk@rejii.com>
+.\" Copyright (c) 2011-2012 Lawrence Teo <lteo@lteo.net>
+.\" Copyright (c) 2011-2012 Tiago Cunha <tcunha@gmx.com>
+.\" Copyright (c) 2012-2015 David Hill <dhill@mindcry.org>
+.\" Copyright (c) 2014-2015 Yuri D'Elia <yuri.delia@eurac.edu>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: October 9 2026 $
+.Dt SWM-X11 1
+.Os
+.Sh NAME
+.Nm swm-x11
+.Nd scrotwmos window manager for X11
+.Sh SYNOPSIS
+.Nm swm-x11
+.Op Fl dhv
+.Op Fl c Ar file
+.Sh DESCRIPTION
+.Nm
+is the scrotwmos window manager under X11.
+It is spectrwm on the scrotwmos tiling core: the same layouts, keys, and
+configuration, without sessions.
+.Xr scrotwmos.conf 5
+describes the configuration and the key bindings.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c Ar file
+Read
+.Ar file
+instead of
+.Pa ~/.scrotwmos.conf
+and
+.Pa /etc/scrotwmos.conf .
+.Nm
+refuses a file that does not exist.
+.It Fl d
+Log debug output to the standard error.
+.It Fl h
+Print the usage and exit.
+.It Fl v
+Print the version to the standard error and exit.
+.El
+.Pp
+At a start,
+.Nm
+refuses a configuration that does not parse.
+On a restart, it comes up on what parsed before the bad line.
+.Pp
+Start it from
+.Pa ~/.xinitrc
+as the last command, or in a nested X server such as Xephyr.
+.Sh ENVIRONMENT
+Every program
+.Nm
+starts gets
+.Ev SWM_STARTED .
+A program started by a
+.Ic program
+binding or by
+.Ic autorun
+also gets
+.Ev _SWM_WS ,
+.Ev _SWM_XTERM_FONTADJ ,
+and
+.Ev LD_PRELOAD ,
+as below.
+Its standard input and output are
+.Pa /dev/null .
+The search and window menus get none of these three.
+.Bl -tag -width Ds
+.It Ev SWM_STARTED
+Set to
+.Li YES .
+.It Ev _SWM_WS
+The program's workspace, unless its spawn flags say
+.Ar nospawnws .
+.It Ev _SWM_XTERM_FONTADJ
+Set when its spawn flags say
+.Ar xterm_fontadj .
+.It Ev LD_PRELOAD
+libswmhack, ahead of any library already there, when either of the two
+above is set.
+libswmhack puts the workspace on each window the program creates, as
+the
+.Dv _SWM_WS
+property.
+So a program slow to its first window, or one that forks before it,
+still opens on the workspace it was started from.
+.It Ev SWM_RESTART
+Set by a restart for the new run, and cleared once the configuration is
+read.
+.El
+.Pp
+A
+.Ar nospawnws
+program keeps whatever of
+.Ev _SWM_WS ,
+.Ev _SWM_XTERM_FONTADJ ,
+and
+.Ev LD_PRELOAD
+.Nm
+itself was given.
+Without libswmhack at its build path, a program gets none of the three.
+.Sh FILES
+.Bl -tag -width "/etc/scrotwmos.confXX" -compact
+.It Pa ~/.scrotwmos.conf
+user settings
+.It Pa /etc/scrotwmos.conf
+global settings, read only when there is no
+.Pa ~/.scrotwmos.conf
+.It Pa build/lib/libswmhack/libswmhack.so
+the library preloaded into the programs it starts, at the build's path
+as it was built; when it is missing at start,
+.Nm
+says so once and preloads none
+.El
+.Sh SIGNALS
+.Bl -tag -width "SIGTERMXX" -compact
+.It Dv SIGHUP
+Restart.
+.It Dv SIGUSR1
+Read the configuration again without a restart.
+.It Dv SIGINT , SIGTERM , SIGQUIT
+Quit.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when it quits, and 1 when it fails or refuses its
+configuration.
+.Fl h
+and
+.Fl v
+exit 1.
+.Sh EXAMPLES
+In a nested X server:
+.Bd -literal -offset indent
+$ Xephyr :1 -screen 1280x800 &
+$ LD_PRELOAD= DISPLAY=:1 swm-x11
+.Ed
+.Sh SEE ALSO
+.Xr swm-wl 1 ,
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmos 7
+.Sh HISTORY
+.Nm
+is spectrwm, which was inspired by xmonad and dwm.
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

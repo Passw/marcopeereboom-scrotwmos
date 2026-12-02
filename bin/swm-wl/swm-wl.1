@@ -1,0 +1,225 @@
+.\" Copyright (c) 2009-2026 Marco Peereboom <marco@peereboom.us>
+.\" Copyright (c) 2009-2011 Ryan McBride <mcbride@countersiege.com>
+.\" Copyright (c) 2009 Darrin Chandler <dwchandler@stilyagin.com>
+.\" Copyright (c) 2009 Pierre-Yves Ritschard <pyr@spootnik.org>
+.\" Copyright (c) 2010 Tuukka Kataja <stuge@xor.fi>
+.\" Copyright (c) 2011 Jason L. Wright <jason@thought.net>
+.\" Copyright (c) 2011-2026 Reginald Kennedy <rk@rejii.com>
+.\" Copyright (c) 2011-2012 Lawrence Teo <lteo@lteo.net>
+.\" Copyright (c) 2011-2012 Tiago Cunha <tcunha@gmx.com>
+.\" Copyright (c) 2012-2015 David Hill <dhill@mindcry.org>
+.\" Copyright (c) 2014-2015 Yuri D'Elia <yuri.delia@eurac.edu>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: October 9 2026 $
+.Dt SWM-WL 1
+.Os
+.Sh NAME
+.Nm swm-wl
+.Nd scrotwmos Wayland compositor
+.Sh SYNOPSIS
+.Nm swm-wl
+.Op Fl f Ar file
+.Op Fl s Ar command
+.Sh DESCRIPTION
+.Nm
+is the scrotwmos window manager as a Wayland compositor.
+It tiles like spectrwm, and it can run each workspace's programs in a
+session of its own: a container or a virtual machine.
+.Xr scrotwmos.conf 5
+describes the configuration, the sessions, and the key bindings.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f Ar file
+Read
+.Ar file
+instead of
+.Pa ~/.scrotwmos.conf ,
+.Pa /etc/scrotwmos.conf ,
+and
+.Pa ~/.scrotwmos-wayland.conf .
+.It Fl s Ar command
+Accepted and ignored.
+.El
+.Pp
+.Nm
+runs nested in a Wayland or X11 session, or on the console from a
+virtual terminal.
+On the console, it needs a seat: a seat manager, such as
+.Xr seatd 1
+or logind, hands it the screen and the input devices.
+.Nm
+refuses plain root.
+.Pp
+Container sessions need the root monitor, which builds them and
+drops what it does not need.
+Without it, a container session does not start.
+Without it, a VM session's VMM runs as the invoking user, which the
+appliance refuses.
+Start
+.Nm
+with
+.Ic sudo -E
+for the root monitor.
+The compositor itself drops back to the invoking user before it opens
+the seat.
+The root monitor needs Linux 6.16 or newer.
+It is also a seat manager, at
+.Pa /run/scrotwmos/seat.sock .
+See
+.Ev SEATD_SOCK .
+.Pp
+The configuration must name a
+.Ic session_default .
+The value
+.Li host
+runs programs as plain host processes.
+.Pp
+On the appliance,
+.Nm
+is the first process and its own seat manager.
+It reads
+.Pa /etc/scrotwmos/dom0.conf .
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev XDG_RUNTIME_DIR
+Where the Wayland socket goes.
+It must be set.
+A short path is best.
+.It Ev SWM_LOG
+Where the diagnostics go once the console turns graphical, if the
+standard error is the terminal.
+The default is
+.Pa $XDG_RUNTIME_DIR/swm-wl.log .
+.It Ev HOME
+Where
+.Pa ~/.scrotwmos.conf
+and
+.Pa ~/.scrotwmos-wayland.conf
+are found.
+Under sudo, it should stay the invoking user's.
+.It Ev SUDO_UID , SUDO_GID
+The user the compositor drops to when started as root.
+.Nm
+refuses root without them.
+.It Ev SEATD_SOCK
+The seat socket libseat connects to.
+Set it to
+.Pa /run/scrotwmos/seat.sock ,
+with
+.Ev LIBSEAT_BACKEND
+set to
+.Li seatd ,
+to use the root monitor's seat.
+.It Ev SWM_LOCKED
+When set to
+.Li 1 ,
+the screen is locked before the first frame, until a lock client
+unlocks it.
+byol's boot sets it when the TPM opened the disk and no one typed the
+password.
+.It Ev SWM_VT
+The number of the virtual terminal that the root monitor's seat takes and
+switches.
+It is never guessed: without it, the root monitor's seat switches none.
+.It Ev DISPLAY
+When set,
+.Ev WAYLAND_DISPLAY
+is cleared, so
+.Nm
+nests in X11.
+.It Ev WLR_BACKENDS , WLR_RENDERER
+wlroots' choice of backend and renderer, such as
+.Li headless
+and
+.Li pixman
+for a run with no screen.
+.It Ev LD_PRELOAD
+Clear it before you start
+.Nm :
+a library preloaded for another window manager breaks it.
+.El
+.Pp
+A program started on the host gets
+.Ev WAYLAND_DISPLAY ,
+.Ev DISPLAY
+when Xwayland runs,
+.Ev XDG_ACTIVATION_TOKEN ,
+and
+.Ev _SWM_WS ,
+its workspace, counting from 0.
+Each
+.Ic wayland_setenv
+line is set in it too.
+A program started in a session gets the session's environment.
+.Sh FILES
+.Bl -tag -width "$XDG_RUNTIME_DIR/swm-wl.logXX" -compact
+.It Pa ~/.scrotwmos.conf
+user settings
+.It Pa /etc/scrotwmos.conf
+global settings, read only when there is no
+.Pa ~/.scrotwmos.conf
+.It Pa ~/.scrotwmos-wayland.conf
+user settings read on top
+.It Pa /etc/scrotwmos/dom0.conf
+the appliance's settings
+.It Pa /run/scrotwmos/seat.sock
+the root monitor's seat
+.It Pa $XDG_RUNTIME_DIR/swm-wl.log
+the console's diagnostics
+.El
+.Sh SIGNALS
+.Bl -tag -width "SIGTERMXX" -compact
+.It Dv SIGHUP
+Read the configuration again.
+.It Dv SIGINT , SIGTERM
+Quit.
+Outside dom0, each session is told to stop, 19 seconds at most.
+The programs the compositor started are asked to close their windows,
+then get
+.Dv SIGHUP ,
+then
+.Dv SIGTERM ,
+then
+.Dv SIGKILL .
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when it quits, 122 when it refuses its configuration, and 1 on
+any other failure.
+The dom0 build exits 120 for the root monitor to power the machine off, and
+123 for it to reboot.
+Under sudo, the root monitor is the process that exits, and it exits 0.
+On the appliance, a refused configuration powers the machine off.
+.Sh EXAMPLES
+Nested, in a running session:
+.Pp
+.Dl $ LD_PRELOAD= swm-wl
+.Pp
+On the console, with container sessions, keeping the log:
+.Pp
+.Dl $ LD_PRELOAD= sudo -E swm-wl 2> /tmp/swm.log
+.Pp
+With no screen, for tests:
+.Pp
+.Dl $ WLR_BACKENDS=headless WLR_RENDERER=pixman swm-wl
+.Sh SEE ALSO
+.Xr swm-x11 1 ,
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmos 7 ,
+.Xr scrotwmd 8 ,
+.Xr swm-vmm 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

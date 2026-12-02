@@ -1,0 +1,75 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 13 2026 $
+.Dt SCROTWMCTL 1
+.Os
+.Sh NAME
+.Nm scrotwmctl
+.Nd send one bus command to scrotwmd
+.Sh SYNOPSIS
+.Nm scrotwmctl
+.Op Fl s Ar socket
+.Ar command
+.Sh DESCRIPTION
+.Nm
+is a test client for the bus protocol.
+It connects to
+.Xr scrotwmd 8
+on a unix socket, does the bus handshake as the compositor, sends one
+.Ar command ,
+prints what it sent, and exits.
+It waits for no answer, except for
+.Cm ping .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl s Ar socket
+Connect to the unix socket
+.Ar socket
+instead of
+.Pa /tmp/scrotwmd.sock .
+.El
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm ping
+Send a ping and read messages up to the pong, then print
+.Dq PONG .
+.It Cm shutdown
+Tell
+.Xr scrotwmd 8
+to shut down.
+.El
+.Sh FILES
+.Bl -tag -width "/tmp/scrotwmd.sockXX" -compact
+.It Pa /tmp/scrotwmd.sock
+the bus socket without
+.Fl s
+.El
+.Sh EXIT STATUS
+.Ex -std
+A failed connect, handshake, send, or ping is a failure.
+So is a wrong number of arguments or an unknown command.
+.Sh EXAMPLES
+Start a daemon on a test socket and stop it:
+.Bd -literal -offset indent
+$ scrotwmd -s /tmp/test.sock &
+$ scrotwmctl -s /tmp/test.sock shutdown
+SHUTDOWN sent
+.Ed
+.Sh SEE ALSO
+.Xr scrotwmd 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

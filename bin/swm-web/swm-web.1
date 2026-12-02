@@ -1,0 +1,205 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 13 2026 $
+.Dt SWM-WEB 1
+.Os
+.Sh NAME
+.Nm swm-web
+.Nd scrotwmos tiling terminals in a web browser
+.Sh SYNOPSIS
+.Nm swm-web
+.Op Fl h Ar height
+.Op Fl p Ar port
+.Op Fl w Ar width
+.Sh DESCRIPTION
+.Nm
+is the scrotwmos tiling core with a web browser for its screen.
+It serves a page over HTTP and WebSocket on the loopback interface,
+127.0.0.1 and ::1.
+It opens a WebSocket only for its own page: the request must name
+.Li localhost ,
+.Li 127.0.0.1 ,
+or
+.Li [::1]
+with its port as its Host, and
+.Li http://
+and that Host as its Origin.
+It asks for no password: any local user who can reach the port gets a
+shell as the user who runs it.
+Each window on the page is a terminal: a login shell on a
+pseudo-terminal that
+.Nm
+runs, drawn by xterm.js in the browser.
+The layouts, workspaces, and key bindings are those of
+.Xr scrotwmos.conf 5 .
+.Pp
+The page is
+.Pa index.html ;
+.Pa config.html
+changes settings while it runs.
+One browser at a time holds each of them.
+.Nm
+refuses a second.
+When a browser connects with no window focused,
+.Nm
+opens three terminals.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl h Ar height
+The screen height in pixels, 1 to 32767, until a browser connects and
+sends the size of its page.
+The default is 1080.
+.It Fl p Ar port
+Listen on TCP
+.Ar port ,
+1 to 65535.
+The default is 8080.
+.It Fl w Ar width
+The screen width in pixels, 1 to 32767, until a browser connects and
+sends the size of its page.
+The default is 1920.
+.El
+.Ss Keys
+The modifier is
+.Li Mod1
+by default.
+These bindings differ from those of
+.Xr scrotwmos.conf 5 :
+.Bl -tag -width "Mod+Shift+QXX" -compact
+.It Mod+Q
+close the window
+.It Mod+Shift+Q
+close the window
+.It Mod+T
+vertical layout
+.It Mod+Y
+horizontal layout
+.It Mod+F
+float the window, or tile it again
+.El
+.Pp
+Only the bindings whose action the browser knows reach it.
+.Ss Configuration
+At start,
+.Nm
+reads
+.Pa ~/.scrotwmos.conf
+as lines of
+.Ar key No = Ar value .
+A line that starts with
+.Ql #
+is a comment.
+.Nm
+does not read
+.Pa /etc/scrotwmos.conf .
+.Pp
+A key libswm knows sets what
+.Xr scrotwmos.conf 5
+says, and so do
+.Ic bind Ns Bq Ar action
+and
+.Ic unbind .
+These keys are this program's own:
+.Bl -tag -width "workspace_indicatorXX"
+.It Ic bar_border_color , bar_color , bar_font_color
+The bar's colors, as CSS takes them.
+The defaults are
+.Li #008080 ,
+.Li black ,
+and
+.Li #a0a0a0 .
+.It Ic color_focus , color_unfocus
+The border colors of the focused and other windows.
+The defaults are
+.Li red
+and
+.Li #888888 .
+.It Ic modkey
+.Li Mod1 ,
+.Li Mod4 ,
+or
+.Li Control .
+.It Ic workspace_indicator
+The options of
+.Xr scrotwmos.conf 5
+as their bit mask, a number from 0 to 4294967295.
+.Nm
+refuses their names.
+.El
+.Pp
+.Nm
+skips a refused line.
+It does not write a change made on
+.Pa config.html
+to the file.
+.Sh ENVIRONMENT
+.Bl -tag -width "SHELLXX"
+.It Ev HOME
+The directory of
+.Pa .scrotwmos.conf ;
+when unset, the current directory.
+.It Ev SHELL
+The shell each terminal runs, as a login shell.
+When unset,
+.Pa /bin/sh .
+.El
+.Pp
+A shell gets
+.Ev TERM
+set to
+.Li xterm-256color
+and no
+.Ev LD_PRELOAD .
+.Sh FILES
+.Bl -tag -width "~/.scrotwmos.confXX" -compact
+.It Pa ~/.scrotwmos.conf
+settings
+.It Pa www/
+the pages, in the directory of the path that started
+.Nm ,
+or
+.Pa ./www
+when that path has no slash
+.El
+.Sh SIGNALS
+.Bl -tag -width "SIGTERMXX" -compact
+.It Dv SIGINT , SIGTERM
+Send
+.Dv SIGHUP
+to every shell and exit.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 on
+.Dv SIGINT
+or
+.Dv SIGTERM ,
+and 1 on a bad option or when it cannot start.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ build/bin/swm-web/swm-web -p 8081 -w 1280 -h 800
+.Ed
+.Pp
+Then open
+.Lk http://localhost:8081/
+in a browser.
+.Sh SEE ALSO
+.Xr swm-wl 1 ,
+.Xr swm-x11 1 ,
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmos 7
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

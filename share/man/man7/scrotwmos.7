@@ -1,0 +1,418 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 13 2026 $
+.Dt SCROTWMOS 7
+.Os
+.Sh NAME
+.Nm scrotwmos
+.Nd a tiling window manager that separates what you run
+.Sh DESCRIPTION
+scrotwmos is a tiling window manager with increasing levels of paranoia
+for application separation.
+It tiles like spectrwm, and it runs each workspace's programs in a
+sandbox of their own.
+.Pp
+It runs in three modes:
+.Bl -tag -width Ds
+.It The appliance
+.Xr swm-wl 1
+is the whole operating system.
+Its host, dom0, runs the compositor and nothing else.
+Everything else runs in encrypted worlds, each opened by its own
+username and password at boot.
+See
+.Xr scrotwmos-dom0 7 .
+.It byol
+Bring your own Linux: a Void Linux install with
+.Xr swm-wl 1
+as its desktop, an encrypted root, and sessions in containers and VMs.
+See
+.Xr scrotwmos-byol 7 .
+.It A plain desktop
+.Xr swm-x11 1
+is the window manager under X11.
+.Xr swm-wl 1
+is a Wayland compositor that can run sessions in containers and VMs.
+.Xr swm-web 1
+tiles terminals in a web browser.
+.El
+.Pp
+.Xr swmtool 8
+installs the appliance and byol from the install stick,
+and runs byol's own VMs on Void's qemu.
+.Ss The manual pages
+.Bl -tag -width "swmtool-answer 5XX" -compact
+.It Xr swm-x11 1
+the window manager for X11
+.It Xr swm-wl 1
+the Wayland compositor
+.It Xr swm-web 1
+tiling terminals in a web browser
+.It Xr scrotwmos.conf 5
+the window manager's configuration file
+.It Xr scrotwmos-dom0 7
+the appliance: how a box in this mode works
+.It Xr scrotwmos-byol 7
+scrotwmos on your own Void Linux
+.It Xr swmtool 8
+install and repair scrotwmos, and run byol's own VMs
+.It Xr swmtool-answer 5
+the install plan
+.It Xr swmstub 8
+the UEFI boot loaders
+.It Xr scrotwmd 8
+the display server inside a session
+.It Xr scrotwmctl 1
+send one bus command to scrotwmd
+.It Xr swm-vmm 8
+the virtual machine monitor
+.It Xr vmm-gfx 8
+run a VM's GPU commands on the host GPU
+.It Xr gpu-probe 8
+check that a VM can compute on its NVIDIA GPU
+.It Xr swm-tt 8
+ttvm's first process
+.It Xr swm-ntp 8
+the net VM's NTP client
+.El
+.Ss Workspaces and sessions
+Each workspace belongs to a session.
+A program started on a workspace runs in that workspace's session.
+A window cannot move to a workspace of another session.
+A session with a
+.Ic session_color
+colors its window borders.
+A session is a container or a VM.
+A container runs in Linux namespaces on the host's kernel with its own uid.
+A VM runs under
+.Xr swm-vmm 8
+and boots the signed guest kernel unless
+.Ic session_kernel
+names another.
+Inside a session,
+.Xr scrotwmd 8
+is the display server its programs talk to.
+.Xr scrotwmos.conf 5
+describes the sessions.
+.Ss Tabs
+On the appliance, dom0 has no shell, so the compositor draws its own
+tabs:
+.Cm MOD+F1
+to
+.Cm MOD+F12 .
+See
+.Xr scrotwmos-dom0 7 .
+.Ss Alerts
+When something goes wrong, the compositor draws a band across the top
+of every output.
+The band shows a code, what happened, and what to do.
+On byol, it also names the log,
+.Pa /var/log/swm-wl.log .
+On the appliance, F3 shows the log, and F4 shows the alerts.
+Amber means that the desktop carries on.
+Red means a dead end, where the world did not open.
+Esc continues an alert, and so does a click on the band.
+Enter continues a dead end too.
+Under the appliance's lock, the band hides, and the lock says how many
+alerts wait.
+.Pp
+A code is
+.Li #DSCCEEEE :
+.Li D
+is 8 for a dead end and 0 otherwise,
+.Li S
+the subsystem,
+.Li CC
+the class, and
+.Li EEEE
+the error.
+Each code below gives what happened, then what to do.
+On byol, the band gives its own words where these speak of worlds,
+rescue, the stick, or the tabs.
+.Bl -tag -width "#00000000"
+.It Li #01020001
+disk line in world fstab not mounted
+fix world fstab; rest of world runs
+.It Li #01030001
+hot-plug disk pulled while its session had it
+writes not synced are lost; plug in again, check it there
+.It Li #02010002
+VM lied to its device; VM stopped
+treat world as compromised; do not restart
+.It Li #02010003
+VM guest crashed
+restart; if crashes repeat, rescue it
+.It Li #02010004
+VM guest asked to reboot; VM stopped
+restart from workspace
+.It Li #02010005
+VMM call forbidden by its filter; VMM killed
+do not restart: filter hole or escape
+.It Li #02020001
+session ended with error
+restart; if it ends again, rescue its world
+.It Li #02020002
+session killed by signal
+restart from workspace
+.It Li #02020003
+session out of memory at its limit; killed
+restart; if it repeats, raise its session_mem_max
+.It Li #02020004
+session with no network ended for approved NIC
+start program in it; session starts on network
+.It Li #02030001
+session did not start at boot; workspace empty
+start program there to retry; else check its config
+.It Li #02040001
+session sent or kept frame buffers past dom0 checks
+suspect its world; its frames copied from now on
+.It Li #02040002
+dom0 could not make session frame buffers
+free memory; frames copied until screen changes
+.It Li #03010001
+program not started: workspace has no session
+name session for workspace, or session_default
+.It Li #03010002
+program not started: session not running
+start session first, then program
+.It Li #03010003
+program not started: dom0 runs no programs of its own
+route workspace to session in world
+.It Li #04010001
+alerts lost: came faster than shown
+nothing; object names worst lost code
+.It Li #05010002
+net VM lied to its device; net VM stopped
+restarts; if again, suspect its image
+.It Li #05010003
+net VM guest crashed; restarts
+nothing if it comes back; if it repeats, update by stick
+.It Li #05010004
+net VM guest asked to reboot; restarts
+nothing if it comes back; if it repeats, update by stick
+.It Li #05010005
+net VM VMM call forbidden by its filter; killed
+report it: filter hole or escape
+.It Li #05020001
+net VM ended with error; restarts
+nothing if it comes back; if it repeats, update by stick
+.It Li #05020002
+net VM killed by signal; restarts
+nothing if it comes back; if it repeats, update by stick
+.It Li #05020003
+net VM stopped by itself; restarts
+nothing if it comes back; if it repeats, update by stick
+.It Li #05020004
+net VM out of memory at its limit; restarts
+if it repeats, update by stick: limit too small
+.It Li #05030001
+monitor stopped net VM; restarts
+nothing if it comes back; if it repeats, update by stick
+.It Li #05040001
+net VM keeps ending; restart delay at maximum
+no network until it stays up; if never, update by stick
+.It Li #05050001
+no network card: no network
+put in listed network card, then power on
+.It Li #05050002
+network card shares IOMMU group: no network
+move it to another slot, or turn on ACS in firmware
+.It Li #05050003
+network card not listed: no network
+update by stick for release that lists it
+.It Li #05050004
+network card listed as unsafe: no network
+put in another network card
+.It Li #05050005
+network card failed DMA checks: no network
+move it to another slot, or put in another network card
+.It Li #05050006
+network card not measured: no network
+F9: measure
+.It Li #05050007
+kernel cannot pass network card: no network
+put in another network card
+.It Li #05050008
+network card in no IOMMU group: no network
+turn on IOMMU in firmware: VT-d, AMD-Vi
+.It Li #05050009
+network card not held: no network
+power off and on
+.It Li #05060001
+clock stepped over 30 days by network time
+check date and time; RTC battery may be dead
+.It Li #05070001
+network card not set up in net VM: held this boot
+power off and on; if it stays, update by stick
+.It Li #05070002
+network card taken by another driver: held this boot
+power off and on
+.It Li #06010001
+machine did not sleep: monitor refused or failed
+sleep again with F10; screen stays locked
+.It Li #06020001
+battery low: 15% or less, draining
+plug in, or save work
+.It Li #06020002
+battery 5% or less: power off at 3%
+save work now, or plug in
+.It Li #06020003
+battery unread: level unknown, no low alert
+plug in; save work
+.It Li #06020004
+battery reader failed: level unknown, no low alert
+plug in; save work; power off and on
+.It Li #07010001
+window manager crashed; machine restarted
+every world stopped: unsaved work in them lost
+.It Li #07020001
+screen cannot show pointer on its own: no tag there
+put pointer on another screen; check who has keys
+.It Li #07030001
+monitor link broken: panels, sessions, unlock unavailable
+save work; power off and on
+.It Li #07040001
+USB authorization not off: new devices bind without approval
+plug in no USB device; power off and on
+.It Li #08010001
+held card no longer held: no VM gets it
+no VM gets it whole; VMs get shared GPU path or none
+.It Li #08010002
+held card IOMMU group not strict DMA: no VM gets it
+no VM gets it whole; VMs get shared GPU path or none
+.It Li #08010003
+held card interrupts not fenced: no VM gets it
+no VM gets it whole; VMs get shared GPU path or none
+.It Li #08010004
+held card IOMMU group has direct region: no VM gets it
+no VM gets it whole; VMs get shared GPU path or none
+.It Li #08010005
+held card cannot reset on its own: no VM gets it
+no VM gets it whole; VMs get shared GPU path or none
+.It Li #08010006
+held card path can hot-plug or unreadable: no VM gets it
+no VM gets it whole; VMs get shared GPU path or none
+.It Li #08010007
+held card shares its IOMMU group or slot: no VM gets it
+no VM gets it whole; VMs get shared GPU path or none
+.It Li #08010008
+held card has ATS on: no VM gets it
+no VM gets it whole; VMs get shared GPU path or none
+.It Li #08020001
+VM started with no GPU: build cannot give its path
+VM runs, drawn by CPU; update by stick for its GPU
+.It Li #08020002
+VM has no GPU: machine fails GPU sharing gate
+VM runs, drawn by CPU; update by stick for its GPU
+.It Li #08020003
+GPU hangs, no VM named: VM GPUs off until reboot
+VMs and desktop draw by CPU; reboot for GPU again
+.It Li #08030001
+VM GPU process ended; VM runs on with no GPU
+save its work; restart VM to get GPU back
+.It Li #08030002
+session hung GPU; kernel reset its GPU work
+nothing if once; 3 in one minute: that VM loses its GPU
+.It Li #08030003
+VM hung GPU too often; its GPU off
+VM runs on, drawn by CPU; restart VM for its GPU
+.It Li #08030004
+screen VM ended; dom0 draws desktop by CPU
+nothing: restarts by itself; draws when up
+.It Li #08030005
+screen VM keeps ending; restart delay at maximum
+dom0 draws by CPU until it stays up; if never, reboot
+.It Li #08030006
+screen VM ended 3 times with this session's windows open
+close session if screen keeps ending: may feed bad pixels
+.It Li #08030007
+no screen VM this boot: machine fails GPU sharing gate
+desktop draws by CPU: machine cannot share its GPU
+.It Li #08030008
+no screen VM this boot: no native context on display GPU
+desktop draws by CPU; update by stick for its GPU
+.It Li #08050001
+held card ROM not recorded: no VM gets it
+if card is yours, approve ROM: F9, its row, Enter
+.It Li #08050002
+held card ROM changed since approval
+if you updated its firmware, approve: F9, its row, Enter
+.It Li #08050003
+held card ROM changed after VM had it
+treat that VM as hostile; power off before any approval
+.It Li #08050004
+held card ROM read failed: no VM gets it
+held this boot; power off and on to read again
+.It Li #08050005
+held card ROM record does not open: swmdata may be tampered
+check swmdata; if card trusted: F9, its row, Enter
+.It Li #08050006
+held card did not reset after VM: no VM gets it
+held this boot; power off and on to use it
+.It Li #08050007
+VM GPU setup failed; GPU held
+restart VM for next GPU path
+.It Li #08050008
+VM GPU taken by another driver; GPU held
+restart VM for next GPU path
+.It Li #08050009
+held card outlives its VM: descriptor still open
+on vfio-pci this boot; power off and on
+.It Li #0805000A
+held card hand-off stuck in kernel
+held this boot; power off and on to use it
+.It Li #0805000B
+held card: take or check for VM failed
+held this boot; power off and on to retry
+.It Li #0805000C
+held card stays on vfio-pci: hold again failed
+no VM gets it this boot; power off and on to hold again
+.It Li #81010001
+two disks labeled swmdata; world did not open
+remove disk not this machine's, then power on
+.It Li #81010002
+no disk labeled swmdata; world did not open
+attach this machine's disk, then power on again
+.It Li #81010003
+world key did not open swmdata
+power on again with this world's own password
+.It Li #81010004
+swmdata opened, mount failed
+power on rescue world; check disk
+.It Li #81010005
+disk of this machine missing; world did not open
+attach it, or reinstall and restore from backup
+.El
+.Sh SEE ALSO
+.Xr scrotwmctl 1 ,
+.Xr swm-web 1 ,
+.Xr swm-wl 1 ,
+.Xr swm-x11 1 ,
+.Xr scrotwmos.conf 5 ,
+.Xr swmtool-answer 5 ,
+.Xr scrotwmos-byol 7 ,
+.Xr scrotwmos-dom0 7 ,
+.Xr gpu-probe 8 ,
+.Xr scrotwmd 8 ,
+.Xr swm-ntp 8 ,
+.Xr swm-tt 8 ,
+.Xr swm-vmm 8 ,
+.Xr swmstub 8 ,
+.Xr swmtool 8 ,
+.Xr vmm-gfx 8
+.Sh HISTORY
+scrotwmos grew out of scrotwm, which became spectrwm.
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

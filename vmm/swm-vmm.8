@@ -1,0 +1,428 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: October 19 2026 $
+.Dt SWM-VMM 8
+.Os
+.Sh NAME
+.Nm swm-vmm
+.Nd scrotwmos virtual machine monitor
+.Sh SYNOPSIS
+.Nm swm-vmm
+.Op Fl d Ar blobdir
+.Op Fl F Ar flavor
+.Op Fl k Ar fd Oo Fl B Oc Oo Fl K Ar sha256 Oc Op Fl i Ar fd Op Fl I Ar sha256
+.Op Fl t Ar seconds
+.Op Fl b Ar fd
+.Op Fl p Op Fl r Ar fd
+.Op Fl M Ar fd
+.Op Fl m Ar bytes
+.Op Fl c Ar vcpus
+.Op Fl G Ar path Op Fl R Ar fd Op Fl E Ar fd
+.Op Fl u Ar name : Ns Ar uid : Ns Ar gid
+.Oo
+.Fl C Ar fd Fl V Ar fd Oo Fl V Ar fd ... Oc
+.Fl A Ar addr Ns Oo , Ns Ar addr ... Oc Op Fl U
+.Oc
+.Oo
+.Op Fl f Ar fd
+.Op Fl s Ar fd Fl g Ar gid Op Fl S Ar peers
+.Op Fl n Ar fd Op Fl N Ar ip
+.Op Fl Q Ar fd Op Fl H Ar fd
+|
+.Fl T Ar fd Op Fl D Ar resolver
+.Op Fl P Ar servers
+|
+.Fl W Ar fd Op Fl Y Ar n : Ns Ar rfd : Ns Ar ffd : Ns Ar efd ...
+|
+.Fl O
+.Oc
+.Sh DESCRIPTION
+.Nm
+runs one virtual machine as one host process, on KVM.
+It is the session daemon of a VM session.
+The root monitor starts it and hands it every file and socket as an
+open descriptor.
+Nobody runs it by hand.
+The guest's vCPUs are its threads, and the guest's memory is its own.
+When the process ends, everything the guest held is gone.
+.Pp
+The guest's devices are virtio devices.
+With
+.Fl V ,
+they are also whole PCI devices, a GPU or the net VM's network cards,
+passed through with VFIO.
+.Pp
+By default, it boots the signed guest kernel.
+It checks the signature before it maps any byte of the kernel.
+An image that does not check out boots nothing.
+The launcher starts it as the session's user.
+Once it is set up, it installs a seccomp filter that leaves it only the
+system calls a guest needs.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl A Ar addr Ns Op , Ns Ar addr ...
+The functions of the devices the groups of
+.Fl V
+hold, 1 to 8 of them in all, each as the kernel names a PCI device,
+.Ar 0000:bb:dd.f
+in lowercase.
+Each device sits on a slot of its own on the guest's bus: the first
+named at 00:02, the next at 00:03.
+Each function sits at its own function number less the lowest named
+on its device, so the slot has its function 0:
+00:14.3 named alone is the guest's 00:02.0.
+.It Fl B
+The kernel on
+.Fl k
+is the signed guest kernel, which the launcher found and checked
+against the signed index itself.
+The guest's console is then hvc0, as for the signed kernel
+.Nm
+finds itself.
+Without it, a kernel on
+.Fl k
+is a configuration's own, and its console is the serial port, ttyS0.
+.It Fl b Ar fd
+The guest's disk, an open file, shown to the guest as a virtio disk.
+.It Fl C Ar fd , Fl V Ar fd
+Whole devices for the guest alone: the VFIO container,
+.Pa /dev/vfio/vfio ,
+and a device's group,
+.Pa /dev/vfio/ Ns Ar n .
+Each
+.Fl V
+names one group, at most 4 in all.
+The launcher opens each one read-write, with its devices bound to
+vfio-pci.
+.Fl C ,
+.Fl V
+and
+.Fl A
+go together.
+They give the guest a whole GPU, or the net VM its NICs.
+.Fl V
+takes no
+.Fl G .
+.Nm
+resets each device and maps all of the guest's memory for their DMA.
+The map pins the memory under
+.Dv RLIMIT_MEMLOCK ,
+which the launcher sets to the guest's memory.
+.Nm
+closes the container and every group before the guest runs.
+The guest gets no memory balloon.
+.It Fl c Ar vcpus
+The guest's processors, 1 to 64; one without
+.Fl c .
+.It Fl D Ar resolver
+With
+.Fl T
+only: the address of the name server the net VM gives its clients, one
+IPv4 address.
+.It Fl d Ar blobdir , Fl F Ar flavor
+Where the signed kernels are, and which flavor to boot.
+The flavor is
+.Cm guest-std
+unless
+.Fl T ,
+.Fl W ,
+or
+.Fl p
+names another.
+Neither goes with
+.Fl k .
+.It Fl E Ar fd
+With
+.Fl R :
+the write end of a pipe, closed when the GPU device ends, so the
+root monitor learns of it.
+.It Fl f Ar fd
+The bus to the host compositor, wired to a port of the guest's virtio
+console.
+When the other end hangs up, the guest ends.
+.It Fl G Ar path , Fl R Ar fd
+A GPU device for the guest, on the path the root monitor picked:
+.Cm none ,
+drawn by the guest's processors and shown through the pixel window;
+.Cm nctx
+or
+.Cm venus ,
+the guest's GPU commands sent to
+.Xr vmm-gfx 8
+on
+.Fl R ,
+a connected
+.Dv SOCK_SEQPACKET
+socket that takes descriptors.
+When vmm-gfx fails, the GPU device ends and the guest runs on.
+The GPU device needs
+.Fl f ,
+as its frames go to the pixel window.
+.It Fl H Ar fd
+The root monitor's socket to a session VM's hot-plug slot: a third
+virtio-blk device, empty until the monitor sends a disk on this
+socket, and empty again when it says so or hangs up.
+The guest sees the disk's size change, and finds the slot by its id,
+.Dq swm-hotplug .
+Needs
+.Fl Q :
+the guest's PID 1 lets the disk go first.
+.It Fl k Ar fd
+Boot this kernel instead of the signed one, with
+.Fl i
+its initramfs.
+.Fl K
+and
+.Fl I
+give the sha256 each must have.
+A file that reads otherwise boots nothing.
+.It Fl M Ar fd
+.Pa /dev/kvm ,
+opened read-write by the launcher.
+Under the root monitor, the VMM's root holds no
+.Pa /dev .
+Without
+.Fl M ,
+it opens
+.Pa /dev/kvm
+itself.
+.It Fl m Ar bytes
+The guest's memory.
+The default is 3 GiB.
+The guest hands back the pages it frees, except with
+.Fl V .
+.It Fl n Ar fd , Fl N Ar ip
+The guest's network device and its address.
+.It Fl O
+The device VM
+.Pq dev.vm :
+the guest drives the controllers of the IOMMU groups that mix roles,
+given whole by
+.Fl C ,
+.Fl V
+and
+.Fl A ,
+and the devices plugged into them.
+The guest is told its role on its command line, and its kernel lets no
+device bind until the root monitor says it may.
+It needs
+.Fl V
+and takes no
+.Fl G ,
+.Fl R ,
+.Fl E ,
+.Fl U ,
+.Fl T ,
+.Fl W ,
+.Fl p ,
+.Fl n ,
+.Fl N ,
+.Fl s ,
+.Fl g ,
+.Fl S ,
+.Fl b ,
+or
+.Fl u .
+Standalone, the flavor is
+.Cm devvm .
+.It Fl P Ar servers
+With
+.Fl T
+only: the net VM's time servers, 1 to 4 IPv4 addresses separated by
+commas, none 0.0.0.0 and none twice.
+.It Fl p
+The guest is ttvm, with no pixel window.
+Standalone, the flavor is
+.Cm ttvm .
+Needs
+.Fl f ;
+takes no
+.Fl G ,
+.Fl T ,
+.Fl W ,
+.Fl s ,
+.Fl V ,
+.Fl C ,
+.Fl A ,
+.Fl Q ,
+or
+.Fl u .
+.It Fl Q Ar fd
+The root monitor's socket to quiesce a session VM's disk: its messages go
+to the guest's PID 1 on a third port of the virtio console, and back.
+Needs
+.Fl b ;
+takes no
+.Fl p ,
+.Fl T ,
+or
+.Fl W .
+.It Fl r Ar fd
+With
+.Fl p ,
+a second disk, an open file read-only, shown to the guest as a
+read-only virtio disk.
+.Nm
+refuses a write.
+.It Fl S Ar peers
+The sessions in the share, as
+.Ar name : Ns Ar uid
+pairs separated by commas, so the guest shows their files by name.
+Needs
+.Fl s .
+.It Fl s Ar fd , Fl g Ar gid
+The share, served to the guest as a virtio file system, and its group.
+.It Fl T Ar fd
+The net VM's trunk: the control socket that the root monitor sends the
+switch's ports on.
+The trunk is the guest's network device, so it takes no
+.Fl n ,
+.Fl N ,
+or
+.Fl s .
+.It Fl t Ar seconds
+End the guest after this many seconds.
+.It Fl U
+With
+.Fl C ,
+.Fl V ,
+and
+.Fl A :
+the GPU is for computing too.
+The guest is told so on its command line and loads the driver for it.
+.It Fl u Ar name : Ns Ar uid : Ns Ar gid
+The session's user, which the guest runs its programs as.
+.It Fl W Ar fd
+The gfx VM: the guest serves up to four client VMs' GPU devices.
+The root monitor gives each client's socket on
+.Ar fd .
+The guest's virtio console carries their messages on a third port.
+.Nm
+checks every message on its way in and out.
+The guest is told its role on its command line.
+It takes no
+.Fl G ,
+.Fl R ,
+.Fl E ,
+.Fl T ,
+.Fl n ,
+.Fl N ,
+.Fl s ,
+.Fl g ,
+.Fl S ,
+.Fl C ,
+.Fl V ,
+.Fl A ,
+.Fl b ,
+.Fl p ,
+or
+.Fl u .
+Its bus takes no descriptor and has no pixel window.
+Standalone, the flavor is
+.Cm gfxvm .
+.It Fl Y Ar n : Ns Ar rfd : Ns Ar ffd : Ns Ar efd
+With
+.Fl W
+only, once for each slot
+.Ar n
+from 1 to 4, or not at all: slot
+.Ar n Ns 's
+GPU device, on the native context path.
+.Ar rfd
+is the socket to the slot's
+.Xr vmm-gfx 8
+in the host,
+.Ar ffd
+its frame channel, and
+.Ar efd
+the write end of its end pipe.
+Each socket must be a connected
+.Dv SOCK_SEQPACKET
+socket that takes descriptors.
+The four devices are set up together.
+A slot whose
+.Xr vmm-gfx 8
+fails at setup is dead and never falls back to a 2D device.
+.El
+.Pp
+The net VM is started with
+.Fl T ,
+.Fl D ,
+and
+.Fl P
+in place of
+.Fl n ,
+.Fl N ,
+and
+.Fl s :
+its trunk to the switch, its name server, and its time servers.
+Its uplinks are its NICs, whole, by
+.Fl C ,
+.Fl V ,
+and
+.Fl A .
+.Pp
+The guest's console goes to the standard output: hvc0 on the virtio
+console for the signed guest kernel, the serial port, ttyS0, for any
+other.
+The serial port goes there too.
+.Dv SIGTERM
+and
+.Dv SIGINT
+end the guest cleanly.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The guest stopped cleanly: it powered off, its bus closed, or a signal
+ended it.
+.It 1
+.Nm
+failed.
+.It 2
+The guest lied to a device and was stopped as hostile.
+.It 3
+The guest crashed.
+.It 4
+The guest asked to reboot.
+.It 5
+The GPU of
+.Fl V
+could not be set up.
+.It 6
+The GPU's group was refused: the host has no interrupt remapping.
+.It 7
+The GPU could not be reset.
+.It 8
+The GPU had ATS turned on after it was attached.
+.It 9
+The host reported an error of the GPU while the guest ran.
+.It 10
+The host asked for the GPU back while the guest ran.
+.El
+.Pp
+The worst of these wins: once a guest is stopped as hostile, the exit
+is 2, however it ends.
+.Sh SEE ALSO
+.Xr swm-wl 1 ,
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmos 7 ,
+.Xr gpu-probe 8 ,
+.Xr scrotwmd 8 ,
+.Xr swm-ntp 8 ,
+.Xr swm-tt 8 ,
+.Xr vmm-gfx 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

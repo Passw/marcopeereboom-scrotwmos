@@ -1,0 +1,187 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 13 2026 $
+.Dt VMM-GFX 8
+.Os
+.Sh NAME
+.Nm vmm-gfx
+.Nd run one virtual machine's GPU commands on the host GPU
+.Sh SYNOPSIS
+.Nm vmm-gfx
+.Fl G Cm nctx
+.Fl R Ar fd
+.Op Fl F Ar fd Op Fl S | Fl I Ar fd
+.Fl n Ar name
+.Nm vmm-gfx
+.Fl G Cm venus
+.Fl R Ar fd
+.Fl n Ar name
+.Sh DESCRIPTION
+.Nm
+runs the GPU commands of one virtual machine on a GPU render node, with
+virglrenderer.
+The root monitor starts one
+.Nm
+for each VM whose GPU path is
+.Cm nctx ,
+before it starts that VM's
+.Xr swm-vmm 8 .
+It passes every socket to
+.Nm
+as an open descriptor.
+In the gfx VM, the guest's first process starts the
+.Cm venus
+build of
+.Nm
+once for each client VM.
+Nobody runs it by hand.
+.Pp
+There are two builds.
+The dom0 build serves native context,
+.Fl G Cm nctx ,
+on an Intel GPU through i915.
+It refuses a GPU that has memory of its own.
+The gfx VM build serves Venus,
+.Fl G Cm venus ,
+with Mesa's anv driver linked in, on the slot's virtio-gpu render node.
+It takes no
+.Fl F ,
+.Fl S ,
+or
+.Fl I .
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl F Ar fd
+The frame channel to the compositor, a connected
+.Dv SOCK_SEQPACKET
+socket that takes no descriptor and is not the socket of
+.Fl R .
+The compositor asks for a guest buffer by its resource id and gets its
+dma-buf back.
+A bad message or a hang-up closes this channel alone;
+.Nm
+still serves the VMM.
+Without
+.Fl F ,
+it serves the VMM alone.
+.It Fl G Cm nctx | venus
+The GPU path, which must be the one the build serves.
+.It Fl I Ar fd
+The screen VM's
+.Nm :
+the import channel from
+.Xr swm-wl 1 ,
+a connected
+.Dv SOCK_SEQPACKET
+socket that takes descriptors and is neither the socket of
+.Fl R
+nor of
+.Fl F .
+Needs
+.Fl G Cm nctx
+and
+.Fl F ,
+and takes no
+.Fl S .
+This
+.Nm
+keeps one capability,
+.Dv CAP_SYS_NICE ,
+to set its GPU context's priority.
+.It Fl n Ar name
+The session's name, for the log.
+It must be a valid session name.
+.It Fl R Ar fd
+The socket to the VMM, a connected
+.Dv SOCK_SEQPACKET
+socket that takes no descriptor.
+.It Fl S
+A gfx VM slot's
+.Nm :
+the frame channel of
+.Fl F
+goes to the gfx VM's VMM, which maps blobs through it; the compositor
+does not export through it.
+Needs
+.Fl F .
+.El
+.Pp
+Every
+.Ar fd
+must be 3 or more.
+.Ss Isolation
+.Nm
+never sees guest memory: it gets ids, sizes, and command bytes the VMM
+copied.
+It checks each message from the VMM and runs it to its end before it
+reads the next.
+A message that fails the check, or names an id that was never made,
+ends
+.Nm .
+.Pp
+Its root holds only the one render node and a read-only subset of sysfs.
+.Nm
+refuses a root with no render node or with more than one.
+.Nm
+runs under a uid of its own for each slot, with no capabilities but the
+one of
+.Fl I ,
+no
+environment, its own mount, IPC, UTS, cgroup, and network namespaces,
+and no core dumps.
+Its cgroup's memory limit is the guest's memory and the GPU region the
+guest maps.
+Past it, the kernel kills the whole process.
+It has no swap.
+After the VMM's first message, the hello, and before it answers, it
+installs a seccomp filter on every thread.
+A refused system call kills the whole process.
+.Sh ENVIRONMENT
+.Nm
+is started with an empty environment, so no Mesa or virglrenderer
+variable reaches it.
+The gfx VM build sets
+.Ev anv_external_memory_implicit_sync
+to
+.Dq true
+for anv itself before it starts Venus.
+.Sh FILES
+.Bl -tag -width "/dev/dri/renderD*XX" -compact
+.It Pa /dev/dri/renderD*
+the one render node in its root
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The VMM hung up.
+.It 1
+A bad argument, a setup that failed, a read or poll of the VMM that
+failed, or a VMM that broke the protocol.
+.El
+.Sh DIAGNOSTICS
+.Nm
+logs to the standard error, each line starting with
+.Dq vmm-gfx Ar name Ns \&: .
+Before that, it logs a refused argument after
+.Dq vmm-gfx: .
+When it ends, it logs the reason and the counts of its messages.
+.Sh SEE ALSO
+.Xr swm-wl 1 ,
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmd 8 ,
+.Xr swm-vmm 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

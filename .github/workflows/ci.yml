@@ -1,0 +1,83 @@
+# CI: every push to a pull request, and to main, builds the tree and
+# runs the unit tests; workflow_dispatch runs it on any branch, on
+# Void Linux (glibc, the image pinned by digest), with the packages
+# Makefile.void lists.
+# wlroots 0.20 comes from the mirror (wlroots0.20-devel); no other distro
+# the runners offer packages it.
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push cancels the older run of the same branch or pull request.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # A pull request's subjects, each "type(scope): subject".
+  commits:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: subjects
+        run: make -f mk/commits.mk check-commits BASE=origin/${{ github.base_ref }}
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # make test makes user namespaces as the user (the tap tests): the
+    # default seccomp profile refuses them, and Ubuntu's AppArmor can
+    # restrict them on the runner's kernel.  Privileged, the container
+    # can lift both, as a build host has them.
+    container:
+      image: ghcr.io/void-linux/void-glibc-full@sha256:9533af64ff46c0173b671ebc3477857c622afdb36eaf11f51419adb0a32f9f90
+      options: --privileged
+    steps:
+      # git and make to check out and read Makefile.void, which lists
+      # the rest.
+      - name: git
+        run: |
+          xbps-install -Syu xbps
+          xbps-install -Syu
+          xbps-install -y git make
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: packages
+        run: make -f Makefile.void deps-test
+      # make and make test run as a user, as on the build host: as root
+      # the e2e library runs its root rows, which are check-root's.
+      - name: user
+        run: |
+          useradd -m -s /bin/sh ci
+          chown -R ci:ci .
+      - name: user namespaces
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          [ ! -e $f ] || echo 0 > $f
+      # make test needs SO_PASSRIGHTS (Linux 6.16); the container runs
+      # on the runner's kernel.
+      - name: kernel
+        run: uname -r
+      - name: make
+        run: su ci -c make
+      - name: make test
+        run: su ci -c 'make test'
+      - name: make check-fuzz
+        run: su ci -c 'make check-fuzz'
+      # Each package set against Void's mirror, as the install resolves
+      # it: a set that names a package no repository has fails.
+      - name: package sets
+        run: su ci -c 'make -C regress check-pkgsets-live'

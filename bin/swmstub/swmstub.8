@@ -1,0 +1,362 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 13 2026 $
+.Dt SWMSTUB 8
+.Os
+.Sh NAME
+.Nm swmstub.efi ,
+.Nm byolstub.efi ,
+.Nm swminstall.efi
+.Nd scrotwmos UEFI boot loaders
+.Sh SYNOPSIS
+.Pa \eEFI\eBOOT\eBOOTX64.EFI
+.Sh DESCRIPTION
+The three loaders are x86_64 UEFI applications, installed on the EFI
+system partition (ESP) at the removable-media path, so the firmware
+boots them with no boot entry.
+A loader takes no arguments, reads its files off its own ESP, and
+refuses a file larger than its cap.
+It turns off the firmware watchdog, so the box does not reset at the
+prompt or after a halt.
+.Pp
+A halt stops the CPU; only a power cycle or a reset continues.
+A loader halts when another handle already offers the Linux initrd
+.Pq LoadFile2 .
+.Nm swmstub.efi
+and
+.Nm byolstub.efi
+wipe the initrd buffer and the stack before a halt, and wipe the secret
+archive after the kernel copies it.
+.Ss The prompt
+.Nm swmstub.efi
+and
+.Nm byolstub.efi
+ask for
+.Li USERNAME:
+and
+.Li PASSWORD: ;
+the password does not echo.
+The loader accepts only printable ASCII and discards keys typed before
+a prompt.
+It stores the username nowhere.
+It runs the pair through
+.Xr bcrypt_pbkdf 3
+with the salt of each password slot of
+.Pa keys.wrap .
+The slot whose copy of the master key the result opens
+.Pq XSalsa20-Poly1305
+unlocks.
+A wrong username and a wrong password give the same message.
+.Pp
+After a failure, the loader wipes both and asks again after a wait that
+starts at 1 second and doubles.
+After three failures, it halts with interrupts off: Ctrl-Alt-Del does
+nothing; only the power button continues.
+The loader clears the screen at the lockout and after an unlock.
+.Ss swmstub.efi
+The appliance loader; the banner is green.
+After the unlock, it opens sealed blobs
+.Pq XSalsa20-Poly1305
+from the ESP root, in order: the world's config, the disk key of the
+.Pa swmdata
+volume, the home key when the world has a home image, the firmware when
+the config names it, and the boot image.
+The loader refuses a blob that does not authenticate.
+The config holds
+.Pa dom0.conf ,
+.Pa dom0.fstab ,
+the hostname, and the digests of the boot image's header and of the
+firmware; a config that does not open and check halts the loader.
+The firmware must match its digest; if not, the loader warns and boots
+without it.
+The boot image is an Ed25519 signature under the release key built into
+the loader, a header, and the kernel.
+The header must be for this architecture and this loader's handoff
+version and match the config's digest, and the kernel must match the
+header; any failure halts.
+The loader also reads
+.Pa keymap.xkb ,
+not sealed; when it is missing or too large, the image's own keymap
+stays.
+.Pp
+The kernel gets one initrd, unpacked over its built-in initramfs: the
+firmware, when it opened, under
+.Pa /lib/firmware/
+with the Intel and AMD early microcode;
+.Pa dom0.conf ,
+.Pa dom0.fstab ,
+and, when read,
+.Pa keymap.xkb
+under
+.Pa /etc/scrotwmos/ ;
+.Pa /etc/hostname ,
+.Pa /etc/scrotwmos/boot-partuuid
+.Pq the GPT partition GUID of the loader's ESP, when the firmware names one ,
+and
+.Pa /swm-handoff ,
+mode 0400, the one secret passed on: the master key, a bcrypt hash of
+the password for the screen lock, the disk key, and the home key or
+zeros.
+The loader lays it only when the disk key opens.
+Without it, the box boots, but dom0 keeps its data shut.
+The root monitor reads it, zeroes it, and removes it.
+The loader wipes the master key, the password, and the username before
+the kernel starts.
+.Ss byolstub.efi
+The byol loader; the banner is amber.
+.Pa keys.wrap
+holds one master key under two password slots, the login user's name and
+.Dq rescue ,
+each with the disk's password, and may hold a TPM slot.
+.Pp
+With a TPM slot, the loader measures the newest kernel, its initrd, and
+the command line into PCR 8 and unseals that version's
+.Pa tpm
+file, sealed to PCRs 4, 7, and 8.
+Whatever the TPM answered, it then extends PCR 8 once more, so the
+booted system cannot unseal the key again.
+If that extend fails, the loader wipes the master key and asks for the
+password.
+A TPM boot adds
+.Cm swm.tpm=1
+to the command line, after the measure, and the session starts locked.
+With no TPM, no TCG2 protocol, no
+.Pa tpm
+file, or a refusal, the loader says why and asks for the password.
+A key held down while the banner types skips the TPM.
+.Pp
+The master key opens the sealed disk key, a LUKS key slot of the root.
+The username
+.Dq rescue
+lists the kernels to pick one, Enter for the newest; any other
+username boots the newest.
+The kernel's initrd is the version's
+.Pa initrd ,
+padded to 4 bytes, then
+.Pa /swm-root.key ,
+mode 0400: the disk key.
+The initramfs opens the root with it
+.Pq Cm rd.luks.key=/swm-root.key:/
+and asks for the password when it does not open.
+The typed password never leaves the loader.
+.Ss swminstall.efi
+The install media's loader; the banner is green.
+It asks for nothing and holds no secret.
+It boots
+.Pa installer.signed :
+an Ed25519 signature under the installer key built into the loader, not
+the release key, a header for this architecture that takes no handoff,
+and the installer kernel, whose initramfs is built in.
+Any failure halts.
+.Sh FILES
+Appliance ESP,
+.Nm swmstub.efi :
+.Bl -tag -width "\eEFI\eBOOT\eBOOTX64.EFIXX" -compact
+.It Pa \eEFI\eBOOT\eBOOTX64.EFI
+the loader
+.It Pa \ekeys.wrap
+the key slots, one per username
+.It Pa \ekeymap.xkb
+the compiled keymap
+.It Pa \e Ns Ar xxxxxxxxxxxxxxxx
+sealed blobs: each world's config and boot image, the disk key, home
+keys, and the firmware
+.El
+.Pp
+byol ESP,
+.Nm byolstub.efi :
+.Bl -tag -width "\eEFI\escrotwmos\e<ver>\evmlinuzXX" -compact
+.It Pa \eEFI\eBOOT\eBOOTX64.EFI
+the loader
+.It Pa \eEFI\escrotwmos\ekeys.wrap
+the key slots
+.It Pa \eEFI\escrotwmos\e Ns Ar xxxxxxxxxxxxxxxx
+the disk key, sealed
+.It Pa \eEFI\escrotwmos\ekernels
+kernel versions, the newest first; the loader reads at most 16 and skips
+a line that is not 1 to 63 of
+.Bq A-Za-z0-9._+-
+or that starts with a dot
+.It Pa \eEFI\escrotwmos\ecmdline
+the kernel's command line, one line of ASCII
+.It Pa \eEFI\escrotwmos\e Ns Ar ver Ns Pa \evmlinuz
+a kernel
+.It Pa \eEFI\escrotwmos\e Ns Ar ver Ns Pa \einitrd
+its initramfs
+.It Pa \eEFI\escrotwmos\e Ns Ar ver Ns Pa \etpm
+its key sealed to the TPM, when enrolled
+.El
+.Pp
+Install media ESP,
+.Nm swminstall.efi :
+.Bl -tag -width "\eEFI\eBOOT\eBOOTX64.EFIXX" -compact
+.It Pa \eEFI\eBOOT\eBOOTX64.EFI
+the loader
+.It Pa \einstaller.signed
+the signed installer kernel
+.El
+.Sh DIAGNOSTICS
+A message that starts with
+.Sq \&?
+ends the boot unless noted.
+A message between
+.Sq **
+marks is a warning; the boot goes on.
+.Bl -diag
+.It ?FILE NOT FOUND\ \ ERROR -- cannot read keys.wrap
+.Pq swmstub.efi
+Missing or too large.
+.It ?BAD DATA\ \ ERROR -- keys.wrap is corrupt
+It does not parse.
+.It ?ACCESS DENIED -- unlock failed
+Wrong username or password; the prompt returns.
+.It ?TOO MANY TRIES -- power off to retry
+Three failures; power off.
+.It ?FILE NOT FOUND\ \ ERROR -- cannot read boot image
+.Pq swmstub.efi
+.It ?LOAD\ \ ERROR -- boot image failed
+The world's config or boot image does not open, does not verify, or
+the two are not one pair; or another initrd provider is up.
+The message does not say which.
+.Nm byolstub.efi
+gives it only for another initrd provider.
+.It ** HANDOFF FAILED -- NO DATA UNLOCK **
+.It ** SCREEN HASH FAILED -- NO DATA UNLOCK **
+.Pq swmstub.efi
+The box boots, but dom0 cannot open its data.
+.It ** TEST KEY -- NOT FOR PRODUCTION **
+.It ** NIGHTLY KEY -- NOT A RELEASE **
+.Pq swmstub.efi , swminstall.efi
+Under the banner on every boot: the loader trusts a test key, whose
+secret is public, or a nightly key, not a release's.
+.It totp: disk key failed; codes not checked; power off
+.Pq swmstub.efi
+The world's disk key is missing or does not open.
+Every world has one, and the TOTP mark in
+.Pa keys.wrap
+is checked with it, so the loader halts.
+.It totp: codes gone; tampering suspected; power off
+.Pq swmstub.efi
+The TOTP mark in
+.Pa keys.wrap
+does not match the ESP: it says on and the
+.Pa totp
+seal is gone or another, it says off and a seal is there, or its MAC
+fails.
+.It totp: seal not read; tampering suspected; power off
+.It totp: boot changed since seal; tampering suspected; power off
+.It totp: TPM gave no code: command 0x..., rc 0x...; power off
+.Pq swmstub.efi
+Before the prompt: the
+.Pa totp
+seal is there but cannot be read, the TPM refuses it for this boot's
+PCRs, or no TPM opens it.
+For the last, the command is the last one sent to the TPM, the rc its
+response code, in hex.
+Both are 0 when no command was sent (no TPM, or the file is not a
+seal), or when the seal gave a secret of the wrong size.
+A command with rc 0 is a response the stub refused after it: not the
+storage key the seal names, or a response whose HMAC fails.
+A second line says the way back:
+.Dl from the stick: swmtool unlock, then totp off
+.It totp: PCR 8 cap failed; power off
+.Pq swmstub.efi
+The final extend that keeps the booted image from the seal failed.
+.It ** FIRMWARE FAILED -- BOOTING WITHOUT **
+.Pq swmstub.efi
+The firmware blob is missing, does not open, or does not match.
+Devices that need it do not work.
+.It ?FILE NOT FOUND\ \ ERROR -- path
+.Pq byolstub.efi
+The named file under
+.Pa \eEFI\escrotwmos
+is missing or too large.
+.It ?FILE NOT FOUND\ \ ERROR -- no kernel listed
+.Pq byolstub.efi
+.It NOTE: TPM seal missing. Login required to reseal TPM.
+.Pq byolstub.efi
+The newest kernel has no
+.Pa tpm
+file: the first boot after an install or an update.
+The loader asks for the password.
+.It ?TPM ERROR: disk not opened
+.Pq byolstub.efi
+The TPM did not open the disk: no TPM 2.0, a bad
+.Pa tpm
+file, or a cleared TPM.
+The loader asks for the password.
+.It WARNING: no install or update since last boot: power off; tampering suspected
+.Pq byolstub.efi
+On the line after
+.Ql ?TPM ERROR: disk not opened ,
+when PCR 4, 7, or 8 is not the sealed value: the loader, Secure Boot,
+the kernel, the initrd, or the command line changed, and no install or
+update removed the
+.Pa tpm
+file.
+The loader asks for the password.
+.It ?TPM ERROR: PCR 8 cap failed
+.Pq byolstub.efi
+The TPM opened the disk, but the final extend failed.
+The loader wipes the master key and asks for the password.
+.It ?ILLEGAL QUANTITY\ \ ERROR
+.Pq byolstub.efi
+Rescue: not a listed kernel number; the loader asks again.
+.It ?LOAD\ \ ERROR -- disk key failed
+.Pq byolstub.efi
+The sealed disk key is missing or does not open.
+.It ?OUT OF MEMORY\ \ ERROR
+.Pq byolstub.efi
+No firmware memory for the command line.
+.It ?FILE NOT FOUND\ \ ERROR -- cannot read installer.signed
+.It ?LOAD\ \ ERROR -- another initrd provider is up
+.Pq swminstall.efi
+.It ?LOAD\ \ ERROR -- installer.signed failed its check
+.Pq swminstall.efi
+Bad signature, wrong key, wrong architecture, or the image wants a
+handoff.
+.It ?LOAD\ \ ERROR -- LoadImage failed
+.It ?LOAD\ \ ERROR -- no loaded image
+The firmware refused the kernel.
+.It ?BREAK\ \ ERROR -- boot image returned
+.It ?BREAK\ \ ERROR -- the kernel returned
+.It ?BREAK\ \ ERROR -- the installer returned
+The kernel exited back to the loader.
+.El
+.Sh SEE ALSO
+.Xr bcrypt_pbkdf 3 ,
+.Xr scrotwmos 7 ,
+.Xr swmtool 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us
+.Sh CAVEATS
+The loaders are not signed for UEFI Secure Boot.
+.Pp
+.Nm byolstub.efi
+verifies nothing it boots.
+It uses the kernel, the initrd, and the command line as the ESP holds
+them, and the disk key goes to whatever kernel is there.
+With a TPM slot, a changed kernel, initrd, or command line only stops
+the TPM from unsealing and shows a warning; the password still boots
+it.
+.Pp
+The firmware's console driver keeps the typed keys in its own memory,
+where the loader cannot wipe them.
+.Pp
+The lockout does not survive a reset: a reset before the third failure
+gives three more tries.
+.Pp
+.Pa keys.wrap
+can be attacked offline; the password is the barrier.

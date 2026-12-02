@@ -1,0 +1,690 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 5 2026 $
+.Dt SWMTOOL-ANSWER 5
+.Os
+.Sh NAME
+.Nm swmtool-answer
+.Nd scrotwmos install plan
+.Sh DESCRIPTION
+An answer file, or plan, tells
+.Xr swmtool 8
+what to install.
+.Cm swmtool plan
+writes one from the install questions, and
+.Cm swmtool install
+reads one.
+.Pp
+The format is that of
+.Xr scrotwmos.conf 5 :
+one
+.Ar key Li = Ar value
+per line, an optional
+.Bq Ar name
+after the key, and
+.Ql #
+for a comment, at the start of a line or after a value: a value has no
+.Ql #
+in it.
+Only
+.Ql =
+is allowed.
+Each key appears once.
+An unknown key is refused.
+There is no password key.
+Passwords come from the terminal or from
+.Fl \-passwords
+when the plan is installed.
+A
+.Ic password
+key is refused by name.
+.Pp
+A plan installs one of two things, by
+.Ic base :
+.Li dom0 ,
+the appliance with its worlds, or
+.Li byol ,
+a plain Void Linux with scrotwmos as its window manager.
+.Sh THE MACHINE
+.Bl -tag -width Ds
+.It Ic base
+.Li dom0
+(the default) or
+.Li byol .
+.It Ic keyboard
+The keyboard layout, one the install stick carries, compiled in its
+release's
+.Pa keymaps/ :
+.Li us , gb , de , fr , es , it , nl , pt , se , no , dk , fi , be , ch
+or
+.Li br .
+Required.
+Passwords are typed in it, at the boot too.
+A password with a character that needs AltGr is refused: the boot may
+not read AltGr.
+At the boot, type a password's digits on the main row, not the keypad:
+where the digits need Shift
+.Pq Li fr , be
+the keypad types other characters there.
+Over a serial console, the boot reads the keys as US for a layout other
+than US: type the keys a US keyboard has for the password.
+.It Ic disk
+The disk to erase:
+.Pa /dev/ Ns Ar disk ,
+a whole disk by its serial as
+.Pa /dev/disk/by-id/ Ns Ar name ,
+or
+.Li largest ,
+.Li largest-nvme ,
+or
+.Li only ,
+which never pick a removable disk.
+.Li only
+refuses a box with none or more than one.
+Required.
+.It Ic erase
+.Li yes
+or
+.Li no :
+whether a disk that holds data is erased, as
+.Fl \-force
+does.
+The default is
+.Li no :
+such a disk is refused, and nothing is written.
+.It Ic unattended
+.Li yes
+or
+.Li no :
+whether the install stick installs this plan with no question, when the
+plan is on the stick as
+.Pa swm/plan .
+The default is
+.Li no :
+the stick shows the disk and asks for its name first.
+.Nm swmtool
+itself asks nothing only under
+.Fl \-batch .
+.It Ic hostname
+Letters, digits, dots, and hyphens, 63 at most; the first is a letter
+or a digit.
+The default is
+.Li scrotwmos .
+.It Ic timezone
+A zone under
+.Pa /usr/share/zoneinfo .
+Required.
+For
+.Li dom0 ,
+it is
+.Li UTC .
+.It Ic repo
+Where the packages and the firmware come from: an http or https URL, or
+an absolute path.
+The default is the Void mirror,
+.Lk https://repo-fastly.voidlinux.org/current .
+.It Ic swap
+The swap partition:
+.Li auto
+(the default, the machine's memory plus 10 percent, rounded up to a
+GiB, 1 GiB at least),
+.Li none ,
+or a size of 1 to 6 digits and
+.Cm M
+or
+.Cm G ,
+256M at least.
+A disk with no room for it beside the ESP and swmdata (a dom0's) or the
+root, 4 GiB at least (a byol's), is refused: answer a smaller swap.
+The swap gets a new key at each boot, a byol's and a dom0's alike.
+.It Ic swap_fill
+.Li yes
+(the default) to overwrite the swap partition with random data, or
+.Li no .
+.It Ic network
+.Li dhcp
+(the default) or
+.Li static .
+A plan with
+.Li static
+is parsed, but
+.Cm swmtool install
+refuses it before anything is written.
+.It Ic address
+With
+.Ic network
+=
+.Li static
+only, and then required: the address and its prefix length,
+.Ar a.b.c.d Ns / Ns Ar n ,
+.Ar n
+from 8 to 30, the address a unicast host on its subnet, neither the
+network nor the broadcast address.
+.It Ic gateway
+With
+.Ic network
+=
+.Li static
+only, and then required: another host on
+.Ic address Ns 's
+subnet.
+.It Ic dns
+With
+.Ic network
+=
+.Li static
+only, and then required: one to three name servers, separated by
+commas.
+.El
+.Sh THE APPLIANCE
+These keys are for
+.Li dom0 .
+.Bl -tag -width Ds
+.It Ic allow_hotplug
+.Li yes
+or
+.Li no
+(the default): whether the appliance takes input devices plugged in
+after boot.
+A byol plan with it is refused: byol's is its own OS's policy.
+.It Ic dev_vm
+.Li yes
+or
+.Li no
+(the default): whether each USB controller with nothing on it at boot
+goes to the device VM, dev.vm
+.Pq Xr scrotwmos.conf 5 .
+A byol plan with it is refused.
+.It Ic points
+.Li yes
+(the default) or
+.Li no :
+whether the root monitor takes a point of a world's home each hour, read
+back with
+.Nm swmtool Cm points
+and
+.Cm open Fl \-point .
+Points share the disk with the worlds, so the disk fills sooner.
+A world added later with
+.Nm swmtool Cm world
+takes the same.
+A byol plan with it is refused.
+.It Ic backup_disk
+A USB disk, erased and made the backup place of each A/B world that
+is a container, as F11's
+.Cm p
+makes one:
+.Pa /dev/disk/by-id/ Ns Ar name
+only, never
+.Pa /dev/sd Ns Ar X ,
+whose name moves between boots.
+The install makes it one XFS file system with a directory for each
+world, by the world's name.
+The first boot then copies the home there with no question.
+A disk plugged in after boot waits for F7's accept, as any USB device.
+Refused when it is the install disk or the install stick, when it is
+not on USB (the root monitor finds a place on USB alone), not a whole disk or
+in use, when no A/B world is a container, and for a byol, which has no
+backup place.
+A disk that holds data is erased only with
+.Ic erase
+or
+.Fl \-force ,
+as the install disk.
+None is the default: no disk is touched, and F11 makes the place later.
+.It Ic nic_allow Ns Bq Ar address
+A network card the release has not measured, allowed at install, a
+.Li dom0 Ns 's:
+.Ar address
+as sysfs names it
+.Pq Li 0000:59:00.0 ,
+the value its vendor, device, subsystem vendor, and subsystem device,
+four hex digits each, lowercase
+.Pq Li 8086:15f3:8086:0000 .
+The install seals each world's approval of it as F5 does.
+The approval is bound to the card's ids, address, and IOMMU group, to
+the box's identity, and to the net VM's kernel.
+The first boot then gives the card to the net VM with no measure.
+Refused when the card is not at that address with those ids, its
+release row is not
+.Li none
+or
+.Li deferred ,
+its IOMMU group holds another device but a port, or the box has no
+identity.
+Refused for a byol.
+At most 16, one for each address.
+.It Ic rom_approve Ns Bq Ar address
+An option ROM approved at install, a
+.Li dom0 Ns 's:
+the value the ROM's sha256 as the first boot's probe reads it, 64
+lowercase hex digits.
+The install seals each world's record of it as F9's approval does.
+Refused when the device at
+.Ar address
+has no ROM, or another, or is one the wizard does not ask of: its
+release row not allowed and no
+.Ic nic_allow
+for it.
+Refused for a byol.
+At most 16, one for each address.
+Each world's record says
+.Dq approved at install ,
+as F9 lists it.
+.El
+.Ss Worlds
+A plan for
+.Li dom0
+names one or more worlds.
+Each world's keys take its name as the selector.
+There must be at least one A/B world, at most one rescue and one decoy
+world, and at most eight usernames in all, none used twice.
+.Bl -tag -width Ds
+.It Ic world Ns Bq Ar w
+The kind of world
+.Ar w :
+.Li ab ,
+.Li rescue ,
+or
+.Li decoy .
+A name starts with a lowercase letter and holds lowercase letters,
+digits, and hyphens, 16 at most, and is not
+.Li host
+or
+.Li share .
+.It Ic world_users Ns Bq Ar w
+The usernames that boot the world, separated by commas: two for
+.Li ab ,
+slot A first, and one for the others.
+A username starts with a lowercase letter and holds lowercase letters,
+digits, underscores, and hyphens, 32 at most, and is not
+.Li root
+or
+.Li nobody .
+.It Ic world_isolation Ns Bq Ar w
+.Li container
+(the default) or
+.Li vm .
+A decoy is always a VM, and a rescue world always a container.
+.It Ic world_net Ns Bq Ar w
+What the world's session reaches:
+.Li guest
+(the default), the internet only;
+.Li lan ,
+the LAN only;
+.Li full ,
+both; or
+.Li none .
+On a dom0 with no network,
+.Li none
+only.
+Not on a rescue world, which uses the host's network, nor on a decoy,
+which is always
+.Li guest .
+.It Ic world_lang Ns Bq Ar w
+The session's
+.Ev LANG :
+.Li C.UTF-8 ,
+.Li en_US.UTF-8 ,
+or a keyboard layout's locale:
+.Li en_GB.UTF-8 ,
+.Li de_DE.UTF-8 ,
+.Li fr_FR.UTF-8 ,
+.Li es_ES.UTF-8 ,
+.Li it_IT.UTF-8 ,
+.Li nl_NL.UTF-8 ,
+.Li pt_PT.UTF-8 ,
+.Li sv_SE.UTF-8 ,
+.Li nb_NO.UTF-8 ,
+.Li da_DK.UTF-8 ,
+.Li fi_FI.UTF-8 ,
+.Li fr_BE.UTF-8 ,
+.Li de_CH.UTF-8 ,
+or
+.Li pt_BR.UTF-8 .
+For a container; not on a rescue world.
+When it is not given, the
+.Ic keyboard Ns 's
+first layout's:
+.Li us
+gives
+.Li C.UTF-8 ,
+.Li gb
+.Li en_GB.UTF-8 ,
+.Li be
+.Li fr_BE.UTF-8 ,
+and so on; any other layout
+.Li C.UTF-8 .
+The wizard asks for the keyboard alone and writes no
+.Ic world_lang .
+.It Ic world_pids_max Ns Bq Ar w
+The most processes and threads the world's session may run:
+.Li 4096 ,
+.Li 8192
+(the default), or
+.Li 16384 .
+For a container; not on a rescue world.
+.It Ic world_packages Ns Bq Ar w
+Package sets, separated by commas, each once:
+.Li shell ,
+.Li firefox ,
+.Li chromium ,
+.Li c-development ,
+.Li go-development ,
+.Li office ,
+.Li nvidia ,
+and
+.Li rescue .
+.Li nvidia
+is what a VM given a whole NVIDIA GPU needs.
+The wizard adds it to the VM that takes one.
+The default is
+.Li shell ,
+and
+.Li shell,rescue
+for a rescue world, which must keep
+.Li rescue .
+.It Ic world_apps Ns Bq Ar w
+More packages by name, separated by commas, 32 at most.
+.It Ic world_gpu Ns Bq Ar w
+As
+.Ic world_session_gpu ,
+for an A/B world's own session when it is a VM.
+.It Ic world_share Ns Bq Ar w
+.Li yes
+or
+.Li no :
+whether the world's default session (named after the world) is in the
+world's share, a directory at
+.Pa /share
+on an image under the world's key alone.
+The default is
+.Li no .
+The world gets its share only if one of its sessions is in it, and a
+session not in it has no route to it.
+Rescue and decoy worlds take
+.Li no .
+.El
+.Ss Sessions
+An A/B world can have up to four sessions besides its own.
+Each session's keys take its name as the selector.
+The name follows the world name's rule and is not a world's name.
+.Bl -tag -width Ds
+.It Ic world_session Ns Bq Ar s
+The A/B world the session belongs to.
+.It Ic world_session_ws Ns Bq Ar s
+The session's workspaces, from 1 to 10, as a range such as
+.Li 4-6
+or a list such as
+.Li 4,6 .
+Required.
+No two sessions share a workspace, and the world keeps at least one.
+.It Ic world_session_kind Ns Bq Ar s
+.Li vm
+(the default) or
+.Li container .
+.It Ic world_session_net Ns Bq Ar s
+As
+.Ic world_net :
+.Li guest
+(the default),
+.Li lan ,
+.Li full ,
+or
+.Li none .
+On a dom0 with no network,
+.Li none
+only.
+A session belongs to an A/B world, never to a rescue world or a decoy.
+.It Ic world_session_gpu Ns Bq Ar s
+.Li none ,
+.Li graphics ,
+or
+.Li compute :
+whether this VM takes the box's held GPU whole, and with
+.Li compute
+for computing too, as
+.Ic session_gpu
+in
+.Xr scrotwmos.conf 5 .
+The default is
+.Li none .
+A container cannot.
+.It Ic world_session_packages Ns Bq Ar s
+Package sets, as for a world.
+The default is the world's.
+.It Ic world_session_apps Ns Bq Ar s
+More packages, as for a world.
+The default is the world's.
+.It Ic world_session_share Ns Bq Ar s
+.Li yes
+or
+.Li no :
+whether the session is in its world's share.
+The default is
+.Li no .
+.El
+.Sh BYOL
+These keys are for
+.Li byol .
+.Bl -tag -width Ds
+.It Ic user
+The login user, a username by the rule of
+.Ic world_users .
+Optional:
+.Ic swmtool plan
+writes none, and install asks for it beside its password, at the end.
+.It Ic password_hash
+The login password as a
+.Xr crypt 3
+hash: SHA512crypt,
+.Li $6$rounds= Ns Ar n Ns Li $ Ns Ar salt Ns Li $ Ns Ar hash ,
+with
+.Ar n
+at least 1000000.
+A cheaper hash is refused: it is of the disk's password too.
+Make one with
+.Dl openssl passwd -6 -salt 'rounds=1000000$<salt>'
+Optional:
+.Ic swmtool plan
+writes none, and install asks for the password, twice, as a dom0's, and
+makes the hash.
+A plan that holds one is a secret: the hash can be attacked offline.
+byol is always encrypted, by this one password: the login's, the boot's,
+and the disk's.
+The password itself never comes from the plan.
+Install takes it as
+.Fl \-passphrase\-file
+in
+.Xr swmtool 8
+says.
+It refuses one that is not the one the hash is of.
+There is no
+.Ic encrypt
+key: a plan that has one is refused.
+.It Ic packages
+Package sets, as for a world.
+The default is
+.Li shell .
+.It Ic dark
+.Li yes
+(the default) for a dark desktop: Firefox, GTK (gvim, menus), and
+Chromium, set at each start of the compositor; or
+.Li no .
+A dom0 plan with it is refused.
+.It Ic serial_console
+A serial console, such as
+.Li ttyS0,115200 :
+a serial port, not a VT, then optionally a comma and the speed, with the
+kernel's parity, bits, and flow after it.
+The kernel's console goes to the port, and the runit service
+.Li swm-getty- Ns Ar port
+asks for a login there at the speed, 9600 when none is given.
+A dom0 plan with it is refused.
+.It Ic tpm
+.Li no
+(the default), the password opens the disk;
+.Li yes ,
+the TPM opens it, the password the fallback; or
+.Li password ,
+the TPM and the password together open it, the recovery phrase the
+fallback.
+The install adds the TPM's slots and its key and seals nothing.
+The first boot asks for the password and then seals; with
+.Li password ,
+that seal takes the password's own slots out.
+With
+.Li password ,
+the first boot shows the recovery phrase, 12 words, after the
+password, and waits for a key; it does so until the seal.
+On a box with no TPM 2.0, install refuses the plan before the disk is
+touched.
+A dom0 plan with it is refused.
+.It Ic restore
+The place a restore takes the root from: an absolute path to a
+directory that the user mounted before the install, the directory that
+.Cm swmtool tt place
+named on the old box.
+It can be on a USB disk, an NFS export, an SMB share, or any other file
+system.
+The install then lays the new disk out, pulls the root from the place,
+and fills nothing: the root holds its packages, its user, and its
+settings.
+The place's password comes from
+.Fl \-place\-passwords
+or is asked; see
+.Xr swmtool 8 .
+The path is checked whole before the disk is touched.
+The answer's
+.Ic user
+must be an account of the restored root.
+It needs
+.Ic restore_hour .
+A dom0 plan with it is refused.
+.It Ic restore_hour
+The hour of the copy to restore,
+.Ar YYYYMMDD Ns Li T Ns Ar HH Ns Li Z ,
+as
+.Cm swmtool tt status
+shows the place's newest copy.
+It needs
+.Ic restore .
+.El
+.Ss byol's sessions
+byol takes no world keys, and a dom0 takes none of these.
+A byol can have up to nine sessions besides
+.Li host ,
+the byol itself, which keeps every workspace that no session takes and
+at least one.
+Each session's keys take its name as the selector; the name follows
+the world name's rule.
+.Bl -tag -width Ds
+.It Ic session Ns Bq Ar s
+.Li container
+or
+.Li vm :
+the session and its kind.
+A container's root is
+.Pa /srv/ Ns Ar s ,
+and its home is
+.Pa /var/lib/scrotwmos/home/ Ns Ar s ,
+bound at
+.Pa /home/ Ns Ar s .
+A VM's disk is
+.Pa /var/lib/scrotwmos/vm/ Ns Ar s Ns .img ,
+an xfs on a thin 32G file.
+Session
+.Ar i ,
+in the order of the plan, runs as uid 500001 +
+.Ar i .
+.It Ic session_ws Ns Bq Ar s
+The session's workspaces, as
+.Ic world_session_ws .
+Required.
+No two sessions share a workspace.
+.It Ic session_net Ns Bq Ar s
+As
+.Ic world_net :
+.Li guest
+(the default),
+.Li lan ,
+.Li full ,
+or
+.Li none .
+A container with a network is routed by the net VM when one runs with
+a network card.
+Otherwise, the host routes it as a VM.
+.It Ic session_packages Ns Bq Ar s
+Package sets, as for a world, but not
+.Li rescue .
+The default is
+.Li shell .
+.It Ic session_apps Ns Bq Ar s
+More packages, as for a world.
+.It Ic session_share Ns Bq Ar s
+.Li yes
+or
+.Li no
+(the default): whether the session is in the share,
+.Pa /share ,
+which is made when a session joins it: owned by root, group 510000,
+mode 3770.
+.El
+.Sh EXAMPLES
+An appliance with an everyday world, a VM for development on
+workspaces 4 to 6, and a rescue world:
+.Bd -literal -offset indent
+base = dom0
+keyboard = us
+disk = /dev/nvme0n1
+timezone = UTC
+hostname = orchard
+allow_hotplug = yes
+world[ab] = ab
+world_users[ab] = alice,aliceb
+world_packages[ab] = shell,firefox
+world_session[development] = ab
+world_session_ws[development] = 4-6
+world_session_packages[development] = shell,go-development
+world[rescue] = rescue
+world_users[rescue] = rescue
+.Ed
+.Pp
+A byol with two containers for agents, sharing
+.Pa /share ,
+and a VM on workspace 5:
+.Bd -literal -offset indent
+base = byol
+keyboard = us
+disk = /dev/nvme0n1
+timezone = UTC
+user = alice
+password_hash = $6$...
+session[agent-a] = container
+session_ws[agent-a] = 3
+session_share[agent-a] = yes
+session[agent-b] = container
+session_ws[agent-b] = 4
+session_share[agent-b] = yes
+session[sandbox] = vm
+session_ws[sandbox] = 5
+.Ed
+.Sh SEE ALSO
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmos 7 ,
+.Xr swm-tt 8 ,
+.Xr swmtool 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

@@ -1,0 +1,125 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 20 2026 $
+.Dt TTD 8
+.Os
+.Sh NAME
+.Nm ttd
+.Nd byol's time travel
+.Sh SYNOPSIS
+.Nm ttd
+.Sh DESCRIPTION
+.Nm
+takes the points of a byol's root and its copies to a place, as the
+appliance's root monitor does for a world's home.
+It runs as root, a runit service, on a root that is the store's image,
+.Pa /swmdata/images/root.img ;
+on another root the service goes down.
+.Pp
+A point is a reflink clone of the root's image, in
+.Pa /swmdata/images/tt/ ,
+taken while the root is frozen, each hour the root changed.
+.Nm
+keeps every point of the last day, one a day for the week before, then
+one a week for 104 weeks.
+It takes no point while the store has less than 5% free.
+Under 1% free, it stops a running copy, deletes
+.Pa root.prev.img ,
+and then, while the store is still under 1% free, deletes every point.
+Each hour it gives the store back what it freed.
+Time travel starts off.
+.Pp
+.Nm
+answers
+.Cm swmtool tt
+on its socket: status, on and off, take, delete, mount and umount, back,
+and place.
+It takes a command only from a root client.
+The command must come whole in 2 seconds.
+Its memory is locked: it lives on the root that it freezes.
+.Pp
+One writer at a time:
+.Nm
+holds
+.Pa /run/tt.lock
+while it runs, and does not start while a
+.Xr tt 8
+holds it.
+.Xr tt 8
+refuses while
+.Nm
+runs.
+.Pp
+The place is a directory that the user mounted: XFS, ext4, btrfs, FAT
+or exFAT on a disk, an NFS export, or an SMB share.
+FUSE is refused.
+Each copy runs on the box, in a root child process that mounts its own
+copy of the directory nosuid, nodev and noexec.
+When the directory is not mounted, the place is absent:
+.Nm
+makes no copy and says so; its points go on.
+A place that
+.Xr tt 8
+refuses, ttd refuses too.
+.Nm
+forks the child at each job, so the child holds what
+.Nm
+holds then.
+.Sh FILES
+.Bl -tag -width "/swmdata/images/root.prev.imgXX" -compact
+.It Pa /run/tt.lock
+the one writer's lock
+.It Pa /run/ttd.sock
+the socket
+.Cm swmtool tt
+asks
+.It Pa /swmdata/images/root.img
+the root's image
+.It Pa /swmdata/images/root.next.img
+a rollback the next boot takes
+.It Pa /swmdata/images/root.prev.img
+the root before the last rollback
+.It Pa /swmdata/images/tt/
+the points and the record
+.It Pa /points/ Ns Ar hour
+a point mounted read\-only
+.It Pa /var/log/ttd/
+the log
+.El
+.Sh SIGNALS
+.Bl -tag -width "SIGTERMXX" -compact
+.It Dv SIGINT , SIGTERM
+Start no new point or copy.
+Give a running job 10 seconds to end, stop it, then exit.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 on
+.Dv SIGINT
+or
+.Dv SIGTERM .
+It exits 1 when it is not root, when a
+.Xr tt 8
+holds
+.Pa /run/tt.lock ,
+when the root is not a store's image, or when it cannot make its
+socket.
+It exits 2 on an argument.
+.Sh SEE ALSO
+.Xr scrotwmos-byol 7 ,
+.Xr swmtool 8 ,
+.Xr tt 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

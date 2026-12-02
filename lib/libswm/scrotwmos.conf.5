@@ -1,0 +1,2768 @@
+.\" Copyright (c) 2009-2026 Marco Peereboom <marco@peereboom.us>
+.\" Copyright (c) 2009-2011 Ryan McBride <mcbride@countersiege.com>
+.\" Copyright (c) 2009 Darrin Chandler <dwchandler@stilyagin.com>
+.\" Copyright (c) 2009 Pierre-Yves Ritschard <pyr@spootnik.org>
+.\" Copyright (c) 2010 Tuukka Kataja <stuge@xor.fi>
+.\" Copyright (c) 2011 Jason L. Wright <jason@thought.net>
+.\" Copyright (c) 2011-2026 Reginald Kennedy <rk@rejii.com>
+.\" Copyright (c) 2011-2012 Lawrence Teo <lteo@lteo.net>
+.\" Copyright (c) 2011-2012 Tiago Cunha <tcunha@gmx.com>
+.\" Copyright (c) 2012-2015 David Hill <dhill@mindcry.org>
+.\" Copyright (c) 2014-2015 Yuri D'Elia <yuri.delia@eurac.edu>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: October 9 2026 $
+.Dt SCROTWMOS.CONF 5
+.Os
+.Sh NAME
+.Nm scrotwmos.conf
+.Nd scrotwmos window manager configuration file
+.Sh DESCRIPTION
+.Nm
+configures the scrotwmos window manager:
+.Xr swm-wl 1 ,
+the Wayland compositor, and
+.Xr swm-x11 1 ,
+the X11 window manager.
+Both read the same file.
+Most keywords mean the same on both.
+The
+.Sx BACKENDS
+section lists the ones that do not.
+.Pp
+A spectrwm configuration works with few changes.
+spectrwm's
+.Ic bar_delay ,
+.Ic java_workaround ,
+.Ic screenshot_app ,
+and
+.Ic screenshot_enabled
+are read and ignored.
+.Nm
+adds sessions, which run each workspace's programs in a container or a
+virtual machine, and the keys of the appliance, where
+.Xr swm-wl 1
+is the whole operating system.
+.Pp
+The window manager reads the first of these files that exists:
+.Pp
+.Bl -enum -offset indent -compact
+.It
+.Pa ~/.scrotwmos.conf
+.It
+.Pa /etc/scrotwmos.conf
+.El
+.Pp
+.Xr swm-wl 1
+then reads
+.Pa ~/.scrotwmos-wayland.conf ,
+if it exists, on top of it.
+A file named with
+.Fl c
+.Pq Xr swm-x11 1
+or
+.Fl f
+.Pq Xr swm-wl 1
+replaces all of them, the Wayland file included.
+On the appliance, the file is
+.Pa /etc/scrotwmos/dom0.conf ,
+sealed by the installer.
+.Pp
+Each line is
+.Pp
+.Dl Ar keyword Ns Oo Ar selector Oc Li = Ar value
+.Pp
+where
+.Ql =
+may be
+.Ql +=
+or
+.Ql -=
+for the keywords that take a list.
+For example:
+.Pp
+.Dl color_focus = red
+.Dl quirk[XTerm] += FLOAT
+.Dl session_isolation[www] = vm
+.Pp
+Keywords are not case sensitive.
+Enable or disable an option with 1 or 0.
+.Pp
+A
+.Ql #
+starts a comment, at the start of a line or after a value.
+Write
+.Ql \e#
+for a
+.Ql #
+that is part of the value.
+A line that ends in
+.Ql \e
+continues on the next line.
+A
+.Ql \e
+in a comment does not.
+Write
+.Ql \e\e
+for a
+.Ql \e
+that is part of the value.
+A value keeps the quotes in it as written.
+Only the
+.Ic *_mark_*
+keywords and the arguments of a
+.Ic program
+take quotes off.
+There, single or double quotes keep spaces together, and a backslash
+escapes a quote.
+A mark may be the empty string,
+.Li '' .
+.Pp
+The first line that does not parse stops the parse, and the window
+manager refuses to start.
+A restart of
+.Xr swm-x11 1
+comes up instead on what parsed before the bad line.
+A reload that fails keeps the lines before the bad one and says so.
+.Pp
+A color is
+.Li rgb: Ns Ar r Ns / Ns Ar g Ns / Ns Ar b
+or
+.Li rgba: Ns Ar r Ns / Ns Ar g Ns / Ns Ar b Ns / Ns Ar a ,
+with 1 to 4 hex digits each,
+.Li \e# Ns Ar rrggbb ,
+or a name, such as
+.Li red .
+.Xr swm-x11 1
+takes every name its X server knows.
+See
+.Sx BACKENDS
+for the names
+.Xr swm-wl 1
+knows.
+Anything else stops the parse.
+The alpha of
+.Li rgba:
+shows only on an X screen with an alpha channel, a 32-bit visual.
+On any other screen, the color is opaque.
+.Sh KEYWORDS
+.Bl -tag -width 2m
+.It Ic autorun
+Launch an application in a specified workspace at start.
+Defined in the format
+.Li ws Ns Bo Ar idx Bc : Ns Ar application .
+For example, ws[2]:foot launches a terminal in workspace 2.
+Specify
+.Sq ws[-1]
+to launch applications such as panels in free mode to keep them always
+mapped.
+.Xr swm-wl 1
+starts these on the host, not in a session, once at start.
+Refused on the appliance.
+.It Ic bar_action
+External script that populates additional information in the status bar,
+such as battery life.
+Refused on the appliance.
+.It Ic bar_action_expand
+Process
+.Ic bar_format
+character sequences in
+.Ic bar_action
+output.
+The default is 0.
+.It Ic bar_at_bottom
+Place the status bar at the bottom of each region instead of the top.
+The default is 0.
+.It Ic bar_border Ns Bq Ar x
+Border color of status bar(s) on screen number
+.Ar x .
+The default is rgb:00/80/80.
+.It Ic bar_border_free Ns Bq Ar x
+Border color of a status bar for a focused region on screen number
+.Ar x
+when a workspace-free window is focused.
+The default is rgb:80/80/00.
+.It Ic bar_border_unfocus Ns Bq Ar x
+Border color of status bar(s) for unfocused region(s) on screen number
+.Ar x .
+The default is rgb:00/40/40.
+.It Ic bar_border_width
+Set status bar border thickness in pixels.
+The default is 1.
+Set it to 0 to disable the border.
+.It Ic bar_color Ns Bq Ar x
+Background color of status bar(s) on screen number
+.Ar x .
+The default is black.
+.Pp
+A comma-separated list of colors: the first is the background, and the
+markup sequence
+.Ic +@bg=n;\&
+selects color n, counting from 0.
+.Ic bar_color_free
+and
+.Ic bar_color_unfocus
+take the same list.
+A color they leave out is taken from
+.Ic bar_color .
+.It Ic bar_color_free Ns Bq Ar x
+Background color of a status bar for a focused region on screen number
+.Ar x
+when a workspace-free window is focused.
+The default is rgb:40/40/00.
+.It Ic bar_color_selected Ns Bq Ar x
+Background color for selected
+.Cm menu
+items on screen number
+.Ar x .
+Defaults to the value of
+.Ic bar_border .
+.It Ic bar_color_unfocus Ns Bq Ar x
+Background color of status bar(s) for unfocused region(s) on screen number
+.Ar x .
+Defaults to the value of
+.Ic bar_color .
+.It Ic bar_enabled
+Set the default
+.Ic bar_toggle
+state.
+The default is 1.
+.It Ic bar_enabled_ws Ns Bq Ar x
+Set the default
+.Ic bar_toggle_ws
+state on workspace
+.Ar x .
+The default is 1.
+.It Ic bar_font
+A comma-separated list of status bar fonts, each Xft or X Logical Font
+Description (XLFD).
+The later ones are fallbacks.
+If every entry is XLFD, a font set is used, which is the default.
+If any entry is Xft, Xft is used.
+With Xft, the first entry is the default font, and the markup sequence
+.Ic +@fn=n;\&
+selects font n, counting from 0.
+.Pp
+.Xr swm-wl 1
+draws the bar with Terminus bitmap fonts and no fontconfig.
+It takes the family and the pixel size of each entry, looks for the
+matching
+.Pa ter-u*.otb
+file under
+.Pa /usr/share/fonts ,
+.Pa /usr/local/share/fonts ,
+or
+.Pa /usr/share/X11/fonts ,
+and uses the first one that loads.
+XLFD entries are skipped.
+Its default is
+.Li monospace:pixelsize=14 .
+.Pp
+Xft examples:
+.Bd -literal -offset indent
+bar_font = Terminus:style=Regular:pixelsize=14:antialias=true
+
+bar_font = -*-profont-medium-*-*-*-11-*-*-*-*-*-*-*,Terminus:pixelsize=14,\
+-*-clean-medium-*-*-*-12-*-*-*-*-*-*-*
+.Ed
+.Pp
+Font set examples:
+.Bd -literal -offset indent
+bar_font = -*-terminus-medium-*-*-*-14-*-*-*-*-*-*-*
+
+bar_font = -*-profont-medium-*-*-*-11-*-*-*-*-*-*-*,\
+-*-terminus-medium-*-*-*-14-*-*-*-*-*-*-*,\
+-*-clean-medium-*-*-*-12-*-*-*-*-*-*-*
+.Ed
+.Pp
+.Xr fc-list 1
+and
+.Xr xlsfonts 1
+list the fonts installed.
+.Xr xfontsel 1
+helps build an XLFD.
+.It Ic bar_font_color Ns Bq Ar x
+Foreground color of the status bar(s) on screen number
+.Ar x .
+The default is rgb:a0/a0/a0.
+.Pp
+A comma-separated list of colors: the first is the foreground, and the
+markup sequence
+.Ic +@fg=n;\&
+selects color n, counting from 0.
+.Ic bar_font_color_free
+and
+.Ic bar_font_color_unfocus
+take the same list.
+A color they leave out is taken from
+.Ic bar_font_color .
+.It Ic bar_font_color_free Ns Bq Ar x
+Foreground color of a status bar for a focused region on screen number
+.Ar x
+when a workspace-free window is focused.
+The default is rgb:ff/ff/ff.
+.It Ic bar_font_color_unfocus Ns Bq Ar x
+Foreground color of status bar(s) for unfocused region(s) on screen number
+.Ar x .
+Defaults to the value of
+.Ic bar_font_color .
+.It Ic bar_font_color_selected Ns Bq Ar x
+Foreground color for selected
+.Cm menu
+items on screen number
+.Ar x .
+Defaults to the value of
+.Ic bar_color .
+.It Ic bar_font_pua
+Specify a font to override the Unicode Private Use Area code points
+(U+E000 -> U+F8FF, U+F0000 -> U+FFFFD, U+100000 -> U+10FFFD).
+Some fonts use these code points to provide special icon glyphs.
+Available only with Xft fonts.
+.It Ic bar_format
+Set the bar format string, overriding
+.Ic clock_format
+and all of the
+.Ic enabled
+options.
+The format is passed through
+.Xr strftime 3
+before it is used.
+It may contain the following character sequences:
+.Bl -column "Character sequence" "Replaced with" -offset indent
+.It Sy "Character sequence" Ta Sy "Replaced with"
+.It Li "+<" Ta "Pad with a space"
+.It Li "+A" Ta "Output of the external script"
+.It Li "+C" Ta "Window class (from WM_CLASS)"
+.It Li "+D" Ta "Workspace name"
+.It Li "+E" Ta "The workspace's session; default for session_default"
+.It Li "+F" Ta "Focus status indicator"
+.It Li "+I" Ta "Workspace index"
+.It Li "+L" Ta "Workspace list indicator"
+.It Li "+M" Ta "Number of iconic (minimized) windows in workspace"
+.It Li "+N" Ta "Screen number"
+.It Li "+P" Ta "Window class and instance separated by a colon"
+.It Li "+R" Ta "Region index"
+.It Li "+S" Ta "Stacking algorithm"
+.It Li "+T" Ta "Window instance (from WM_CLASS)"
+.It Li "+U" Ta "Urgency hint"
+.It Li "+V" Ta "Program version"
+.It Li "+w" Ta "Number of windows in workspace"
+.It Li "+W" Ta "Window name (from _NET_WM_NAME/WM_NAME)"
+.It Li "+|[weight][justify]" Ta Begin new section and reset markup
+sequence effects.
+.Pp
+.Ic weight
+is a positive integer used to allocate horizontal space between 'L', 'C',
+and 'R' sections (see justify).
+The default weight is 1.
+.Pp
+.Ic justify
+can have the value L, C, R, or T.
+L, C, and R are for left, center, and right justified sections,
+respectively.
+A 'T' section limits its space to fit the text.
+If no value is specified for a given section, the setting from
+.Ic bar_justify
+is used.
+.It Li "++" Ta "A literal" Ql +
+.It Li "+@" Ta "Prefix for text markup sequences"
+.El
+.Pp
+The currently recognized text markup sequences are:
+.Bl -column "Character sequence" "Action" -offset indent
+.It Sy "Character sequence" Ta Sy "Action"
+.It Li "+@fn=n;\&" Ta Selects font n (starting at 0) from
+.Ic bar_font .
+.It Li "+@fg=n;\&" Ta Selects foreground color n (starting at 0) from
+.Ic bar_font_color .
+.It Li "+@bg=n;\&" Ta Selects background color n (starting at 0) from
+.Ic bar_color .
+.It Li "+@stp;\&" Ta Stops the interpretation of markup sequences.
+Any markup sequence found after +@stp appears as normal characters in the
+status bar.
+.El
+.Pp
+Markup sequences in
+.Ic bar_action
+script output are processed only if
+.Ic bar_action_expand
+is enabled.
+.Pp
+A length limits a sequence's output, as in +64A.
+A shorter string is not padded unless the sequence has a '_':
++_64W, +64_W, and +_64_W pad the window name before (right aligned),
+after (left aligned), and on both sides (centered).
+Other characters are copied as they are.
+.It Ic bar_justify
+Justify the status bar text.
+Possible values are
+.Ar left ,
+.Ar center ,
+and
+.Ar right .
+The default is
+.Ar left .
+.Pp
+Output that is not left justified may not align well, because of the
+spaces in the default format.
+See
+.Ic bar_format .
+.It Ic bar_padding_horizontal
+Set status bar horizontal padding in pixels.
+The default is 0.
+.It Ic bar_padding_vertical
+Set status bar vertical padding in pixels.
+The default is 0.
+.It Ic bar_workspace_limit
+Set the maximum workspace index (counting from 1) to list in the status bar
+workspace (+L) and urgency hint (+U) indicators.
+Workspaces beyond this value are not shown.
+The default is 0 (disabled).
+.It Ic bind Ns Bq Ar x
+Bind key or button combo to action
+.Ar x .
+See the
+.Sx BINDINGS
+section below.
+.It Ic border_width
+Set window border thickness in pixels.
+The default is 1.
+Set it to 0 to disable all borders.
+.It Ic boundary_width
+Set region containment boundary width in pixels.
+This is how far a window must be dragged/resized (with the pointer) beyond the
+region edge before it is allowed outside the region.
+The default is 50.
+Set it to 0 to disable the window containment effect.
+.It Ic cancelkey
+Change the key used as an alternative means of terminating move/resize
+operations.
+The default is Escape.
+.Pp
+See the
+.Sx BINDINGS
+section below for details on how to find key names.
+.It Ic center_adaptive
+In centered mode, enable to center the master area only when centering does not
+create empty space (for example, with one stack, revert to non-centered).
+The default is 0.
+.It Ic center_autobalance
+Automatically balance the master and stack areas when centered mode is
+toggled.
+The default is 0.
+.It Ic center_noautostack
+In centered mode, an extra stack is automatically added when there is only
+one stack.
+Set it to 1 to disable the automatic stack.
+Use it with
+.Ic center_adaptive
+to center the master area only when there are at least two stacks.
+The default is 0.
+.It Ic center_nowrap
+In centered mode, stacks are positioned from one side of the master area and
+spill over to the opposite side.
+Enable to maintain the original order of stacks, split by the master area
+without wrapping.
+The default is 0.
+.It Ic click_to_raise
+Enable or disable raising stacking priority when clicking on a window.
+The default is 1.
+.It Ic clock_enabled
+Enable or disable displaying the clock in the status bar.
+The default is 1.
+Set it to 0 so that a custom clock can be used in the
+.Ic bar_action
+script.
+Ignored when
+.Ic bar_format
+is set.
+.It Ic clock_format
+The
+.Xr strftime 3
+format of the clock in the default bar.
+The default is
+.Ql %a %b %d \&%R %Z %Y .
+It is ignored when
+.Ic bar_format
+is set.
+.It Ic color_focus_free
+Border color of the currently focused window that is in free mode.
+The default is yellow.
+.It Ic color_focus_maximized_free
+Border color of the currently focused maximized window that is in free mode.
+Defaults to the value of
+.Ic color_focus_free .
+.It Ic color_unfocus_free
+Border color of unfocused windows that are in free mode.
+The default is rgb:88/88/00.
+.It Ic color_unfocus_maximized_free
+Border color of unfocused maximized windows that are in free mode.
+Defaults to the value of
+.Ic color_unfocus_free .
+.It Ic color_urgent_free
+Border color of urgent windows that are in free mode.
+Defaults to the value of
+.Ic color_unfocus_free .
+.It Ic color_urgent_maximized_free
+Border color of urgent maximized windows that are in free mode.
+Defaults to the value of
+.Ic color_urgent_free .
+.It Ic color_focus
+Border color of the currently focused window.
+The default is red.
+.It Ic color_focus_maximized
+Border color of the currently focused maximized window.
+Defaults to the value of
+.Ic color_focus .
+.It Ic color_unfocus
+Border color of unfocused windows.
+The default is rgb:88/88/88.
+.It Ic color_unfocus_maximized
+Border color of unfocused maximized windows.
+Defaults to the value of
+.Ic color_unfocus .
+.It Ic color_urgent
+Border color of urgent windows.
+Defaults to the value of
+.Ic color_unfocus .
+.It Ic color_urgent_maximized
+Border color of urgent maximized windows.
+Defaults to the value of
+.Ic color_urgent .
+.It Ic cycle_empty
+Include empty workspaces when switching with
+.Ic ws_next
+and
+.Ic ws_prev .
+The default is 0.
+.Ic ws_next_all ,
+.Ic ws_prev_all ,
+.Ic ws_next_move ,
+and
+.Ic ws_prev_move
+always include them.
+.It Ic cycle_visible
+Include workspaces that are mapped when switching with
+.Ic ws_next ,
+.Ic ws_prev ,
+.Ic ws_next_all ,
+.Ic ws_prev_all ,
+.Ic ws_next_move ,
+or
+.Ic ws_prev_move .
+Enable by setting to 1.
+.Pp
+Mapped workspaces are swapped unless
+.Ic workspace_clamp
+is enabled.
+If
+.Ic warp_focus
+is also enabled, focus goes to the region where the workspace is mapped.
+.It Ic dialog_ratio
+The window/region size ratio for transient windows with the TRANSSZ
+quirk, for dialogs too small to be useful.
+For example, 0.6 (default) is 60% of the output size if the current region
+spans the output.
+.It Ic disable_border
+Remove the border when the bar is disabled and there is only one window
+on the region.
+Enable by setting to 1.
+Setting this to
+.Ar always
+removes the border regardless of the bar being enabled/disabled.
+The default is 0.
+.It Ic disable_padding
+Remove region padding when the bar is disabled and there is only one window on
+the region.
+Enable by setting to 1.
+Setting this to
+.Ar always
+removes the region padding regardless of the bar being enabled/disabled.
+The default is 0.
+.It Ic focus_close
+The window to focus when the focused window is closed.
+Possible values are
+.Ar first ,
+.Ar next ,
+.Ar previous
+(default),
+.Ar last ,
+and
+.Ar prior .
+.Ar next
+and
+.Ar previous
+are relative to the window that is closed.
+.Ar prior
+is the last focused window in the workspace.
+.It Ic focus_close_wrap
+Whether to allow the focus to jump to the last window when the first window
+is closed or vice versa.
+Disable by setting to 0.
+.It Ic focus_default
+The window to focus when no window has been focused.
+Possible values are
+.Ar first
+and
+.Ar last
+(default).
+.It Ic focus_mark_none
+The +F mark when no window is focused.
+The default is ''.
+.It Ic focus_mark_normal
+The +F mark when a normal window, not floating, maximized, or free, is
+focused.
+The default is ''.
+.It Ic focus_mark_floating
+The +F mark when a floating window is focused.
+The default is '(f)'.
+.It Ic focus_mark_free
+The +F mark when a window in free mode is focused.
+The default is '(*)'.
+.It Ic focus_mark_maximized
+The +F mark when a maximized window is focused.
+The default is '(m)'.
+.It Ic focus_mode Ns Bq Ar t
+Set window focus behavior with respect to the pointer.
+Possible values:
+.Pp
+.Bl -tag -width "default" -offset indent -compact
+.It Ar default
+Set window focus on border crossings caused by cursor motion and
+window interaction.
+.It Ar follow
+Prioritize the pointer location.
+Set window focus on all cursor border crossings, including workspace switches
+and changes to layout.
+.It Ar manual
+Ignore the pointer location.
+Set window focus on window interaction only.
+.El
+.Pp
+Optionally, adjust the focus mode for specific focus situations.
+A comma-separated list of the following situations can be specified for
+.Ar t :
+.Pp
+.Bl -tag -width "uniconify" -offset indent -compact
+.It Ar border
+Pointer enters a window.
+The default is
+.Ar follow .
+.It Ar configure
+Window position/size changed by the client/EWMH.
+The default is
+.Ar manual .
+.It Ar iconify
+Window iconified.
+The default is
+.Ar manual .
+.It Ar layout
+Workspace layout changed.
+The default is
+.Ar manual .
+.It Ar map
+Window maps.
+The default is
+.Ar manual .
+.It Ar move
+Window moved to another workspace.
+The default is
+.Ar manual .
+.It Ar startup
+The window manager (re)started.
+The default is
+.Ar manual .
+.It Ar uniconify
+Window uniconified.
+The default is
+.Ar manual .
+.It Ar unmap
+Window unmaps.
+The default is
+.Ar manual .
+.It Ar workspace
+Workspace switched.
+The default is
+.Ar manual .
+.El
+.Pp
+Without
+.Ar t ,
+the setting applies to every situation.
+Example:
+.Bd -literal -offset indent
+focus_mode = follow # Set all focus situations to 'follow'.
+focus_mode[map,unmap] = manual # Change only map and unmap to 'manual'.
+focus_mode = default # Reset all focus situations to respective default values.
+.Ed
+.It Ic fullscreen_hide_other
+When a fullscreen window is focused and not in
+.Ic below
+state, hide unrelated windows in the same workspace.
+Useful for transparent windows.
+The default is 0.
+.It Ic fullscreen_unfocus
+Set handling when a fullscreen window loses focus.
+Possible values:
+.Pp
+.Bl -tag -width "quick_belowXXX" -offset indent -compact
+.It Ar none
+Leave the window fullscreen (default).
+.It Ar restore
+Exit fullscreen.
+.It Ar iconify
+Minimize/hide the window.
+.It Ar float
+Exit fullscreen and float the window.
+.It Ar below
+Set
+.Ic below
+state on the window.
+.It Ar quick_below
+Set
+.Ic below
+state on the window, unset when refocused.
+.El
+.Pp
+Ignored in max layout.
+.It Ic guru_grab
+When an alert band is up, give it the keyboard until it is continued.
+The default is 1.
+With 0, the band shows but grabs nothing.
+.Xr swm-wl 1
+only.
+.It Ic iconic_enabled
+Display the number of iconic (minimized) windows in the status bar.
+Enable by setting to 1.
+.It Ic keyboard_mapping
+Clear all key bindings (not button bindings) and read the named file.
+The file is a configuration file of its own, usually a list of
+.Ic bind
+lines for a keyboard layout.
+If it does not parse, the parse stops and the default key bindings come
+back.
+.Pp
+.Pa /dev/null
+only clears the bindings.
+On the appliance, that also clears the tab bindings,
+.Cm MOD+F1
+to
+.Cm MOD+F12 .
+.It Ic layout
+Select the layout to use at start.
+Defined in the format
+.Li ws Ns Bo Ar idx Bc : Ns Ar master_grow : Ns Ar master_add : Ns Ar \
+stack_inc : Ns Ar always_raise : Ns Ar stack_mode .
+For example, ws[2]:-4:0:1:0:horizontal sets workspace 2 to the horizontal
+stack mode, shrinks the master area by 4 ticks, and adds one row to the
+stack area.
+It keeps the default floating window behavior.
+Possible
+.Ar stack_mode
+values are
+.Ar vertical ,
+.Ar vertical_flip ,
+.Ar vertical_center ,
+.Ar vertical_center_flip ,
+.Ar horizontal ,
+.Ar horizontal_flip ,
+.Ar horizontal_center ,
+.Ar horizontal_center_flip ,
+.Ar max ,
+and
+.Ar floating .
+.Pp
+See
+.Ic master_grow ,
+.Ic master_shrink ,
+.Ic master_add ,
+.Ic master_del ,
+.Ic stack_inc ,
+.Ic stack_dec ,
+.Ic stack_balance ,
+and
+.Ic always_raise .
+This setting is not retained at restart.
+.It Ic layout_order
+Define the layout sequence used by the
+.Ic cycle_layout
+action.
+Possible values are
+.Ar vertical ,
+.Ar horizontal ,
+.Ar max ,
+and
+.Ar floating .
+At least one value must be specified, without duplicates.
+The default is
+.Ar vertical , Ns Ar horizontal , Ns Ar max , Ns Ar floating .
+.It Ic max_layout_maximize
+Automatically maximize windows in max layout.
+Automatic maximize is disabled for windows
+unmaximized in max layout.
+Maximizing the window or resetting the layout with
+.Ic stack_reset
+enables it again.
+The default is 1.
+Set it to 0 to disable it.
+.It Ic maximize_hide_bar
+When set to 1,
+.Ic maximize_toggle
+also hides or restores the bar of the affected workspace.
+The default is 0.
+.It Ic maximize_hide_other
+When a maximized window is focused and not in
+.Ic below
+state, hide unrelated windows in the same workspace.
+Useful for transparent windows.
+The default is 0.
+.It Ic maximized_unfocus
+Set handling when a maximized window loses focus.
+Possible values:
+.Pp
+.Bl -tag -width "quick_belowXXX" -offset indent -compact
+.It Ar none
+Leave the window maximized.
+.It Ar restore
+Unmaximize the window (default).
+.It Ar iconify
+Minimize/hide the window.
+.It Ar float
+Unmaximize and float the window.
+.It Ar below
+Set
+.Ic below
+state on the window.
+.It Ar quick_below
+Set
+.Ic below
+state on the window, unset when refocused.
+.El
+.Pp
+Ignored in max layout.
+.It Ic modkey
+Change the current modifier value of
+.Ic MOD
+in
+.Ic bind
+entries that come later in the configuration file.
+For existing bindings, the new value is substituted for the previous value.
+Possible values are
+.Ar Mod1
+(default),
+.Ar Mod2 ,
+.Ar Mod3 ,
+.Ar Mod4 ,
+.Ar Mod5 ,
+and
+.Ar Control .
+The appliance uses
+.Ar Mod4 .
+.Pp
+.Ar Mod1
+is generally the Alt key,
+.Ar Mod2
+is the Command key on macOS, and
+.Ar Mod4
+is the Windows key on a PC.
+Under X11,
+.Xr xmodmap 1
+shows the current modifier key mapping.
+.Xr swm-wl 1
+never sees
+.Ar Mod2
+(Num Lock), so a binding on it never fires there.
+.It Ic move_step
+Set the pixel amount to move a window for the
+.Ic move_left ,
+.Ic move_right ,
+.Ic move_up ,
+and
+.Ic move_down
+actions.
+The default is 50.
+.It Ic name
+Set the name of a workspace at start.
+Defined in the format
+.Li ws Ns Bo Ar idx Bc : Ns Ar name .
+For example, ws[1]:Console sets the name of workspace 1 to
+.Dq Console .
+.It Ic program Ns Bq Ar p
+Define a new action to spawn the program
+.Ar p .
+See the
+.Sx PROGRAMS
+section below.
+.It Ic quirk Ns Bq Ar c Ns Bq : Ns Ar i Ns Bq : Ns Ar n Ns Bq : Ns Ar t
+Add a quirk for windows with class
+.Ar c ,
+instance
+.Ar i
+(optional), name
+.Ar n
+(optional), and type
+.Ar t
+(optional).
+See the
+.Sx QUIRKS
+section below.
+.It Ic region
+Allocates a custom region, removing any autodetected regions that occupy the
+same space on the specified logical X screen number.
+Defined in the format
+.Li screen Ns Bo Ar idx Ns Bc : Ns Ar width Ns x Ns Ar height Ns + Ns Ar x Ns \
++ Ns Ar y Ns Bo , Ns Ar rotation Bc .
+For example, screen[1]:800x1200+0+0 or screen[1]:800x1200+0+0,inverted (with
+optional rotation).
+.Pp
+To make a region span several outputs, create a region big enough to cover
+them all.
+For example, screen[1]:2048x768+0+0 makes the region span two 1024x768
+outputs side by side.
+.Pp
+Possible values for the optional rotation argument are
+.Ar normal
+(default),
+.Ar left ,
+.Ar inverted ,
+and
+.Ar right .
+The rotation is used by
+.Ic workspace_autorotate .
+.It Ic region_padding
+Pixel width of empty space within region borders.
+Disable by setting to 0.
+.It Ic resize_step
+Set the pixel amount to resize a window for the
+.Ic width_shrink ,
+.Ic width_grow ,
+.Ic height_shrink ,
+and
+.Ic height_grow
+actions.
+The default is 50.
+.It Ic snap_range
+Set the distance in pixels a tiled/maximized window must be moved (with the
+pointer) to unsnap and float freely.
+Set to 0 to unsnap immediately.
+The default is 25.
+.It Ic spawn_flags Ns Bq Ar p
+If the search pattern
+.Ar p
+is specified, change the spawn flags of existing program entries.
+If
+.Ar p
+is omitted, change the default spawn flags for any
+.Ic program
+or
+.Ic autorun
+entries that come later in the configuration file.
+.Ar p
+is a POSIX extended regular expression.
+.Pp
+The value is a comma-separated list of flags:
+.Pp
+.Bl -tag -width "markcurrentXXX" -offset indent -compact
+.It Ar nospawnws
+When the program is spawned, do not associate the spawn workspace with the
+program's windows.
+.It Ar xterm_fontadj
+Enable automatic font size adjustments when
+.Xr xterm 1
+windows are resized.
+See
+.Ic term_width .
+.It Ar optional
+Disable program validation.
+.It Ar none
+No flags specified.
+.El
+.Pp
+The default is
+.Ar none .
+.Ql +=
+and
+.Ql -=
+add and remove flags.
+.Pp
+Under
+.Xr swm-wl 1 ,
+a program's windows open on its spawn workspace by their activation token,
+and
+.Ar xterm_fontadj
+does nothing.
+.It Ic spawn_position
+The position in the stack for newly spawned windows.
+Possible values are
+.Ar first ,
+.Ar next ,
+.Ar previous ,
+and
+.Ar last
+(default).
+.Ar next
+and
+.Ar previous
+are relative to the focused window.
+.It Ic spawn_term
+The old name of
+.Ic program Ns Bq Ar term .
+It sets
+.Ic program Ns Bq Ar spawn_term
+too.
+.It Ic stack_enabled
+Enable or disable displaying the current stacking algorithm in the status bar.
+The default is 1.
+.It Ic stack_mark_floating
+The +S mark of the
+.Ar floating
+layout.
+The default is '[~]'.
+.It Ic stack_mark_horizontal
+The +S mark of the
+.Ar horizontal
+layout.
+The default is '[-]'.
+.It Ic stack_mark_horizontal_center
+The +S mark of the
+.Ar horizontal_center
+layout.
+The default is '(-)'.
+.It Ic stack_mark_horizontal_center_flip
+The +S mark of the
+.Ar horizontal_center_flip
+layout.
+The default is '(v)'.
+.It Ic stack_mark_horizontal_flip
+The +S mark of the
+.Ar horizontal_flip
+layout.
+The default is '[v]'.
+.It Ic stack_mark_max
+The +S mark of the
+.Ar max
+layout.
+The default is '[ ]'.
+.It Ic stack_mark_vertical
+The +S mark of the
+.Ar vertical
+layout.
+The default is '[|]'.
+.It Ic stack_mark_vertical_center
+The +S mark of the
+.Ar vertical_center
+layout.
+The default is '(|)'.
+.It Ic stack_mark_vertical_center_flip
+The +S mark of the
+.Ar vertical_center_flip
+layout.
+The default is '(>)'.
+.It Ic stack_mark_vertical_flip
+The +S mark of the
+.Ar vertical_flip
+layout.
+The default is '[>]'.
+.It Ic term_width
+A preferred minimum terminal width.
+Above 0, the window manager adjusts the terminal's font size to keep its
+width above this as the window is resized.
+The default is 0.
+.Pp
+Only
+.Xr xterm 1
+is supported.
+It needs the
+.Ar xterm_fontadj
+spawn flag, the
+.Ar XTERM_FONTADJ
+quirk, and an
+.Xr xterm 1
+binary without the setuid or setgid bit, which most systems set: point
+.Ic program Ns Bq Ar term
+at a copy without it.
+.It Ic uniconify_order
+Set the window order in the uniconify menu.
+Possible values are
+.Ar earliest ,
+.Ar latest ,
+and
+.Ar workspace
+(default).
+.It Ic tile_gap
+Pixel width of empty space between tiled windows.
+Negative values cause overlap.
+Set this to the opposite of
+.Ic border_width
+to collapse the border between tiles.
+Disable by setting to 0.
+.It Ic title_class_enabled
+The old name of
+.Ic window_class_enabled .
+.It Ic title_name_enabled
+The old name of
+.Ic window_instance_enabled .
+.It Ic urgent_collapse
+Minimizes the space consumed by the urgency hint indicator by removing the
+placeholders for non-urgent workspaces, the trailing space when there are
+urgent windows, and the default leading space.
+Enable by setting to 1.
+.It Ic urgent_enabled
+Enable or disable the urgency hint indicator in the status bar.
+Enable by setting to 1.
+.Pp
+Many terminals mark a window urgent on a bell only when told to.
+For
+.Xr xterm 1 ,
+add to
+.Pa .Xdefaults :
+.Bd -literal -offset indent
+xterm.bellIsUrgent: true
+.Ed
+.It Ic verbose_layout
+Enable or disable displaying the current master window count and stack
+column/row count in the status bar.
+Enable by setting to 1.
+See
+.Cm master_add ,
+.Cm master_del ,
+.Cm stack_inc ,
+and
+.Cm stack_dec .
+.It Ic warp_focus
+Focus on the target window/workspace/region when clamped.
+For example, when you switch to a workspace that is mapped on another
+region and
+.Ic workspace_clamp
+is enabled, focus on the region with the target workspace.
+Enable by setting to 1.
+.It Ic warp_pointer
+Centers the pointer on the focused window when using bindings to change focus,
+switch workspaces, change regions, etc.
+Enable by setting to 1.
+With
+.Ic focus_mode
+set to
+.Ar follow ,
+it does not warp when a window is iconified, uniconified, maximized, or
+moved to another workspace.
+.It Ic wayland_clipboard_sync
+Copy the primary selection to the clipboard and back, so a middle click
+pastes what was last copied and the other way round.
+Text alone is copied, once the two have settled.
+The default is 1.
+Set it to 0 to keep the two apart.
+It holds in the dom0 compositor and in every session's.
+A session's clipboard is its own: nothing copied in one session pastes
+in another.
+The old keyword
+.Ic session_clipboard
+is refused.
+.It Ic wayland_cursor_size
+The cursor size in pixels.
+The default is 24.
+.It Ic wayland_output_height
+See
+.Ic wayland_output_width .
+.It Ic wayland_output_width
+The mode an output starts in, with
+.Ic wayland_output_height .
+Both must be set.
+The output takes the matching mode when it has one, a custom mode when it
+is virtual, and its preferred mode otherwise.
+The default is 0: the preferred mode.
+It applies when an output appears.
+.It Ic wayland_scale
+The scale of every output, a number above 0 and at most 10.
+The default is 0: each output's own scale.
+Any other value also gives each output its own scale.
+The bar scales with it.
+.It Ic wayland_setenv
+Set an environment variable for every program the compositor starts, as
+.Ar KEY Ns = Ns Ar VALUE ,
+for example
+.Li wayland_setenv = GDK_DPI_SCALE=1.5 .
+Each program puts it in its own environment as it starts, before the
+compositor's own words for it.
+The compositor's own environment is not changed.
+A session with no isolation gets the lines after its
+.Ic session_env ,
+the two at most 32 lines.
+A reload takes the file's lines anew.
+The compositor sets no toolkit variables of its own.
+.It Ic window_class_enabled
+Enable or disable displaying the window class name (from WM_CLASS) in the
+status bar.
+Enable by setting to 1.
+.It Ic window_instance_enabled
+Enable or disable displaying the window instance name (from WM_CLASS) in the
+status bar.
+Enable by setting to 1.
+.It Ic window_name_enabled
+Enable or disable displaying the window display name
+(from _NET_WM_NAME/WM_NAME) in the status bar.
+Enable by setting to 1.
+The name is cut at 64 characters by default.
+See
+.Ic bar_format
+to change the length.
+.It Ic workspace_autorotate
+When a workspace moves across regions, auto-rotate vertical/horizontal layouts
+based on rotation data from
+.Xr xrandr 1 .
+Enable by setting to 1.
+.It Ic workspace_clamp
+Prevents workspaces from being swapped when you try to switch to a workspace
+that is mapped to another region.
+Use
+.Ic warp_focus
+if you want to focus on the region containing the workspace, and
+.Ic warp_pointer
+if you want to also send the pointer.
+Enable by setting to 1.
+.It Ic workspace_indicator
+Configure the status bar workspace indicator.
+One or more of the following options may be specified in a comma-separated
+list:
+.Pp
+.Bl -tag -width "markcurrentXXX" -offset indent -compact
+.It Ar listcurrent
+Include the current workspace.
+.It Ar listactive
+Include workspaces with windows.
+.It Ar listempty
+Include empty workspaces.
+.It Ar listnamed
+Include named workspaces.
+.It Ar listurgent
+Include workspaces with urgent window(s).
+.It Ar listall
+Include all workspaces.
+.It Ar hidecurrent
+Always exclude the current workspace from the list.
+.It Ar markcurrent
+Indicate the current workspace if it is in the list.
+.It Ar markactive
+Indicate workspaces in the list that are active.
+.It Ar markempty
+Indicate workspaces in the list that are empty.
+.It Ar markurgent
+Indicate workspaces in the list that contain urgent window(s).
+.It Ar printnames
+Display the names of named workspaces in the list.
+.It Ar noindexes
+Hide the index of the workspaces.
+.El
+.Pp
+The default is
+.Ar listcurrent , Ns Ar listactive , Ns Ar markcurrent , Ns Ar printnames .
+.Pp
+Markup sequences style the workspace indicator.
+For example, to change the color of the current workspace:
+.Bd -literal -offset indent
+workspace_mark_current = '+@fg=1;'
+workspace_mark_current_suffix = '+@fg=0;'
+.Ed
+.It Ic workspace_limit
+Set the total number of workspaces available.
+The minimum is 1, the maximum is 100, and the default is 10.
+Workspaces 23 and above have no default bindings.
+See the
+.Sx BINDINGS
+section below for defaults and customization.
+To limit the workspaces listed in the bar, see
+.Ic bar_workspace_limit .
+.It Ic workspace_mark_active
+Set the string inserted before active workspaces in the
+.Ic workspace_indicator .
+The default is '^'.
+.It Ic workspace_mark_active_suffix
+Set the string inserted after active workspaces in the
+.Ic workspace_indicator .
+The default is '' (empty string).
+.It Ic workspace_mark_current
+Set the string inserted before the current workspace in the
+.Ic workspace_indicator .
+The default is '*'.
+.It Ic workspace_mark_current_suffix
+Set the string inserted after the current workspace in the
+.Ic workspace_indicator .
+The default is '' (empty string).
+.It Ic workspace_mark_empty
+Set the string inserted before empty workspaces in the
+.Ic workspace_indicator .
+The default is '-'.
+.It Ic workspace_mark_empty_suffix
+Set the string inserted after empty workspaces in the
+.Ic workspace_indicator .
+The default is '' (empty string).
+.It Ic workspace_mark_urgent
+Set the string inserted before urgent workspaces in the
+.Ic workspace_indicator .
+The default is '!'.
+.It Ic workspace_mark_urgent_suffix
+Set the string inserted after urgent workspaces in the
+.Ic workspace_indicator .
+The default is '' (empty string).
+.El
+.Sh SESSIONS
+A session is where programs run.
+Each workspace belongs to one session.
+A program started on a workspace runs in that workspace's session.
+A window cannot move to a workspace of another session.
+Sessions are
+.Xr swm-wl 1
+only.
+See
+.Sx BACKENDS .
+.Pp
+A session is named by its keywords' selector, for example
+.Li session_isolation[www] = vm .
+Names are not case sensitive.
+Under the root monitor, a name is 1 to 63 letters, digits,
+.Ql _ ,
+or
+.Ql - .
+Without the root monitor, a name does not start with a dot or hold a
+slash, a colon, or a control character.
+A VM's name is also its guest's username: at most 32 characters, and it does
+not start with
+.Ql - .
+The name
+.Li host
+is reserved: it means the compositor's own host, and takes no session
+keywords.
+Every session keyword takes only
+.Ql = .
+.Pp
+.Xr swm-wl 1
+refuses to start when the configuration gets a session wrong.
+A session that fails to launch at start is skipped.
+A program started on its workspace tries the launch again and is
+refused if that fails.
+.Pp
+.Cm reload
+and
+.Cm restart
+read the session keywords again.
+A running session keeps the settings it was launched with.
+A session that is down starts with the new ones when a program is next
+started on it, unless the reload changed its isolation or its uid.
+A session the reload adds is not launched until the compositor starts
+again.
+.Bl -tag -width 2m
+.It Ic session_default
+The session of every workspace that
+.Ic workspace_session
+does not name, or
+.Li host .
+It takes no selector.
+.Xr swm-wl 1
+does not start without it.
+.It Ic workspace_session Ns Bq Ar n
+The session of workspace
+.Ar n ,
+from 1 to
+.Ic workspace_limit .
+.It Ic session_isolation Ns Bq Ar s
+.Li none
+(the default),
+.Li container ,
+or
+.Li vm .
+.Li none
+runs the session's daemon as a plain host process.
+.Li container
+runs it in Linux namespaces with its own uid, seccomp, cgroup limits, and
+no capabilities, on the host's kernel.
+.Li vm
+runs it in its own virtual machine under
+.Xr swm-vmm 8 ,
+with its own kernel.
+Whatever the isolation, the cost is rootless netfilter:
+every scrotwmos kernel, dom0's and each VM's, takes netfilter commands
+only from its own root, so in a session a podman or docker network of
+its own, firejail \-\-netfilter and unshare \-rn nft get EPERM.
+Rootless podman's and docker's default network, pasta or slirp4netns,
+works.
+A container or a VM needs
+.Ic session_uid
+and
+.Ic session_daemon .
+.It Ic session_uid Ns Bq Ar s
+The uid the session runs as, from 500000 to 4294967294.
+Each session has its own, and none may be a user or a group on the host.
+A VM whose network the host routes, with no net VM, takes one below
+1048576.
+.It Ic session_daemon Ns Bq Ar s
+The session's display daemon,
+.Xr scrotwmd 8
+for a container, or
+.Xr swm-vmm 8
+for a VM.
+.It Ic session_color Ns Bq Ar s
+The color of the window borders on the session's workspaces, at full
+strength when focused and half when not.
+Urgent windows keep
+.Ic color_urgent .
+.It Ic session_net Ns Bq Ar s
+What the session reaches:
+.Li none
+(the default),
+.Li guest ,
+.Li lan ,
+or
+.Li full .
+.Li none
+gives the session no network, only its own loopback.
+.Li guest
+reaches the internet but not the LAN.
+.Li lan
+reaches the LAN but not the internet.
+.Li full
+reaches both.
+The LAN is 10/8, 172.16/12, 192.168/16, 169.254/16, and the uplink's
+own subnet.
+Where the network comes from is not the config's: the net VM routes
+it, or the host routes a VM's, and both drop what the session may not
+reach.
+On a host with neither, a container of
+.Li guest ,
+.Li lan ,
+or
+.Li full
+is routed by the host as a VM is on byol, where
+.Xr swm-wl 1
+is not PID 1.
+On the appliance it gets none.
+A container's
+.Pa /etc/resolv.conf
+names its gateway, read-only.
+On byol a nat VM's or container's gateway sends DNS on to the first
+IPv4 server of the host's
+.Pa /etc/resolv.conf
+not in 0/8, 127/8, 169.254/16, 224/4 and up, or the VMs' 100.64/10,
+read again at each change of that file.
+A local stub on 127.0.0.1 cannot serve a VM or a container;
+the monitor says so at the session's start.
+.It Ic session_env Ns Bq Ar s
+An environment variable for the session's programs, as
+.Ar KEY Ns = Ns Ar VALUE .
+Repeat it for more, up to 32.
+.Ev LD_*
+variables are refused.
+A VM takes none: its environment is the guest's.
+.It Ic session_mount Ns Bq Ar s
+A directory bound into a container, as
+.Ar src dst
+.Op Cm ro | rw .
+The default is
+.Cm ro .
+Repeat it for more, up to 32.
+.Ar src
+may start with
+.Pa ~ .
+.It Ic session_rootfs Ns Bq Ar s
+A container's root directory,
+.Pa /srv/ Ns Ar label .
+.It Ic session_image Ns Bq Ar s
+A container's root image or a VM's disk,
+.Pa /swmdata/images/ Ns Ar label .
+A container with it takes no
+.Ic session_rootfs .
+A VM with it takes no
+.Ic session_disk ,
+.Ic session_kernel ,
+or
+.Ic session_initrd ,
+and is never a template.
+It opens only on a box whose data is unlocked.
+.It Ic session_home Ns Bq Ar s
+A container's home image,
+.Pa /swmdata/images/ Ns Ar label ,
+not the same as its root image.
+It needs
+.Ic session_image .
+With it,
+.Ev HOME
+is
+.Pa /home/ Ns Ar name ,
+and
+.Ic session_env
+may name no other.
+.It Ic session_kernel Ns Bq Ar s
+A VM's kernel.
+Without it, the VM boots the signed guest kernel.
+.It Ic session_initrd Ns Bq Ar s
+A VM's initramfs, with
+.Ic session_kernel .
+.It Ic session_disk Ns Bq Ar s
+A VM's disk, which the guest makes its root.
+.It Ic session_ram Ns Bq Ar s
+A VM's memory, in bytes or with a
+.Cm K ,
+.Cm M ,
+or
+.Cm G
+suffix.
+The default is 3G.
+It costs nothing until the guest uses it, and the guest gives back what
+it frees.
+.It Ic session_vcpus Ns Bq Ar s
+A VM's processors, 1 to 64.
+The default is the smallest of 8, the machine's processors, and
+.Ic session_cpu_max
+in whole processors.
+More than
+.Ic session_cpu_max
+allows are only throttled, which is said.
+The net VM always has one.
+.It Ic session_gpu Ns Bq Ar s
+.Li none
+(the default),
+.Li graphics ,
+or
+.Li compute .
+A VM with
+.Li graphics
+gets the box's held GPU, the one given whole to one VM a boot, and draws
+its desktop on it.
+Only a VM that asks gets it.
+F9 shows which GPU is ready and who has it.
+After that VM stops, the GPU is held until the next power off.
+.Li compute
+gets the same GPU the same way, and its guest also makes NVIDIA's
+unified-memory device nodes, so CUDA programs run on it.
+.It Ic session_class Ns Bq Ar s
+.Li none
+(the default) or
+.Li template .
+A template must be a VM with a
+.Ic session_disk .
+It is the one updater of that shared disk.
+The disk is locked while it runs, and a template that does not power
+off cleanly leaves the disk marked dirty.
+.It Ic session_resume Ns Bq Ar s
+Set to 1 for one start to accept a template's dirty disk.
+Only a template takes it.
+.It Ic session_share Ns Bq Ar s
+Set to 1 to bind
+.Ic share_dir
+into a container or a VM at
+.Pa /share .
+.It Ic session_mem_max Ns Bq Ar s
+The most memory the session's cgroup may hold, as a size.
+A VM's
+.Ic session_ram
+may not be more.
+.It Ic session_mem_high Ns Bq Ar s
+The memory above which the kernel slows the session down, as a size, no
+more than
+.Ic session_mem_max .
+.It Ic session_swap_max Ns Bq Ar s
+The most swap the session may use, as a size.
+.It Ic session_pids_max Ns Bq Ar s
+The most processes and threads the session may run.
+.It Ic session_cpu_weight Ns Bq Ar s
+The session's share of the CPU against the others, from 1 to 10000.
+.It Ic session_cpu_max Ns Bq Ar s
+The most CPU the session may use, from 1 to 10000 percent of one CPU.
+.It Ic share_dir
+The host directory that
+.Ic session_share
+binds.
+It must be a directory owned by root, with the setgid bit, and with
+.Ic share_gid
+as its group.
+.It Ic share_gid
+The group that owns
+.Ic share_dir
+and that every sharing session joins: 500000 or more, and not a group
+in
+.Pa /etc/group .
+.El
+.Sh THE APPLIANCE
+On the appliance,
+.Xr swm-wl 1
+is the first process, and its root monitor reads these keywords before
+anything else starts.
+They take
+.Ql =
+and no selector, and are read only from
+.Pa /etc/scrotwmos/dom0.conf
+or the file named with
+.Fl f .
+.Bl -tag -width 2m
+.It Ic allow_hotplug
+Set to 1 to take input devices plugged in after boot.
+The default is 0: the compositor takes the devices there at boot and refuses
+the rest, which the usb tab can let in by hand.
+A keyboard taken this way, not there at boot nor let in by hand, cannot
+turn the points off, delete them, or make a place in F11.
+.It Ic boot_log
+Read and ignored: the boot's log is always kept, in the kernel log, which
+the F3 panel shows and the root monitor writes to swmdata as it comes.
+.It Ic dev_vm
+Set to 1 to give each USB controller with nothing on it at boot to the
+device VM, dev.vm, its IOMMU group whole.
+The default is 0: every USB controller stays in dom0.
+A controller with a device on it at boot stays in dom0: the keyboard,
+the mouse, the stick it booted from.
+A device plugged in later on a controller given away goes to dev.vm, which
+binds no driver to it yet: plug the update stick or a USB backup place
+in before power on.
+.It Ic dom0_net
+.Li none
+(the default) or
+.Li dhcp .
+With
+.Li dhcp ,
+the root monitor takes a lease on the wired port for dom0 itself.
+The dom0 kernel drives no network card, so there is no port today.
+The old keyword
+.Ic dhcp
+is refused.
+Write
+.Ql dom0_net = dhcp .
+.It Ic net_uplink
+Set to
+.Li auto
+to give the world a network: the net VM takes every PCI network card
+whole, each whose IOMMU group holds network cards alone and passes the
+gate.
+Unset, the world has none.
+.It Ic net_dns
+One IPv4 name server: the net VM's clients', and, with
+.Ic dom0_net
+set to
+.Li dhcp ,
+dom0's.
+.It Ic net_ntp
+One to four IPv4 time servers for the net VM, separated by commas.
+.It Ic points
+Set to 0 to keep no points of the world's homes, and delete those there.
+The default is 1: each hour a home changed in, the root monitor keeps
+a copy of it as it was, read-only, on the same disk.
+It keeps one an hour for a day, one a day for a week, then one a week,
+104 weeks at most.
+Under 5% free space, it takes none.
+Under 1%, it deletes them all.
+.It Ic rescue
+The name of the rescue world's session.
+That session runs alone, as root, with the host's network and every
+disk.
+Every other session is refused.
+.El
+.Ss The disk table
+The appliance mounts the world's disks from
+.Pa /etc/scrotwmos/dom0.fstab ,
+which comes sealed with the world's configuration.
+Each line is
+.Pp
+.Dl Ar device mountpoint fstype Op Ar options
+.Pp
+The
+.Ar device
+is a path or
+.Li LABEL= Ns Ar name :
+an XFS label, or a LUKS2 label on a
+.Cm crypt
+line.
+When the boot loader names the partition it booted from, the
+.Pa /swmdata
+label is looked for only on that disk.
+The
+.Ar mountpoint
+is
+.Pa /swmdata
+or
+.Pa /srv/ Ns Ar name ,
+where
+.Ar name
+holds only letters, digits,
+.Ql \&. ,
+.Ql _ ,
+and
+.Ql - .
+A line that names another is not mounted.
+The
+.Ar options
+are a comma-separated list of
+.Cm ro ,
+.Cm noexec ,
+and
+.Cm crypt .
+The root monitor opens a
+.Cm crypt
+device with the world's disk key and mounts the mapping.
+Every mount is nosuid, nodev, noexec, and noatime, whatever the line
+says.
+Blank lines and lines that start with
+.Ql #
+are skipped.
+.Ss Refused on the appliance
+The appliance refuses
+.Ic autorun ,
+.Ic bar_action ,
+a session of
+.Li host ,
+and the search and name menus: its dom0 runs no program of its own.
+It also refuses
+.Cm quit .
+.Sh STACK MODES
+The window manager places every window.
+A new window takes its share of the screen, and the others make room.
+Each output is a region, and each region shows one workspace.
+A workspace splits its region in two: the master area holds the main
+window, and the stack area holds the rest.
+The layout decides how the two are placed:
+.Bl -tag -width "horizontal flipped"
+.It Ic vertical
+The master area is on the left and the stack area on the right.
+The stack windows tile top to bottom.
+.It Ic vertical flipped
+The same, with the two areas swapped.
+.It Ic horizontal
+The master area is on top and the stack area below.
+The stack windows tile left to right.
+.It Ic horizontal flipped
+The same, with the two areas swapped.
+.It Ic centered
+The vertical or horizontal layout with the master area in the middle and
+the stacks on both sides.
+See
+.Cm center_layout .
+.It Ic max
+The focused window fills the region, except for the bar.
+.It Ic floating
+Nothing is tiled.
+Every window can be moved and resized.
+.El
+.Sh WINDOW STATES
+Each state has a toggle action.
+See
+.Sx BINDINGS .
+.Bl -tag -width "fullscreen"
+.It Ic floating
+The window sits above the tiles and can be moved and resized anywhere.
+.It Ic below
+The window floats, but below the others.
+.It Ic maximized
+The window fills the work area, the region without the bar.
+It stops being maximized when another window takes the focus.
+See
+.Ic maximized_unfocus .
+.It Ic fullscreen
+The window fills the whole region.
+It stays fullscreen when another window takes the focus.
+See
+.Ic fullscreen_unfocus .
+.It Ic free
+The window floats and belongs to no workspace or region.
+It stays on screen everywhere until you hide it.
+.El
+.Sh PROGRAMS
+A program entry defines an action that starts a program.
+Bind it like a built-in action
+.Pq see Sx BINDINGS :
+.Pp
+.Dl program Ns Bo Ar action Bc = Ar progpath Op Ar arg Op Ar arg ...
+.Pp
+.Ar action
+is any name that is not a built-in action or keyword.
+The command runs as written, with
+.Ql ~
+expanded and nothing else.
+For shell syntax, run
+.Li sh -c 'command string' .
+.Pp
+These variables in the arguments are replaced when the program starts:
+.Pp
+.Bl -tag -width "$bar_font_color" -offset indent -compact
+.It Cm $bar_border
+.It Cm $bar_color
+.It Cm $bar_color_selected
+.It Cm $bar_font
+.It Cm $bar_font_color
+.It Cm $bar_font_color_selected
+.It Cm $color_focus
+.It Cm $color_focus_free
+.It Cm $color_focus_maximized
+.It Cm $color_focus_maximized_free
+.It Cm $color_unfocus
+.It Cm $color_unfocus_free
+.It Cm $color_unfocus_maximized
+.It Cm $color_unfocus_maximized_free
+.It Cm $color_urgent
+.It Cm $color_urgent_free
+.It Cm $color_urgent_maximized
+.It Cm $color_urgent_maximized_free
+.It Cm $dmenu_bottom
+\-b if
+.Ic bar_at_bottom
+is enabled; otherwise the argument is dropped.
+.It Cm $region_index
+.It Cm $window_geometry
+The focused window's place and size as
+.Ql X,Y WxH ,
+or the region's when no window has the focus.
+.Xr swm-wl 1
+only.
+.It Cm $workspace_index
+.El
+.Pp
+Under
+.Xr swm-wl 1 ,
+.Cm $bar_font
+is a family and a pixel size, the colors are
+.Ar RRGGBB
+hex, and
+.Cm $bar_border
+and the
+.Cm $color_*
+variables are left as they are.
+.Pp
+Example:
+.Bd -literal -offset indent
+program[ff] = firefox https://www.openbsd.org/
+bind[ff] = MOD+Shift+b
+.Ed
+.Pp
+To cancel the previous binding, unbind it:
+.Bd -literal -offset indent
+bind[] = MOD+Shift+b
+.Ed
+.Pp
+These built-in actions start a program, by default, under
+.Xr swm-x11 1 :
+.Pp
+.Bl -tag -width "screenshot_wind" -offset indent -compact
+.It Cm term
+xterm
+.It Cm spawn_term
+xterm
+.It Cm lock
+xlock
+.It Cm menu
+dmenu_run $dmenu_bottom \-fn $bar_font \-nb $bar_color \-nf $bar_font_color
+\-sb $bar_color_selected \-sf $bar_font_color_selected
+.It Cm search
+dmenu $dmenu_bottom \-i \-fn $bar_font \-nb $bar_color \-nf $bar_font_color
+\-sb $bar_color_selected \-sf $bar_font_color_selected
+.It Cm name_workspace
+dmenu $dmenu_bottom \-p Workspace \-fn $bar_font \-nb $bar_color \-nf
+$bar_font_color \-sb $bar_color_selected \-sf $bar_font_color_selected
+.It Cm initscr
+initscreen.sh        # optional
+.It Cm screenshot_all
+screenshot.sh full   # optional
+.It Cm screenshot_wind
+screenshot.sh window # optional
+.El
+.Pp
+Under
+.Xr swm-wl 1 :
+.Pp
+.Bl -tag -width "screenshot_wind" -offset indent -compact
+.It Cm term
+foot
+.It Cm spawn_term
+foot
+.It Cm lock
+swaylock, run on the host whatever the workspace's session;
+the appliance locks with its own lock screen instead
+.It Cm menu
+wmenu-run \-f $bar_font \-N $bar_color \-n $bar_font_color
+\-S $bar_color_selected \-s $bar_font_color_selected
+.It Cm search
+wmenu \-f $bar_font and the same colors
+.It Cm name_workspace
+wmenu \-p Workspace \-f $bar_font and the same colors
+.It Cm initscr
+initscreen.sh        # optional
+.It Cm screenshot_all
+grim, the whole output, into
+.Pa ~/screenshots/ Ns Ar date Ns .png
+.It Cm screenshot_wind
+grim \-g $window_geometry, the focused window, into
+.Pa ~/screenshots/ Ns Ar date Ns \-window.png
+.El
+.Pp
+Under
+.Xr swm-wl 1 ,
+a program runs in the session of the focused workspace, as that
+session's user, so a screenshot lands in that session's home.
+.Pp
+.Cm search
+has no binding of its own.
+.Cm search_win ,
+.Cm search_workspace ,
+and
+.Cm uniconify
+need it.
+.Pp
+.Xr swm-x11 1
+checks that each program exists, except the default entries marked
+.Dq optional .
+If the check fails, install the program, add the
+.Ar optional
+flag to the program entry's spawn flags, or free the respective binding.
+.Xr swm-wl 1
+checks nothing: the program runs in a session, which has its own files.
+.Pp
+For example, to add the
+.Ar optional
+flag to
+.Cm lock :
+.Bd -literal -offset indent
+spawn_flags[lock] += optional
+.Ed
+.Pp
+To unbind
+.Cm lock
+so that it is not validated:
+.Bd -literal -offset indent
+bind[] = MOD+Shift+Delete
+.Ed
+.Pp
+A program's windows open on the workspace it was started from.
+.Sh BINDINGS
+Actions are started from a key or a mouse button.
+.Cm MOD
+is the
+.Ic modkey .
+Keys are named by their keysym names, as in
+.Ic bind .
+.Ss Default bindings
+.Bl -tag -width "MOD+Shift+Return" -offset indent -compact
+.It Cm Button1
+focus
+.It Cm MOD+Button1
+move
+.It Cm MOD+Button3
+resize
+.It Cm MOD+Shift+Button3
+resize_centered
+.It Cm MOD+Shift+Return
+term
+.It Cm MOD+p
+menu
+.It Cm MOD+Shift+q
+quit
+.It Cm MOD+q
+restart
+.It Cm MOD+space
+cycle_layout
+.It Cm MOD+backslash
+center_layout
+.It Cm MOD+Shift+backslash
+flip_layout
+.It Cm MOD+Shift+space
+stack_reset
+.It Cm MOD+h
+master_shrink
+.It Cm MOD+l
+master_grow
+.It Cm MOD+comma
+master_add
+.It Cm MOD+period
+master_del
+.It Cm MOD+Shift+comma
+stack_inc
+.It Cm MOD+Shift+period
+stack_dec
+.It Cm MOD+Return
+swap_main
+.It Xo
+.Cm MOD+j ,
+.Cm MOD+Tab
+.Xc
+focus_next
+.It Xo
+.Cm MOD+k ,
+.Cm MOD+Shift+Tab
+.Xc
+focus_prev
+.It Cm MOD+m
+focus_main
+.It Cm MOD+grave
+focus_free
+.It Cm MOD+Shift+a
+focus_prior
+.It Cm MOD+u
+focus_urgent
+.It Cm MOD+Shift+j
+swap_next
+.It Cm MOD+Shift+k
+swap_prev
+.It Cm MOD+b
+bar_toggle
+.It Cm MOD+Shift+b
+bar_toggle_ws
+.It Cm MOD+x
+wind_del
+.It Cm MOD+Shift+x
+wind_kill
+.It Cm MOD+1..MOD+0
+ws_1 to ws_10
+.It Cm MOD+F1..MOD+F12
+ws_11 to ws_22
+.It Xo
+.Cm MOD+Control+1..MOD+Control+0 ,
+.Cm MOD+Control+minus ,
+.Cm MOD+Control+equal
+.Xc
+ws_11 to ws_22
+.It Cm MOD+Shift+1..MOD+Shift+0
+mvws_1 to mvws_10
+.It Cm MOD+Shift+F1..MOD+Shift+F12
+mvws_11 to mvws_22
+.It Xo
+.Cm MOD+Control+Shift+1..MOD+Control+Shift+0 ,
+.Cm MOD+Control+Shift+minus ,
+.Cm MOD+Control+Shift+equal
+.Xc
+mvws_11 to mvws_22
+.It Cm MOD+KP_End..MOD+KP_Prior
+rg_1 to rg_9
+.It Cm MOD+Shift+KP_End..MOD+Shift+KP_Prior
+mvrg_1 to mvrg_9
+.It Cm MOD+Right
+ws_next
+.It Cm MOD+Left
+ws_prev
+.It Cm MOD+Up
+ws_next_all
+.It Cm MOD+Down
+ws_prev_all
+.It Cm MOD+Shift+Up
+ws_next_move
+.It Cm MOD+Shift+Down
+ws_prev_move
+.It Cm MOD+a
+ws_prior
+.It Cm MOD+Shift+Right
+rg_next
+.It Cm MOD+Shift+Left
+rg_prev
+.It Cm MOD+s
+screenshot_all
+.It Cm MOD+Shift+s
+screenshot_wind
+.It Cm MOD+Shift+v
+version
+.It Cm MOD+t
+float_toggle
+.It Cm MOD+Shift+t
+below_toggle
+.It Cm MOD+Shift+grave
+free_toggle
+.It Cm MOD+Shift+Delete
+lock
+.It Cm MOD+Shift+i
+initscr
+.It Cm MOD+w
+iconify
+.It Cm MOD+Shift+w
+uniconify
+.It Cm MOD+e
+maximize_toggle
+.It Cm MOD+Shift+e
+fullscreen_toggle
+.It Cm MOD+r
+raise
+.It Cm MOD+Shift+r
+raise_toggle
+.It Cm MOD+v
+button2
+.It Cm MOD+minus
+width_shrink
+.It Cm MOD+equal
+width_grow
+.It Cm MOD+Shift+minus
+height_shrink
+.It Cm MOD+Shift+equal
+height_grow
+.It Cm MOD+bracketleft
+move_left
+.It Cm MOD+bracketright
+move_right
+.It Cm MOD+Shift+bracketleft
+move_up
+.It Cm MOD+Shift+bracketright
+move_down
+.It Cm MOD+Shift+slash
+name_workspace
+.It Cm MOD+slash
+search_workspace
+.It Cm MOD+f
+search_win
+.It Cm MOD+d
+debug_toggle (debug mode only)
+.It Cm MOD+Shift+d
+dumpwins (debug mode only)
+.El
+.Pp
+The appliance binds
+.Cm MOD+F1
+to
+.Cm MOD+F12
+to
+.Cm panel_1
+to
+.Cm panel_12 ,
+its tabs, and leaves
+.Cm MOD+Shift+F1
+to
+.Cm MOD+Shift+F12
+unbound.
+Workspaces 11 to 22 are on
+.Cm MOD+Control
+there.
+Its installer binds
+.Cm poweroff
+to the power key,
+.Cm XF86PowerOff .
+.Pp
+.Cm term ,
+.Cm menu ,
+.Cm lock ,
+.Cm initscr ,
+and the screenshots are programs.
+See
+.Sx PROGRAMS .
+.Ss Actions
+.Bl -tag -width "layout_horizontalX" -offset indent -compact
+.It Cm focus
+Focus the window or region under the pointer.
+.It Cm move
+Move the window with the pointer while held.
+.It Cm resize
+Resize the window with the pointer while held.
+.It Cm resize_centered
+Resize the window, and keep it centered.
+.It Cm quit
+Quit.
+.It Cm restart
+Restart.
+.It Cm restart_of_day
+Restart, and load the config in full.
+.It Cm reload
+Read the config again.
+.It Cm cycle_layout
+Switch to the next layout.
+.It Cm center_layout
+Center the master area, or stop centering it.
+.It Cm flip_layout
+Swap the master area and the stack area.
+.It Cm prior_layout
+Switch back to the layout used before.
+.It Cm layout_vertical
+Switch to the vertical layout.
+.It Cm layout_horizontal
+Switch to the horizontal layout.
+.It Cm layout_max
+Switch to the max layout: one window fills it.
+.It Cm layout_floating
+Switch to the floating layout.
+.It Cm stack_reset
+Reset the layout.
+.It Cm stack_balance
+Balance the master area and the stack area.
+.It Cm master_shrink
+Shrink the master area.
+.It Cm master_grow
+Grow the master area.
+.It Cm master_add
+Add a window to the master area.
+.It Cm master_del
+Take a window out of the master area.
+.It Cm stack_inc
+Add a column or a row to the stack area.
+.It Cm stack_dec
+Remove a column or a row from the stack area.
+.It Cm swap_main
+Move the window into the master area.
+.It Cm focus_next
+Focus the next window on the workspace.
+.It Cm focus_prev
+Focus the previous window on the workspace.
+.It Cm focus_main
+Focus the main window.
+.It Cm focus_prior
+Focus the window that had the focus before.
+.It Cm focus_free
+Focus a window in free mode, if there is one.
+.It Cm focus_urgent
+Focus the next urgent window, on any workspace.
+.It Cm swap_next
+Swap the window with the next one.
+.It Cm swap_prev
+Swap the window with the previous one.
+.It Cm bar_toggle
+Show or hide the bar on every workspace.
+.It Cm bar_toggle_ws
+Show or hide the bar on this workspace.
+.It Cm wind_del
+Close the window.
+.It Cm wind_kill
+Kill the program that owns the window.
+.It Cm ws_ Ns Ar n
+Switch to workspace n.
+.It Cm mvws_ Ns Ar n
+Move the window to workspace n.
+.It Cm rg_ Ns Ar n
+Focus region n.
+.It Cm mvrg_ Ns Ar n
+Move the window to region n.
+.It Cm mvrg_next
+Move the window to the next region's workspace.
+.It Cm mvrg_prev
+Move the window to the previous region's workspace.
+.It Cm ws_empty
+Switch to the first empty workspace.
+.It Cm ws_empty_move
+Take the window to the first empty workspace.
+.It Cm ws_next
+Switch to the next workspace that has windows.
+.It Cm ws_prev
+Switch to the previous workspace that has windows.
+.It Cm ws_next_all
+Switch to the next workspace.
+.It Cm ws_prev_all
+Switch to the previous workspace.
+.It Cm ws_next_move
+Take the window to the next workspace.
+.It Cm ws_prev_move
+Take the window to the previous workspace.
+.It Cm ws_prior
+Switch to the workspace you were on before.
+.It Cm rg_next
+Focus the next region.
+.It Cm rg_prev
+Focus the previous region.
+.It Cm rg_move_next
+Move this workspace to the next region.
+.It Cm rg_move_prev
+Move this workspace to the previous region.
+.It Cm screen_next
+Focus the next region, as rg_next does.
+.It Cm screen_prev
+Focus the previous region, as rg_prev does.
+.It Cm version
+Show or hide the version in the bar.
+.It Cm float_toggle
+Toggle the window between tiled and floating.
+.It Cm below_toggle
+Keep the window below the others, or stop.
+.It Cm free_toggle
+Toggle the window between workspace and free mode.
+.It Cm iconify
+Hide the window.
+.It Cm uniconify
+Show a hidden window, picked from a list.
+.It Cm uniconify_quick
+Show the window that was hidden last.
+.It Cm maximize_toggle
+Make the window fill the work area, or stop.
+.It Cm fullscreen_toggle
+Make the window fill the region, or stop.
+.It Cm raise
+Raise the window.
+.It Cm raise_toggle
+Let tiled windows cover floating ones, or stop.
+.It Cm button2
+Send a middle mouse button click.
+.It Cm width_shrink
+Make a floating window narrower.
+.It Cm width_grow
+Make a floating window wider.
+.It Cm height_shrink
+Make a floating window shorter.
+.It Cm height_grow
+Make a floating window taller.
+.It Cm move_left
+Move a floating window left a step.
+.It Cm move_right
+Move a floating window right a step.
+.It Cm move_up
+Move a floating window up a step.
+.It Cm move_down
+Move a floating window down a step.
+.It Cm name_workspace
+Name this workspace.
+.It Cm search_workspace
+Search for a workspace.
+.It Cm search_win
+Search the windows on this workspace.
+.It Cm spawn_custom
+Start the program that the binding names.
+.It Cm panel_ Ns Ar n
+Open tab n.
+.It Cm poweroff
+Power the machine off.
+.It Cm debug_toggle
+Show or hide the debug overlay.
+.It Cm dumpwins
+Write the window state to the debug log.
+.El
+.Pp
+A number
+.Ar n
+is at least 1.
+.Cm panel_ Ns Ar n
+and
+.Cm poweroff
+work on the appliance only.
+.Xr scrotwmos 7
+describes the tabs.
+.Ss Custom bindings
+.Dl bind Ns Bo Ar action Bc = Ar combo
+.Pp
+.Ar action
+is one of the actions above, or empty to unbind.
+.Ar combo
+is zero or more modifiers and special arguments (Mod1, Shift, Control,
+MOD, etc.) and one key (b, Space, etc.) or button (Button1 .. Button255),
+joined by
+.Ql + .
+An action may have several bindings.
+.Pp
+Special arguments:
+.Pp
+.Bl -tag -width "anymodxxxx" -offset indent -compact
+.It Cm MOD
+Substituted for the currently defined
+.Ic modkey .
+.It Cm ANYMOD
+Select all modifier combinations not handled by another binding.
+.It Cm REPLAY
+Reprocess binding press/release events for other programs to handle.
+Unavailable for
+.Cm move ,
+.Cm resize ,
+and
+.Cm resize_centered .
+.El
+.Pp
+.Cm MOD
+example:
+.Bd -literal -offset indent
+bind[restart] = Mod4+q # bind Windows-key + q to restart
+bind[] = Mod1+q # unbind Alt + q
+bind[move] = MOD+Button3 # bind move to MOD+Button3
+bind[] = MOD+Button1 # Unbind default move binding.
+.Ed
+.Pp
+.Cm ANYMOD
+example:
+.Bd -literal -offset indent
+bind[focus] = ANYMOD+Button3
+bind[move] = MOD+Button3
+.Ed
+.Pp
+In the above example,
+.Cm MOD+Button3
+starts
+.Cm move ,
+and
+.Aq Cm Button3
+pressed with any other combination of modifiers sets focus to the window/region
+under the pointer.
+.Pp
+.Cm REPLAY
+example:
+.Bd -literal -offset indent
+bind[focus] = REPLAY+Button3
+.Ed
+.Pp
+In the above example, when
+.Aq Cm Button3
+is pressed without any modifier(s), focus is set to the window under the
+pointer, and the button press is passed to the window.
+.Pp
+Bind a non-Latin character such as \[oa] or \[*p] by its xkb name, not
+the character itself.
+.Xr xev 1
+prints the name of a key pressed in its window: for \[oa] it is
+.Li aring :
+.Bd -literal -offset indent
+bind[term] = MOD+aring
+.Ed
+.Pp
+To clear the default key bindings and set your own, see
+.Ic keyboard_mapping .
+.Sh QUIRKS
+A quirk tells the window manager to treat a window specially, such as a
+dialog or a fullscreen program.
+.Ss Default quirks
+.Bl -tag -width "OpenOffice.org N.M:VCLSalFrame<TAB>XXX" -offset indent \
+-compact
+.It .*:.*:.*:splash,dialog
+FLOAT
+.It .*:.*:.*:toolbar,utility
+FLOAT + ANYWHERE
+.It .*:.*:.*:notification
+FLOAT + ANYWHERE + MINIMALBORDER + NOFOCUSONMAP
+.It Firefox\-bin:firefox\-bin
+TRANSSZ
+.It Firefox:Dialog
+FLOAT
+.It Gimp:gimp
+FLOAT + ANYWHERE
+.It MPlayer:xv
+FLOAT + FULLSCREEN + FOCUSPREV
+.It OpenOffice.org 3.2:VCLSalFrame
+FLOAT
+.It pcb:pcb
+FLOAT
+.It SDL_App:SDL_App
+FLOAT + FULLSCREEN
+.It xine:Xine Window
+FLOAT + ANYWHERE
+.It xine:xine Panel
+FLOAT + ANYWHERE
+.It xine:xine Video Fullscreen Window
+FULLSCREEN + FLOAT
+.It Xitk:Xitk Combo
+FLOAT + ANYWHERE
+.It Xitk:Xine Window
+FLOAT + ANYWHERE
+.It XTerm:xterm
+XTERM_FONTADJ
+.El
+.Pp
+A window also takes quirks from its _NET_WM_WINDOW_TYPE:
+.Pp
+.Bl -tag -width "_NET_WM_WINDOW_TYPE_TOOLBAR<TAB>XXX" -offset indent -compact
+.It _NET_WM_WINDOW_TYPE_TOOLBAR
+FLOAT + ANYWHERE
+.It _NET_WM_WINDOW_TYPE_UTILITY
+FLOAT + ANYWHERE
+.It _NET_WM_WINDOW_TYPE_SPLASH
+FLOAT
+.It _NET_WM_WINDOW_TYPE_DIALOG
+FLOAT
+.It _NET_WM_WINDOW_TYPE_NOTIFICATION
+FLOAT + ANYWHERE + MINIMALBORDER + NOFOCUSONMAP
+.El
+.Pp
+Other types take none.
+Quirks in the configuration file override these.
+.Ss Quirk list
+.Bl -tag -width "XTERM_FONTADJ<TAB>XXX" -offset indent -compact
+.It ANYWHERE
+Allow the window to position itself, uncentered.
+.It BELOW
+Put the window into below state when it is managed.
+.It FLOAT
+Do not tile the window; let it float.
+.It FOCUSONMAP_SINGLE
+When the window first appears on the screen, change focus to the window if
+there are no other windows on the workspace with the same WM_CLASS
+class/instance value.
+Has no effect when
+.Ic focus_mode
+is set to
+.Ar follow .
+.It FOCUSPREV
+On exit, force focus on the previously focused application, not the
+previous application in the stack.
+.It FULLSCREEN
+Remove the border to let the window use the full region size.
+.It ICONIFY
+Hide/minimize the window when it is managed.
+.It IGNOREPID
+Accepted for a spectrwm configuration.
+A new window's workspace is never taken from a PID here.
+.It IGNORESPAWNWS
+Ignore the spawn workspace when determining the initial workspace for a new
+window.
+.It IGNOREURGENT
+Ignore the urgency hint.
+.It MAXIMIZE
+Put the window into maximized state when it is managed.
+.It MINIMALBORDER
+Remove the border when the window is unfocused and floating.
+.It NOFOCUSCYCLE
+Remove the window from the normal focus cycle (focus_prev or focus_next).
+The window can still be focused using search_win.
+.It NOFOCUSONMAP
+Do not change focus to the window when it first appears on the screen.
+Has no effect when
+.Ic focus_mode
+is set to
+.Ar follow .
+.It NOFOCUSPOINTER
+Do not focus the window via pointer interaction.
+The window can still be focused using key bindings.
+.It NONE
+No quirk.
+An entry of NONE alone removes the entry for the same window, such as
+a default one.
+.It OBEYAPPFOCUSREQ
+When an application requests focus on the window via a _NET_ACTIVE_WINDOW
+client message (source indication of 1), comply with the request.
+A source indication of 0 (unspecified) or 2 (pager) is always obeyed.
+.It TRANSSZ
+Adjust the size of transient windows that are too small with
+.Ic dialog_ratio
+(see
+.Sx KEYWORDS ) .
+.It WS Ns Bq Ar n
+Force a new window to appear on workspace
+.Ar n .
+Specify -1 to put the window into free mode so that it is mapped independently
+of workspaces and regions.
+.It XTERM_FONTADJ
+Adjust
+.Xr xterm 1
+fonts when the window is resized.
+It needs the
+.Ar xterm_fontadj
+spawn flag on the program or autorun entry.
+See
+.Ic spawn_flags .
+.It NOTILE
+Never tile the window.
+The window always floats, whether or not _NET_WM_STATE_ABOVE is set.
+.El
+.Ss Custom quirks
+.Dl quirk Ns Bo Ar class Ns Bo : Ns Ar instance Ns Bo : Ns Ar name Ns Bo : Ns \
+Ar type Bc Bc Bc Bc {=|+=|-=} Ar quirk Op + Ar quirk ...
+.Pp
+.Ar class
+and
+.Ar instance
+are patterns for the two fields of the WM_CLASS property,
+.Ar name
+for the window name (WM_NAME/_NET_WM_NAME).
+The last three are optional.
+A pattern is a POSIX extended regular expression
+.Pq Xr regex 7
+that matches the whole field.
+Escape
+.Ql \&: ,
+.Ql \&[ ,
+and
+.Ql \&]
+with
+.Ql \e .
+.Ar type
+is a comma-separated list of zero or more window types
+(_NET_WM_WINDOW_TYPE):
+.Ic desktop ,
+.Ic dock ,
+.Ic toolbar ,
+.Ic menu ,
+.Ic utility ,
+.Ic splash ,
+.Ic dialog ,
+.Ic dropdown_menu ,
+.Ic popup_menu ,
+.Ic tooltip ,
+.Ic notification ,
+.Ic combo ,
+.Ic dnd ,
+and
+.Ic normal .
+An empty list matches any type.
+.Pp
+Quirk entries apply in file order when a window is managed.
+.Ql =
+replaces the window's quirks.
+.Ql +=
+and
+.Ql -=
+add and remove them.
+.Pp
+For example:
+.Bd -literal -offset indent
+# Float all windows having a class of 'MPlayer'.
+quirk[MPlayer] = FLOAT + FULLSCREEN + FOCUSPREV
+quirk[.*] = FLOAT # Float all windows by default.
+quirk[.*:.*:.*] = FLOAT # Same as above.
+quirk[firefox:Navigator] = FLOAT # Float all Firefox browser windows.
+# Float windows with WM_CLASS not set and a window name of 'Console'.
+quirk[::Console] = FLOAT
+# Float windows with a WM_CLASS class beginning with a number, any
+# WM_CLASS instance and a _NET_WM_NAME/WM_NAME either blank or
+# containing alphanumeric characters without spaces.
+quirk[\e[0-9\e].*:.*:\e[\e[\e:alnum\e:\e]\e]*] = FLOAT
+quirk[pcb:pcb] = NONE # Remove the default quirk entry.
+# Force windows with a WM_CLASS name of 'ws10' to workspace 10 without
+# removing existing quirks.
+quirk[.*:ws10] += WS[10]
+quirk[.*:.*:.*:splash,dialog] = FLOAT + ANYWHERE # Override default quirk entry.
+.Ed
+.Pp
+.Xr xprop 1
+prints a window's class, instance, and name when you click it.
+It shows WM_CLASS as instance, then class:
+.Bd -literal -offset indent
+$ xprop | grep \-E "^(WM_CLASS|_NET_WM_NAME|WM_NAME)"
+WM_CLASS(STRING) = "Navigator", "Firefox"
+WM_NAME(STRING) = "OpenBSD"
+_NET_WM_NAME(UTF8_STRING) = "OpenBSD"
+.Ed
+.Pp
+The quirk entry for that window is:
+.Bd -literal -offset indent
+quirk[Firefox:Navigator] = FLOAT
+.Ed
+.Pp
+Under
+.Xr swm-wl 1 ,
+a native Wayland window's class and instance are both its app id, and it
+has no type, so a quirk with a type never matches it.
+An Xwayland window keeps its class, instance, and type.
+A native window with a fixed size floats on its own.
+The
+.Cm WS
+quirk and
+.Cm XTERM_FONTADJ
+work under
+.Xr swm-x11 1
+only.
+.Sh BACKENDS
+.Xr swm-x11 1
+reads the whole file but ignores the session keywords,
+.Ic workspace_session
+and
+.Ic session_default
+included, and says so once.
+It ignores the appliance keywords and the
+.Ic wayland_*
+keywords.
+It still refuses the old keywords
+.Ic dhcp
+and
+.Ic session_clipboard ,
+and a
+.Ic dom0_net
+that is not
+.Li none
+or
+.Li dhcp .
+.Pp
+.Xr swm-wl 1
+ignores
+.Ic bar_font_pua ,
+.Ic click_to_raise ,
+.Ic fullscreen_hide_other ,
+.Ic maximize_hide_other ,
+.Ic snap_range ,
+.Ic term_width ,
+.Ic warp_focus ,
+.Ic warp_pointer ,
+and
+.Ic workspace_autorotate .
+It ignores a region's rotation and says so.
+In
+.Ic bar_format ,
+it ignores
+.Li +@fn= .
+.Pp
+.Xr swm-wl 1
+knows these color names, in any case, with the values X gives them:
+black, white, red, green, blue, cyan, magenta, yellow, gray, darkgray,
+lightgray, darkred, darkgreen, darkblue, darkcyan, darkmagenta, orange,
+darkorange, teal, steelblue, slategray, navy, maroon, olive, purple,
+brown, coral, gold, tomato, and wheat, with grey for gray.
+It has one screen, so a color key's selector is 1 or none.
+.Pp
+Under
+.Xr swm-wl 1 ,
+.Cm restart
+and
+.Cm restart_of_day
+reload the configuration in place, and
+.Cm quit
+ends every client with the display.
+.Sh FILES
+.Bl -tag -width "/etc/scrotwmos/dom0.confXXX" -compact
+.It Pa ~/.scrotwmos.conf
+user settings
+.It Pa /etc/scrotwmos.conf
+global settings, read only when there is no
+.Pa ~/.scrotwmos.conf
+.It Pa ~/.scrotwmos-wayland.conf
+user settings that
+.Xr swm-wl 1
+reads on top
+.It Pa /etc/scrotwmos/dom0.conf
+the appliance's settings, sealed by the installer
+.It Pa /etc/scrotwmos/dom0.fstab
+the appliance's disks
+.It Pa /etc/scrotwmos/swm-wl.conf
+a byol install's settings, which its run script names with
+.Fl f
+.It Pa /etc/scrotwmos/dark
+on a byol install, there when the install chose a dark desktop; the run
+script then sets the programs' dark settings at each start
+.El
+.Sh EXAMPLES
+A workspace for banking in a container and one for the web in a VM:
+.Bd -literal -offset indent
+modkey			= Mod4
+session_default		= host
+
+session_isolation[bank]	= container
+session_uid[bank]	= 500001
+session_daemon[bank]	= /usr/local/bin/scrotwmd
+session_rootfs[bank]	= /srv/bank
+session_mount[bank]	= /srv/bank-home /home/bank rw
+session_env[bank]	= HOME=/home/bank
+session_net[bank]	= guest
+session_color[bank]	= rgb:2b/68/98
+workspace_session[4]	= bank
+
+session_isolation[www]	= vm
+session_uid[www]	= 500002
+session_daemon[www]	= /usr/local/bin/swm-vmm
+session_disk[www]	= ~/www.img
+session_net[www]	= guest
+session_color[www]	= rgb:be/6d/2c
+workspace_session[5]	= www
+workspace_session[6]	= www
+.Ed
+.Sh SEE ALSO
+.Xr swm-wl 1 ,
+.Xr swm-x11 1 ,
+.Xr scrotwmos 7 ,
+.Xr scrotwmd 8 ,
+.Xr swm-vmm 8 ,
+.Xr swmtool 8
+.Sh HISTORY
+The tiling part of
+.Nm
+is the configuration of spectrwm, which was inspired by xmonad and dwm.
+.Sh AUTHORS
+.An -nosplit
+The tiling library of scrotwmos derives from spectrwm, written by:
+.Pp
+.Bl -tag -width "Ryan Thomas McBride Aq mcbride@countersiege.com " -offset \
+indent -compact
+.It An Marco Peereboom Aq Mt marco@peereboom.us
+.It An Ryan Thomas McBride Aq Mt mcbride@countersiege.com
+.It An Darrin Chandler Aq Mt dwchandler@stilyagin.com
+.It An Pierre-Yves Ritschard Aq Mt pyr@spootnik.org
+.It An Tuukka Kataja Aq Mt stuge@xor.fi
+.It An Jason L. Wright Aq Mt jason@thought.net
+.It An Reginald Kennedy Aq Mt rk@rejii.com
+.It An Lawrence Teo Aq Mt lteo@lteo.net
+.It An Tiago Cunha Aq Mt tcunha@gmx.com
+.It An David Hill Aq Mt dhill@mindcry.org
+.It An Yuri D'Elia Aq Mt yuri.delia@eurac.edu
+.El

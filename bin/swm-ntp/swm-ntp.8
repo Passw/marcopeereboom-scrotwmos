@@ -1,0 +1,188 @@
+.\" Copyright (c) 2003-2008 Henning Brauer <henning@openbsd.org>
+.\" Copyright (c) 2004 Alexander Guy <alexander.guy@andern.org>
+.\" Copyright (c) 2012 Mike Miller <mmiller@mgm51.com>
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 13 2026 $
+.Dt SWM-NTP 8
+.Os
+.Sh NAME
+.Nm swm-ntp
+.Nd NTP client of the scrotwmos net VM
+.Sh SYNOPSIS
+.Nm swm-ntp
+.Op Fl dnSsv
+.Op Fl P Ar name
+.Fl f Ar server Ns Op , Ns Ar server ...
+.Sh DESCRIPTION
+.Nm
+is the NTP daemon of
+.Ox ,
+ntpd, on Linux in the net VM.
+It keeps the net VM's clock on time from up to four NTP servers.
+It tells the host how far the net VM's clock is from the host's.
+It is a client only: it serves no time and has no control socket,
+sensors, or constraints.
+.Pp
+.Xr scrotwmd 8 ,
+the net VM's first process, starts it as root with
+.Fl d ,
+on the servers of
+.Ic net_ntp
+in
+.Xr scrotwmos.conf 5 ,
+else on those of the DHCP lease.
+It starts it again 5 seconds after it ends, and stops it when the list
+of servers or the uplink changes.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d
+Do not become a daemon; log to the standard error.
+Without it, it logs to
+.Xr syslog 3 .
+.It Fl f Ar server Ns Op , Ns Ar server ...
+One to four IPv4 addresses, separated by commas.
+This option is required.
+.Nm
+refuses a name, an IPv6 address, or a fifth server.
+.It Fl n
+Check the servers, print
+.Dq configuration OK ,
+and exit.
+Descriptor 4 must be the socket for this too.
+.It Fl P Ar name
+Internal: the parent runs the program again with
+.Fl P
+to start its NTP engine, and the engine runs it with
+.Fl P
+to start its name process.
+.It Fl S , s
+Ignored, with a warning.
+.It Fl v
+Given twice, log debug messages too.
+.El
+.Ss Setting the clock
+At the first start of a boot,
+.Nm
+sets the clock once.
+It waits up to 15 seconds for an answer.
+When the clock is more than 128 ms off, it steps the clock; when it is
+less, it slews.
+After that it only slews.
+.Ss Privilege separation
+.Nm
+runs as three processes.
+The parent stays root with
+.Dv CAP_SYS_TIME
+alone.
+The NTP engine runs as uid and gid 123,
+.Dq _ntp ,
+chrooted to
+.Pa /var/empty ,
+and the name process as the same user.
+Each runs under a system call filter; a call outside it kills the
+process.
+It needs no
+.Pa /etc :
+the user and the NTP service, UDP port 123, are built in.
+.Ss Records to the host
+The parent reads the net VM's clock minus the host's on
+.Pa /dev/ptp_kvm
+and writes it as a record on descriptor 4, which must be a
+.Dv SOCK_SEQPACKET
+socket.
+While the clock is synced, it sends an offset record, at most one every
+34 seconds.
+After a step, it sends one step record when the clock is then more
+than 128 ms off the host's.
+An offset record that does not fit in the socket is lost and logged.
+Without
+.Pa /dev/ptp_kvm ,
+it logs that and sends no records.
+.Sh ENVIRONMENT
+.Bl -tag -width "SWM_NTP_NOSTEPXX"
+.It Ev SWM_NTP_NOSTEP
+When present, do not set the clock at start.
+.Xr scrotwmd 8
+gives it on each start after the first of a boot.
+.It Ev TZ
+.Xr scrotwmd 8
+gives
+.Li UTC0 .
+.El
+.Sh FILES
+.Bl -tag -width "/var/db/ntpd.driftXX" -compact
+.It Pa /dev/ptp_kvm
+the host's clock, a link
+.Xr scrotwmd 8
+makes to the PTP device named
+.Dq KVM virtual PTP
+.It Pa /var/empty
+the NTP engine's chroot
+.It Pa /var/db/ntpd.drift
+the clock's frequency; the net VM has no
+.Pa /var/db ,
+so it keeps none and learns the frequency again at each start
+.El
+.Sh SIGNALS
+.Bl -tag -width "SIGTERMXX" -compact
+.It Dv SIGINT , SIGTERM
+Exit.
+.It Dv SIGHUP
+Caught and ignored.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 on
+.Dv SIGINT
+or
+.Dv SIGTERM ,
+and after
+.Fl n
+with good servers.
+It exits 1 on a bad option or server list, when it is not root, or
+when descriptor 4 is not a
+.Dv SOCK_SEQPACKET
+socket.
+.Sh SEE ALSO
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmd 8 ,
+.Xr swm-vmm 8
+.Sh HISTORY
+.Nm
+is the ntpd of
+.Ox ,
+also known as OpenNTPD, with its source unchanged.
+The Linux system calls, the system call filter, the server list, and
+the records to the host are new.
+.Sh AUTHORS
+.An -nosplit
+ntpd was written by
+.An Henning Brauer Aq Mt henning@openbsd.org
+with
+.An Alexander Guy
+and
+.An Mike Miller .
+Its imsg, from the libutil of
+.Ox ,
+is by
+.An Claudio Jeker ,
+.An Henning Brauer ,
+.An Pierre-Yves Ritschard ,
+and
+.An Reyk Floeter .
+The net VM parts are by
+.An Marco Peereboom Aq Mt marco@peereboom.us .

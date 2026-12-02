@@ -1,0 +1,4714 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: October 27 2026 $
+.Dt SWMTOOL 8
+.Os
+.Sh NAME
+.Nm swmtool
+.Nd install and repair scrotwmos, and run byol's own VMs and containers
+.Sh SYNOPSIS
+.Nm swmtool
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+lays the scrotwmos appliance down on a disk and changes it afterwards.
+The install stick runs
+.Cm plan
+and
+.Cm install .
+The rescue world, or the stick's shell, runs the rest.
+A byol box runs
+.Cm vm ,
+its own VMs on Void's qemu, and
+.Cm ct ,
+its own containers, Void roots
+.Po
+.Cm ct start | stop | restart | list | top | console ,
+.Cm ct enable | disable | exec ,
+.Cm ct create | clone | rm | pass | port ,
+.Cm ct image list | check | rm | build void ,
+.Cm ct allow | deny
+.Pc ,
+itself.
+.Pp
+Who may run what:
+.Bl -tag -width "An allowed user" -compact
+.It Any user
+.Cm help , plan , survey ,
+.Cm release sign , release verify , kernel\-verify ,
+.Cm install Fl \-dry\-run ,
+.Cm vm list , vm top , vm image list
+and
+.Cm ct top .
+A state that only root reads shows as
+.Li \&? .
+.It "An allowed user"
+on their own containers, once root ran
+.Cm ct allow :
+.Cm ct list , top , create , clone , rm , pass , port ,
+.Cm ct start , stop , restart , console , exec , enable
+and
+.Cm disable .
+Their
+.Cm ct create
+takes no
+.Fl P , p
+or static
+.Fl a ,
+and their
+.Cm ct start
+no
+.Fl \-temp .
+.It Root alone
+every other command:
+.Cm ct allow , deny , image ,
+.Cm ct list Fl a ,
+.Cm ct top Fl a ,
+and every
+.Cm vm
+command but the three above.
+Each
+.Cm vm
+command that writes root's files
+.Pf ( Cm image build , image rm , create , clone , start , stop , restart ,
+.Cm enable , disable , rm , port , run
+and
+.Cm term )
+run by another user prints
+.Li "vm <command>: needs root" ,
+such as
+.Li "vm stop: needs root" ,
+and exits 1 before it does anything.
+.Cm vm console
+and
+.Cm vm pass
+read what root alone may read: another user gets an error.
+.El
+.Pp
+The root
+.Cm vm
+commands first check each program and file they run; any missing:
+.Li "vm: missing <packages>; xbps-install -S <packages>" ,
+exit 1.
+.Nm
+installs no package.
+.Pp
+At a question a password and a username are not shown as they are
+typed: the username picks the world.
+A recovery phrase is, and on a terminal the screen and its scrollback
+are cleared once a phrase is taken.
+Ctrl\-C at any question, the stick's update's too, ends it:
+.Li "interrupted: nothing taken" ,
+and the command stops as it does at the end of its input, by its own
+way out
+.Po
+.Cm session
+and
+.Cm world
+write nothing and exit 3;
+.Cm session
+removes what an add made
+.Pc .
+.Pp
+An installed disk holds a boot partition, labeled
+.Li ESP ,
+an encrypted data partition,
+.Li swmdata ,
+and, last, the ESP's twin, which is a copy of the ESP.
+Each world has its own master key.
+Its disk images in swmdata are encrypted under keys that only that
+master key opens.
+.Pa keys.wrap ,
+on the ESP, has one entry for each username.
+An entry opens its world's master key with that username's password
+and nothing else.
+So root on the machine can erase a world but cannot read one:
+every command that touches a world asks for that world's credentials.
+A change to a world's configuration takes effect at that world's next
+boot.
+.Ss Credentials and shared options
+.Cm passwd , update , update\-boot ,
+.Cm firmware refresh , totp ,
+.Cm session ,
+and
+.Cm world
+ask for the username.
+The username is typed with no echo, like the password.
+No message names it.
+On a console, the keys of
+.Cm update
+and
+.Cm update\-boot
+are put in the layout the box's keys.wrap names, US for none, after the
+disk is found and before the password is asked.
+.Cm unlock , add , update\-root , open , close , points ,
+and
+.Cm share
+take the username as an argument.
+.Pp
+The repair commands share these options:
+.Bl -tag -width Ds
+.It Fl \-passwords Ar file
+Read the credentials from
+.Ar file
+instead of the terminal: one
+.Ar username password
+pair per line.
+The file is a pipe on
+.Ar - ,
+the standard input, or a regular file of the caller's own, mode 0600
+or tighter; 8 KiB at most.
+.It Fl \-esp Ar dev
+Use
+.Ar dev
+as the boot partition, mounted only while the command runs.
+Without it, the one partition labeled
+.Li ESP
+is taken.
+None gives
+.Ql ESP: none .
+Two or more, on a terminal and without
+.Fl \-passwords ,
+are listed with their disk, size, bus, model, and kind.
+.Ql Which install? [ Ns Ar part Ns ]
+asks which.
+Enter takes the first of kind dom0, or for
+.Cm recover
+the first of kind byol; with none of that kind, the first.
+Otherwise they are refused:
+.Ql ESP: 2 found; --esp <part> .
+With swmdata open, all but
+.Cm recover
+take the boot partition on its disk and ask
+nothing.
+.It Fl \-repo Ar url
+Fetch packages from
+.Ar url ,
+an http or https URL, or an absolute path.
+For
+.Cm session , world ,
+and
+.Cm firmware ,
+it replaces the default Void mirror.
+For
+.Cm add , update ,
+and
+.Cm update\-root ,
+it is added to the root's repositories.
+With neither it nor
+.Fl \-passwords ,
+they ask
+.Dq Package repository? ,
+and Enter takes the default Void mirror.
+.El
+.Ss Installing
+.Bl -tag -width Ds
+.It Cm plan Oo Fl B Cm dom0 | byol Oc Oo Fl K Ar layout Oc Oo Fl o Ar file Oc
+Ask the install questions and write the answers as a plan, in the
+format of
+.Xr swmtool-answer 5 ,
+to
+.Ar file
+or the standard output.
+The plan is checked by
+.Cm install Ns 's
+parser before it is written.
+.Fl B
+gives the base instead of asking for it, and
+.Fl K
+the keyboard layout; a layout given that is not valid is refused.
+The install stick asks for the keyboard layout first and puts its console
+in it at once, so every later answer, a password too, is typed in it;
+it then asks update, the appliance or byol, and gives both to
+.Cm plan .
+On a machine with no IOMMU
+.Pq no group in Pa /sys/kernel/iommu_groups
+.Cm plan
+offers byol alone and refuses
+.Fl B Cm dom0 ,
+and
+.Cm install
+refuses a dom0 plan: turn on VT\-d or AMD\-Vi in the firmware setup.
+.It Xo
+.Cm install Oo Fl \-dry\-run | \-which\-disk Oc Oo Fl \-force Oc
+.Oo Fl \-allow\-real\-disk Oc Oo Fl \-batch Oc
+.Oo Fl \-passphrase\-file Ar file Oc Oo Fl \-passwords Ar file Oc
+.Op Fl \-place\-passwords Ar file
+.Oo Fl \-log Ar file Oc Ar plan
+.Xc
+Lay down what
+.Ar plan
+describes.
+The plan, the release, the disk, and the passwords are checked before
+anything is written, and so is every package the plan names: one that
+no repository has is named, and it, or a mirror out of reach, refuses
+the install with nothing written.
+It asks for each username's password twice, unless
+.Fl \-passwords
+gives them.
+It fetches the machine's firmware, partitions the disk, and
+builds every world from the package repository.
+A byol plan's sessions are built the same way, each root by
+.Cm fill root ,
+and named in
+.Pa /etc/scrotwmos/swm-wl.conf .
+Every root is dark (GTK and Firefox).
+A byol's root is dark only with
+.Ic dark = yes .
+The terminal's and the bar's fonts are 18 pixels, or 28 on a screen of
+170 dpi or more.
+.Pp
+.Pa keys.wrap
+is written near the end and the boot loader last, so a failed install
+boots nothing.
+A failure before
+.Pa keys.wrap
+also removes what the install wrote on the ESP.
+A failed byol install unmounts its root and closes its root's mapper,
+so the same command runs again; what it cannot undo it names, with the
+command to run.
+The images left in swmdata are under a disk key that is gone.
+.Bl -tag -width Ds
+.It Fl \-dry\-run
+Check the plan, the release, and the disk.
+Print the steps.
+Ask, fetch, and write nothing.
+.It Fl \-which\-disk
+Print the disk the plan names, after an install's checks of it, and
+stop.
+Read and write nothing else.
+.It Fl \-force
+Erase a disk that holds data, as
+.Ic erase = yes
+does.
+Without either, such a disk is refused.
+A disk in use is always refused.
+.It Fl \-allow\-real\-disk
+Write a real disk.
+Without it, only a loop device is written.
+.It Fl \-batch
+Ask nothing.
+.It Fl \-passphrase\-file Ar file
+For a byol plan: byol's one password (the login's, the boot's, and the
+disk's) from the first line of
+.Ar file ,
+a file as
+.Fl \-passwords
+takes:
+.Ar -
+is the standard input.
+Without it, asked for on a terminal unless
+.Fl \-batch :
+twice, or, when the plan holds a
+.Ic password_hash ,
+once, until it is the one the hash is of.
+A wrong password is refused.
+.It Fl \-place\-passwords Ar file
+For a byol plan with
+.Ic restore
+.Pq Xr swmtool-answer 5 :
+the place's password, from the first line of
+.Ar file ,
+a file as
+.Fl \-passwords
+takes.
+Without it, asked for on a terminal unless
+.Fl \-batch .
+A restore is an install whose root comes from the place: the disk laid
+out as for an install, the root's image pulled from the place and
+mapped by the key the place holds, and none of the root's fill.
+The new box boots the old box's root.
+The place is a directory that the user mounted, read on the box by a
+root child process; the box's kernel parses its file system.
+.It Fl \-log Ar file
+Append the output of the tools
+.Nm
+runs to
+.Ar file ,
+a regular file of the caller's own.
+.Nm Ns 's
+own steps, warnings, and questions stay on the standard output and
+the standard error.
+.El
+.El
+.Ss Opening a world
+.Bl -tag -width Ds
+.It Cm unlock Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc Ar user
+On the install stick, which has no world open: open swmdata at
+.Pa /swmdata
+with
+.Ar user Ns 's
+credentials, so that
+.Cm open , points , share , totp , world ,
+and each
+.Cm place
+command but
+.Cm place list
+and
+.Cm place open
+work.
+.Cm session , add , update ,
+and
+.Cm update\-root
+open it themselves and close it after.
+.Cm add , update\-root , open ,
+and
+.Cm share
+refuse a swmdata from another disk.
+Only a power off closes it.
+.It Xo
+.Cm open Oo Fl \-rw Oc Oo Fl \-point Ar n Oc Oo Fl \-passwords Ar file Oc
+.Oo Fl \-esp Ar dev Oc Oo Fl \-session Ar name Oc Ar user
+.Xc
+Mount the root and home of the world that
+.Ar user
+opens at
+.Pa /mnt/ Ns Ar user Ns Pa /root
+and
+.Pa /mnt/ Ns Ar user Ns Pa /home ,
+read-only unless
+.Fl \-rw
+is given.
+.Fl \-point Ar n
+also mounts point
+.Ar n
+of the home, numbered as
+.Cm points
+lists them, always read-only, at
+.Pa /mnt/ Ns Ar user Ns Pa /point :
+a file copied from it to the home, opened with
+.Fl \-rw ,
+is put back.
+.Fl \-session Ar name
+mounts the root of that world's session, a container's or a VM's, at
+.Pa /mnt/ Ns Ar user Ns Pa /root
+instead, with no home, and refuses
+.Fl \-point .
+.It Cm close Ar user
+Unmount and lock what
+.Cm open
+or
+.Cm place open
+opened.
+.El
+.Ss Passwords and keys
+.Bl -tag -width Ds
+.It Cm passwd Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+Change one username's password.
+It asks for the username, the password, and the new one twice.
+Only that username's entry in
+.Pa keys.wrap
+changes.
+Nothing is encrypted again.
+.It Xo
+.Cm totp Cm on | off
+.Op Fl \-passwords Ar file
+.Op Fl \-esp Ar dev
+.Op Fl \-stub Ar path | url
+.Op Ar release
+.Xc
+.It Cm totp Cm on | off Op Fl \-esp Ar dir
+The TOTP codes: the loader shows a loader code before the prompt, and
+the boot asks a login code first.
+On a byol box, its ESP mounted at
+.Pa /boot/efi
+or
+.Ar dir
+with
+.Pa EFI/scrotwmos/keys.wrap
+on it, the codes are byol's; else they are the dom0's, its ESP found
+as
+.Cm update
+finds it.
+A byol disk found from the install stick is refused: run
+.Nm Cm totp
+on the byol box.
+.Pp
+byol's codes need
+.Cm preboot tpm password
+first, and a terminal: the secrets are shown.
+.Cm on
+asks for the username and the password, makes two secrets and shows
+them one at a time, boot then login, as letters, an
+.Ql otpauth://
+URI and a QR code, asks that one's code back, and seals them with the
+TPM's key.
+It refuses when the RTC is not the system clock: the loader reads the
+RTC.
+.Cm off
+asks for the username and the password and seals the key alone.
+Each makes a new TPM key, so an old sealed file opens nothing.
+.Pp
+From the install stick, the dom0's TOTP codes, the box's, for every
+world, the decoy too.
+It asks one world's username and password, any world's.
+The install offers them with its other questions, before the disk is
+written, and lays them with
+.Pa keys.wrap .
+It writes
+.Pa keys.wrap ,
+so swmdata must be open
+.Pq Cm unlock :
+a change of worlds cut off before is taken back first.
+.Cm on
+makes two secrets and shows them one at a time for the phone's
+authenticator app,
+.Ql dom0-boot
+then
+.Ql dom0-login ,
+as letters, an
+.Ql otpauth://
+URI and a QR code, asks that one's code back and clears the screen.
+The TPM seals them to the loader, which must be the stub beside
+.Ar release ,
+or what
+.Fl \-stub
+names (the stick's by default); no copy is kept.
+.Pa keys.wrap
+then says the codes are on, and which seal.
+Each boot then shows the loader code before the prompt: if it shows
+none, or one that is not the phone's, the boot has been tampered with;
+type nothing and power off.
+Then it asks the login code, first, before the username and the
+password; Return on an empty login code shows a fresh loader code.
+A seal taken off the ESP while
+.Pa keys.wrap
+says on, or one put on while it says off, halts the boot after the
+password.
+.Cm update\-boot
+with a new stub turns the old codes off, then asks for new ones, yes
+the default; with no tty, a no, or new ones not typed back, they stay
+off.
+With the codes on and a new stub, it needs swmdata open
+.Pq Cm unlock ,
+or it writes nothing: before it writes
+.Pa keys.wrap
+it takes back a change of worlds cut off before.
+A
+.Pa keys.wrap
+whose mark does not agree with the ESP is said, codes gone, before the
+codes are turned off.
+Enroll on the box's own screen: a serial console keeps the secrets in
+its log.
+When the TPM gives no code (a firmware update, a new board), the boot
+halts:
+.Cm off ,
+then
+.Cm on .
+.Cm off
+marks
+.Pa keys.wrap
+off, then takes the seal out; the next boot asks the username and
+password alone.
+The codes are a second factor of sorts: a copy of the disk, or anyone
+who can write the ESP and has a world's password, opens a world with
+its password alone.
+.It Cm preboot passwd Oo Fl \-esp Ar dir Oc Oo Fl \-luks Ar dev Oc Ar user
+On a byol box, change its one password.
+Elsewhere, as on the install stick, it refuses: byol only.
+The login and the screen lock ask for it.
+The boot asks for it as
+.Ar user ,
+to start the newest kernel, or as rescue, to pick a kernel from a list.
+dracut asks for it as the disk's passphrase when the boot's key does
+not open the root.
+Use this command, not
+.Xr passwd 1 ,
+which changes the login's alone.
+It asks for the password and the new one twice, or reads them as
+three lines.
+The boot's keys are in
+.Pa EFI/scrotwmos/keys.wrap
+on the ESP,
+.Pa /boot/efi
+or
+.Ar dir .
+The disk is the one
+.Pa /etc/kernel/cmdline
+names, or
+.Ar dev .
+Nothing is encrypted again.
+The login changes first, then the disk, then
+.Pa keys.wrap .
+To finish a stopped run, run it again with the same answers.
+.Pp
+Anyone who can read
+.Pa keys.wrap
+can guess the password offline, at the cost of bcrypt_pbkdf, not of the
+disk's argon2id.
+The ESP is mounted
+.Cm umask=0077 :
+only root reads it.
+.Pp
+A damaged LUKS header loses the root, even with the password.
+Keep a copy of it on media of your own, stripped to the disk key's
+keyslot, so that an old password never opens it.
+As root:
+.Bd -literal -offset indent
+umask 077
+cryptsetup luksHeaderBackup /dev/<root> \e
+    --header-backup-file /mnt/usb/root.hdr
+cryptsetup luksRemoveKey /mnt/usb/root.hdr
+cryptsetup luksDump /mnt/usb/root.hdr
+.Ed
+.Pp
+.Cm luksRemoveKey
+asks for the password and removes its keyslot, whatever its number.
+The dump shows one keyslot left, pbkdf2's.
+.Pp
+With the TPM and the password
+.Pq Cm preboot tpm password ,
+the root has no password keyslot.
+Strip the recovery phrase's keyslot instead:
+.Ic cryptsetup luksKillSlot /mnt/usb/root.hdr 31 .
+After a restore,
+.Cm preboot passwd
+adds no keyslot.
+A password change leaves the copy good.
+Make it again after
+.Ic cryptsetup reencrypt
+and after
+.Cm preboot make ,
+which gives the disk a new key.
+To restore it, with the root closed, from a live system:
+.Bd -literal -offset indent
+cryptsetup luksHeaderRestore /dev/<root> \e
+    --header-backup-file /mnt/usb/root.hdr
+.Ed
+.Pp
+Then boot: the boot's key opens the root, which needs the ESP.
+Then run
+.Cm preboot passwd .
+The disk opens with its key alone, and the command gives the disk the
+new password's keyslot again, which dracut asks for.
+A damaged header and a dead ESP together are total loss: the copy holds
+no password's keyslot, and byol has no ESP twin.
+.Pp
+With the TPM and the password
+.Pq Cm preboot tpm password ,
+the root has no password's keyslot:
+.Cm luksRemoveKey
+asks for the recovery phrase instead: its 12 words, lower case, one
+space apart.
+After a restore, run
+.Cm preboot tpm password off ,
+then
+.Cm preboot tpm password ,
+which gives the disk the recovery phrase's keyslot again.
+.It Cm preboot tpm Cm on | off | password | password off | seal | pending | phrase Oo Fl \-esp Ar dir Oc
+On a byol box: whether the TPM opens the disk with no password, or
+with the password only.
+Elsewhere, as on the install stick, they refuse: byol only.
+A wrong password, username or recovery phrase is asked again; Enter alone
+stops, and nothing changes.
+.Cm on
+asks for the password once, lays the tree's boot stub on the ESP, adds a
+TPM slot to
+.Pa keys.wrap ,
+keeps its key in
+.Pa /etc/swm/tpm.kek ,
+and seals.
+The password slots stay: the stub asks for the password whenever the TPM
+does not open the disk.
+A boot the TPM opened starts with the screen locked.
+.Cm off
+removes the TPM slot, each sealed file, and the key.
+The boot asks for the password again.
+It does not revoke: a copy of the ESP from before, put back, boots by
+the TPM again.
+.Cm on
+and
+.Cm off
+refuse while
+.Cm password
+is on.
+.Pp
+.Cm password
+makes the boot take the TPM and the password together: neither opens the
+disk alone.
+It asks for the username and the password, shows the recovery phrase,
+and asks for the phrase again.
+The phrase is 12 words, from the box's own keys, the same every time,
+shown on a terminal alone.
+Then it seals, puts the phrase in keyslot 31 of the root's LUKS,
+removes the password's keyslot, and replaces the password slots of
+.Pa keys.wrap
+with TPM and password slots and a recovery phrase slot.
+When the TPM does not open the disk (a changed boot, a new board, the
+TPM cleared), the boot halts and asks nothing:
+.Nm Cm recover ,
+from the install stick, takes the phrase.
+So do dracut and
+.Nm Cm update .
+.Nm Cm recover
+and
+.Nm Cm update
+take each word's first four letters, in any case; dracut takes the
+words in lower case, one space apart.
+Without the phrase, the disk does not open.
+To finish a stopped run, run it again.
+.Cm password off
+asks for the username and the password, puts the password's keyslot
+back, makes the boot the TPM alone again, and removes the phrase's
+keyslot.
+.Cm phrase
+asks for the username and the password and shows the recovery phrase
+again.
+.Pp
+.Cm seal
+seals each kernel listed in
+.Pa EFI/scrotwmos/kernels
+to what its boot measures: the stub on the ESP (a new one the kernel
+hook laid, too), the Secure Boot state, the kernel, its initrd, and the
+command line.
+The kernel hook runs it, and so does a service at each boot the
+password opened.
+Nothing is written to the TPM.
+After a seal, a pending boot (an install's, or a
+.Cm recover Ns 's )
+loses its password slots, and a password's keyslot 0.
+.Cm pending
+does that alone: the same service runs it at each boot the TPM and the
+password opened.
+.It Cm recover Op Fl \-esp Ar dev
+On a byol disk whose boot takes the TPM and the password
+.Pq Cm preboot tpm password ,
+from the install stick or any Linux with the disk attached, as root,
+when the TPM does not open it: the boot halts with
+.Ql TPM gave no key: recover from install stick
+or
+.Ql boot changed since last seal: tampering suspected; power off .
+It finds the ESP and the root as
+.Cm update
+does.
+It asks for the recovery phrase (shown as typed) until it opens the
+recovery slot of
+.Pa keys.wrap ;
+a wrong phrase is asked again, and Enter alone stops, nothing
+changed.
+Then it asks for the username, again for a name that cannot be one,
+and a new password twice.
+It opens the root by the disk key and reads the TPM's key from
+.Pa /etc/swm/tpm.kek ;
+with TOTP codes on, it asks whether to drop them (a lost phone).
+Before any change it checks the login (a UID of 1000 or more), the
+keyslots against their roles (keyslot 0 the password, 1 the disk key,
+31 the phrase; a password keyslot anywhere but 0 is an error), and that
+the root's own boot stub never asks the phrase (a system from before
+.Cm recover
+is refused:
+.Cm update
+first); a key file that is there but bad is replaced only when asked.
+Then, in this order: it sets the login's password on the root, by the
+root's own chpasswd; kills a password's keyslot 0 when the disk key is
+at 1, and gives keyslot 31 the phrase again when the header has it not
+(no password keyslot is added); writes the key file with a new key (the
+codes after it unless dropped; with no key file, none); runs the
+root's kernel hook for each kernel, which lays the kernels, initrds,
+command line and boot stub of the root on the ESP; wraps
+.Pa keys.wrap Ns 's
+TPM and password slots again under the new password and the new key,
+with password slots beside them; and removes each sealed file and the
+phrase marker.
+The recovery slot and keyslot 31 stay: the phrase is the same.
+A stop says what changed and what the boot does then; running it again
+finishes it.
+The next boot asks for the new password once, as an install's first
+boot does; its seal service seals if the TPM answers, and the password
+slots go: the TPM and the new password from then on.
+It exits 0 when the recovery is done, also when the disk did not close
+after it, which it says.
+.It Cm preboot make Ar esp user luks-device layout
+.It Cm preboot tpm ready Oo Fl \-esp Ar dir Oc Fl \-root Ar dir
+.It Cm preboot tpm password Oo Fl \-esp Ar dir Oc Fl \-root Ar dir Fl \-luks Ar dev
+The installer's steps for a byol.
+Each reads the password on the standard input.
+.Cm make
+adds a new disk key to a keyslot of
+.Ar luks-device
+and writes
+.Ar esp Ns Pa /EFI/scrotwmos/keys.wrap
+with
+.Ar user Ns 's
+and rescue's slots and the disk key, sealed, and names
+.Ar layout ,
+which the boot reads the password in.
+.Cm ready ,
+for
+.Ic tpm = yes ,
+makes
+.Cm on Ns 's
+slot and key, the key under
+.Fl \-root Ar dir ,
+and seals nothing.
+.Cm password ,
+for
+.Ic tpm = password ,
+reads the username and the password, one a line.
+It makes a new key under
+.Fl \-root Ar dir ,
+adds the recovery phrase as keyslot 31 of
+.Ar dev ,
+and adds the TPM and password slots and the phrase's slot to keys.wrap.
+It shows nothing and seals nothing, and the password's slots and
+keyslot stay.
+The first boot opens with the password, and the boot shows the phrase
+until a key is pressed; once its
+.Cm seal
+seals, it removes them.
+.It Cm esp restore Op Fl \-esp Ar dev
+Make the ESP again from its twin, the last partition of an appliance
+disk.
+Every change to the ESP copies it there.
+Run it in rescue, from the stick (Ctrl-C at a question).
+Run it when the loader does not start, or when the ESP does not mount
+or does not open.
+No password is asked for.
+The twin is found by its label, and the ESP beside it; or the twin
+beside
+.Fl \-esp ,
+which must be an appliance's ESP.
+Refused, with nothing written: a twin that is not whole (a file that
+does not read, or a copy cut off, its files not of the one time of its
+.Pa keys.wrap ) ,
+and a twin older than a whole ESP's
+.Pa keys.wrap ,
+which would bring back what a later change took away.
+Otherwise the ESP's file system is made again and the twin is copied
+onto it, its time kept.
+If it is cut off, run it again.
+.El
+.Ss Updating
+.Bl -tag -width Ds
+.It Xo
+.Cm update Oo Fl \-force Oc Oo Fl \-passwords Ar file Oc
+.Oo Fl \-esp Ar dev Oc Oo Fl \-repo Ar url Oc
+.Oo Fl \-kernels Ar dir | url Oc Oo Fl \-stub Ar path | url Oc
+.Oo Ar release Oc
+.Xc
+.Cm update\-boot ,
+then
+.Cm update\-root ,
+with one set of questions: the package repository, then the slots'
+usernames and passwords.
+Both slots' credentials are checked before anything is written, and
+asked for again on a terminal after a wrong one.
+swmdata is opened with slot A's and closed after, done or not.
+With swmdata already open, after
+.Cm unlock
+or in rescue, it refuses before it asks anything: use
+.Cm update\-boot
+and
+.Cm update\-root .
+After an A/B world's update, it says that rescue and the decoy are
+not updated.
+To update each, run
+.Cm update
+again with its username and password, and no fallback username.
+.Pp
+On a byol disk (its ESP has
+.Pa EFI/scrotwmos/keys.wrap )
+with no
+.Ar release ,
+it lays this stick's scrotwmos instead: the tree under
+.Pa /usr/lib/scrotwmos ,
+the install's scripts and config, the boot stub and each kernel's
+initrd, and then each session's root as
+.Cm update\-root
+updates a world's, the stick's packages first.
+A root from before
+.Cm vm
+gets what the install lays for it: the
+.Li vm
+user when it has none (an owner's own
+.Li vm
+is kept), the build range of
+.Cm vm image build void
+when it has none, and
+.Li lan0
+of a wired uplink when it has no
+.Pa /etc/sv/dhcpcd/lan0 .
+Every root gets the guests' bridges
+.Li vmfull0 , vmguest0
+and
+.Li vmisolated0 :
+their service
+.Pa /etc/sv/vmnat ,
+on, and
+.Pa /etc/qemu/bridge.conf
+without the
+.Li "allow lan0"
+and
+.Li "allow vmnat0"
+an install before wrote, the file's other lines kept.
+A root from before the three had one bridge,
+.Li vmnat0 ,
+whose reach is
+.Li vmfull0 Ns 's :
+each VM's or container's YAML, root's or a user's, read by its parser,
+names
+.Li vmfull0
+in place of
+.Li vmnat0
+in its network keys alone: the key
+.Li vmnat0
+.Pq its address ,
+a
+.Li net
+of it and a
+.Li netdev Ns 's
+.Li br= ;
+it is written again, its first line's comment kept, each file said,
+.Dq Ar path Ns Li ": vmnat0 is vmfull0 now" ,
+its mode and owner kept, and
+.Pa .nat_top
+is
+.Pa .top\-vmfull0 .
+A YAML not read, a symbolic link, one with another link, a user's not
+that user's, and a user's directory that is none
+.Pq a symbolic link
+are said and left; no user's file stops the update.
+A VM's YAML from before
+.Li nic ,
+each NIC its
+.Li netdev ,
+its
+.Li device
+and its bridge's address key, or an item of qemu's own
+.Li nic ,
+goes NIC by NIC: each a line can say gets one
+.Li nic
+line, in the devices' place, its other devices kept, its bridge key
+gone,
+.Dq Ar path Ns Li ": NICs now nic" ;
+NICs between other devices are said,
+.Dq Ar path Ns Li ": NIC order among devices changed" ;
+one no line says
+.Pq a Li hostfwd , No another model, a ROM by Li romfile=
+stays qemu's
+.Li netdev
+and
+.Li device ,
+its id off the tool's, said at each run,
+.Dq Ar path Ns Li ": NIC " Ns Ar id Ns Li " kept as qemu words: " Ns Ar why .
+A YAML of more than 8 NICs is said and left,
+.Dq Ar path Ns Li ": left: past 8 NICs" .
+A container's YAML of version 0 or 1, root's, vmnat's record or a
+user's own, has its NICs, its
+.Li net
+of
+.Li lan0
+and the guests' bridges, its
+.Li mac
+list and each NIC's address key,
+.Li lan0
+and the bridge's, made
+.Li nic
+lines,
+.Dq Ar path Ns Li ": NICs now nic" ,
+and
+.Li "version: 2" ;
+a user's own, of no MAC or address, each line its net alone.
+One whose
+.Li lan0
+NIC has no
+.Li lan0
+key is said and left: give it one, then run the update again.
+A container's of version 2 is left as it is.
+The YAML is written whole beside it and renamed over it.
+Till the reboot,
+.Cm vmnat
+deletes the running
+.Li vmnat0
+when it next starts, so no guest stays on a bridge with no rules: a VM
+on it is off the network till it starts again.
+No alias of
+.Li vmnat0
+is kept: a YAML that still names it,
+.Cm vm start
+and
+.Cm ct start
+refuse.
+A VM's YAML from before the
+.Li image
+key gets it once, the image its first line names,
+.Li "# swmtool vm create" Ar name image ...
+or
+.Li "# swmtool vm clone" Ar src dst image ;
+this one step alone reads that comment.
+One whose first line names none gets none:
+.Cm vm list Fl v
+says
+.Li \- .
+The guests' services' runit
+.Pa supervise
+is made 0755 and its
+.Pa ok
+0602
+.Pq Cm vm list .
+.Li lan0
+and the rest of the VMs are left as they are.
+The root is the partition on the ESP's disk whose LUKS uuid is the one
+.Cm rd.luks.uuid
+names in the ESP's
+.Pa EFI/scrotwmos/cmdline ;
+none, or two, is refused.
+A config file still as the install wrote it (each is recorded in
+.Pa /etc/scrotwmos/generated )
+takes the release's.
+An edited one is left.
+It is shown when the release changes that file, and a line the release
+adds to it is shown, to add by hand.
+The root's
+.Pa /etc/kernel/cmdline
+gets
+.Li rootflags=prjquota ,
+said, unless it names a project quota already:
+.Cm ct Ns 's
+disk limits are on from the next boot.
+It asks for the password that opens the disk.
+A wrong one changes nothing, and on a terminal, it is asked for again.
+A release older than the box's is refused without
+.Fl \-force .
+With the TPM on, it says that the next boot asks for the password
+once; with the TPM and the password, it asks for the recovery phrase,
+and seals each new kernel from the stick with the root's key, as the
+kernel hook seals it.
+A seal that fails, or a stick the firmware measured otherwise than the
+disk, leaves a next boot that may halt:
+.Cm recover
+opens it.
+Nothing of the user's changes.
+.It Xo
+.Cm update\-boot Oo Fl \-force Oc Oo Fl \-passwords Ar file Oc
+.Oo Fl \-esp Ar dev Oc Oo Fl \-stub Ar path | url Oc Oo Ar release Oc
+.Xc
+Put a new release on a world: this changes what boots, not a root.
+.Ar release
+is a path or an http or https URL to a signed release, checked before
+anything is asked.
+Without it, the release beside
+.Nm
+is used: on the stick,
+.Pa /opt/scrotwmos/release/dom0.signed .
+It asks
+.Ql Username? ,
+then
+.Ql Password? ,
+for slot A; then
+.Ql Fallback username? ,
+slot B's, and its password.
+Slot A gets the new release, and slot B gets what A had.
+B then always boots the last release that ran.
+An empty fallback username updates slot A alone: the decoy and the
+rescue world have one slot each, and an A/B world's B keeps its release.
+A write that stops inside slot A's pair leaves a world with no B
+unbootable until
+.Cm update\-boot
+runs again, from rescue or the stick.
+A release older than A's is refused, and so is an update that would
+give B a release older than B's.
+.Fl \-force
+lifts both refusals.
+.Pp
+The release's stub, the loader the firmware starts, comes with it:
+.Pa swmstub.signed
+beside the release, or what
+.Fl \-stub
+names, a path or an http or https URL.
+When the sibling is missing,
+.Nm
+leaves the stub and says so.
+A named one must read.
+The stub must be signed by the release key, carry this release's
+version and date, be a stub and not a boot image, and pin the release
+key the slots are signed with: a key rotation is a new install.
+It is written first, and only when the loader differs, so a write that
+stops anywhere leaves a loader that boots, and a rerun changes only
+what it meant to.
+.Pp
+A box whose loader is gone or will not start boots the stick.
+Its
+.Cm update\-boot ,
+from a stick at least as new as slot A, writes the loader before the
+slots.
+An older stick needs
+.Fl \-force ,
+which also puts the stick's release in A.
+.It Xo
+.Cm update\-root Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Oo Fl \-repo Ar url Oc Oo Fl \-kernels Ar dir | url Oc Ar user
+.Xc
+Update the VM kernels in the world's kernel store, then every package
+in every root of the world that
+.Ar user
+opens: the world's own root and each session's.
+A session essential the release added since the world was installed
+is brought in first.
+Then every package, the user's too, is updated.
+The kernels come from the release's
+.Pa kernels/
+beside
+.Nm ,
+or from
+.Fl \-kernels :
+a release's
+.Pa kernels/
+directory, or its http or https URL.
+Every kernel is checked against the signed index before the store
+changes, and the old set stays whole until the new one is laid.
+This does not change what boots.
+A root that is an empty file, as
+.Cm place world
+leaves one with no copy on the place, is made anew first, from the
+release, as the install makes a session's root: the base system only.
+The session's own packages, and a VM's GPU drivers, come back with
+.Cm add .
+With no
+.Fl \-repo
+to make it from, it is refused, and nothing changes.
+Each root's package manager runs in a jail that sees only that root,
+and its output is shown only when it fails.
+The rescue world's root is in use while rescue runs.
+Update it from the install stick.
+With swmdata shut, as on the install stick, it opens swmdata first with
+.Ar user Ns 's
+credentials, as
+.Cm update
+does, and closes it after.
+.It Xo
+.Cm add Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Oo Fl \-repo Ar url Oc Oo Fl \-session Ar name Oc Ar user Ar package ...
+.Xc
+Install
+.Ar package
+into the root of the world that
+.Ar user
+opens, in the jail of
+.Cm update\-root ,
+or with
+.Fl \-session Ar name
+into the root of that world's session, a container's or a VM's.
+It opens and closes a shut swmdata as
+.Cm update\-root
+does.
+.It Cm firmware scan Oo Fl \-repo Ar url Oc
+Show the firmware this machine's devices need, each file from the Void
+repository, and the total.
+Nothing is written.
+.It Xo
+.Cm firmware refresh Oo Fl \-repo Ar url Oc Oo Fl \-passwords Ar file Oc
+.Oo Fl \-esp Ar dev Oc
+.Xc
+Fetch the firmware again and give it to one world, whose usernames and
+passwords it asks for.
+The new firmware goes on the boot partition beside the old, and only
+that world's slots take it, from their next boot.
+Refresh each world that needs it.
+.El
+.Ss Worlds and sessions
+.Bl -tag -width Ds
+.It Xo
+.Cm world Oo Fl \-passwords Ar file Oc Oo Fl \-new Ar file Oc
+.Oo Fl \-esp Ar dev Oc Oo Fl \-repo Ar url Oc
+.Xc
+Add or remove a whole world.
+It asks for the credentials of a world already there, then whether to
+add or remove.
+To add, it asks
+.Cm plan Ns 's
+world questions and asks for the new usernames' passwords, or reads
+them from
+.Fl \-new Ar file ,
+in the format of
+.Fl \-passwords .
+A new container world takes the language of a world on the box, else
+.Li C.UTF-8 .
+To remove, it asks for the credentials of the world to remove, or
+reads them from
+.Fl \-new .
+It takes the world's usernames out of
+.Pa keys.wrap
+first, then deletes its images, its kernel store, and its points.
+The world used to open cannot be removed.
+.It Xo
+.Cm session Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Oo Fl \-repo Ar url Oc Oo Fl \-release Ar dir Oc Oo Cm list | dump Oc
+.Xc
+Change, add, or remove the sessions of a world.
+It asks for the world's credentials, lists its sessions, and asks which one
+to change, or
+.Cm add .
+A session can change its network and process limit.
+An extra session can be removed.
+.Cm add
+asks
+.Cm plan Ns 's
+session questions and a container's process limit, and builds the
+session's root.
+A container takes its world's language, and package sets default to
+.Li shell .
+On a box with a GPU besides the display GPU, a VM is asked whether it
+takes that GPU.
+For an NVIDIA GPU, yes installs the
+.Li nvidia
+package set in the VM's root there and then: the root must not be in
+use.
+.Cm list
+shows each session's settings and images, and
+.Cm dump
+prints both slots' configuration.
+Neither needs swmdata.
+On the install stick, it opens swmdata with slot A's credentials and
+closes it, as
+.Cm update
+does.
+.Pp
+On byol there are no worlds or slots.
+On the running box, as root, with
+.Pa /etc/scrotwmos/swm-wl.conf
+and
+.Pa /etc/sv/swm-wl/run ,
+nothing is asked first.
+From the stick, it finds the byol disk as
+.Cm update
+does, asks
+.Ql Password? (will not echo)
+once, and opens and mounts the root until the end.
+It lists the sessions and asks which, or
+.Cm add .
+.Cm add
+asks the install's session questions (name, isolation, workspaces,
+network, package sets and packages, and the share), builds the root as the
+install does, a container's in
+.Pa /srv/<name> ,
+a VM's disk in
+.Pa /var/lib/scrotwmos/vm/<name>.img ,
+and writes the session's lines.
+A container takes the box's keyboard language.
+A session picked can change its network, add packages to its root, join
+or leave the share, or be removed: its lines go, its root only on a
+yes, and its home stays.
+A root and its packages come from the release's repository, beside
+.Nm
+on the stick, or
+.Fl \-release Ar dir
+on the running box.
+On the running box, it ends with
+.Ql RESTART: swm-wl :
+the compositor takes the change at its next start.
+.It Xo
+.Cm share Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Cm join | part Ar user session
+.Xc
+.Cm join
+puts
+.Ar session
+of the world that
+.Ar user
+opens in the world's share: one directory, at
+.Pa /share ,
+on an image of its own under that world's key, made at the first join.
+Only the sessions put in it see it, and no other world's.
+A session not in it has no route to it.
+.Cm part
+takes
+.Ar session
+out of the share, from the world's next boot.
+The share and its data are kept.
+.Cm join
+asks for the password of
+.Ar user ,
+then slot B's username and password.
+Run it from the world's rescue: it is refused on the install media.
+To finish a join or part cut off between the two slots, run the same
+command again.
+.El
+.Ss Points and backups
+.Bl -tag -width Ds
+.It Xo
+.Cm points Oo Fl \-share | \-root Oc Oo Fl \-back Ar n Oc
+.Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Oo Fl \-session Ar name Oc Ar user
+.Xc
+List the points of the home of the world that
+.Ar user
+opens, newest first, numbered as
+.Fl \-point
+takes them: each one's local time and its age.
+A point is the home as it was at that hour.
+The booted world's root monitor takes one each hour the home changed, keeps
+every one of the last day, one a day for the week before, then one a
+week for two years at most.
+It takes none while the store has less than 5% free.
+Under 1%, it deletes them all.
+.Pp
+.Fl \-back Ar n
+rolls the home back to point
+.Ar n
+instead, in rescue, the world not open.
+Nothing is lost: the home as it was becomes this hour's point, 1 in the
+list, and every other point stays, so
+.Fl \-back Cm 1
+undoes it.
+The next copy to the world's place is a whole one.
+.Pp
+.Fl \-share
+does the same for the world's share, every file's owner, group, and mode
+as they were at that hour.
+A world with no share is refused.
+.Fl \-session Ar name
+does it for that session of the world: a VM session's points are of its
+disk, which holds the guest's home, and
+.Fl \-back
+rolls the whole disk back.
+.Fl \-root
+does it for the session's root, the system it runs: its points are
+taken the hour after rescue changed it
+.Pf ( Cm add , update\-root ) ,
+and
+.Fl \-back
+needs the world not open.
+A VM session's root is its disk.
+.It Xo
+.Cm place init Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Oo Fl \-session Ar name Oc Oo Ar at Oc Ar user place path
+.Xc
+Make the backup place of the world that
+.Ar user
+opens: the directory
+.Ar path
+on
+.Ar place ,
+which keeps its other files.
+.Ar place
+is one of:
+.Bl -tag -width Ds
+.It Ar disk
+A USB disk, such as
+.Pa /dev/sdb :
+the directory on its one file system, or on the one
+.Fl \-uuid
+names.
+.It Li nfs\&: Ns Ar IP Ns Li \&:/ Ns Ar export
+An NFS export, by its server's address.
+It must be
+.Li sync ,
+not
+.Li async :
+an async server says a write is done before it is on its disk, and a
+copy checked as written can still be lost.
+.It Li smb:// Ns Ar account Ns Li @ Ns Ar IP Ns Li / Ns Ar share
+An SMB share, logged in to as
+.Ar account .
+.El
+.Pp
+Once the place is made, or adopted, the world's recovery phrase is
+shown, as
+.Cm place phrase
+shows it; off a terminal, run that to see it.
+.Pp
+The place commands take, as
+.Ar at :
+.Bl -tag -width Ds
+.It Fl \-uuid Ar uuid
+A disk's file system that holds the place, by its UUID in lowercase,
+as
+.Ic lsblk -f
+shows it.
+It is needed only on a disk with more than one.
+.It Fl \-tap Ar tap
+A network place's: the tap ttvm's NIC is put on, up and on a bridge,
+made as in
+.Sx EXAMPLES .
+A tap that is not there, or is down, is refused.
+The server sees the box's own address: export the place to it.
+.It Fl \-ip Ar ip
+The VM's address on it, as the kernel's
+.Li ip=
+takes it,
+.Ar client Ns Li :: Ns Ar gateway Ns Li \&: Ns Ar netmask Ns Li :::off ,
+the client in
+.Li 100.64.0.0/10 ,
+as every VM's is.
+The VM resolves no name: the server is named by its address.
+.It Fl \-account Ar file
+An SMB share's account password from
+.Ar file ,
+a line
+.Ar account password
+as in
+.Fl \-passwords ;
+Without it, the password is asked for.
+The account, its password, and the path take no comma: the SMB mount
+reads one as its next option.
+.El
+.Pp
+.Ar path
+is made when it is not there.
+A leading
+.Ql /
+is the file system's root, and
+.Ql /
+or
+.Ql ''
+is the root itself, where F11 makes a place.
+.Ql ..
+and links are refused.
+The file system must keep holes, punched holes, and hard links (XFS,
+btrfs, or ext4; not vfat or exFAT).
+Without reflink, every copy is whole, one a day.
+Two small header files are written there, and the world's record of the
+place in the store.
+A place that already holds this home's header, from an earlier
+install, is adopted with its copies.
+The boot disk is refused, and so is a world that has a place.
+With
+.Fl \-session Ar name ,
+the place is that session's, in its own directory beneath
+.Ar path .
+A VM session's copies are of its disk, under the disk's own key.
+.Pp
+The booted world copies each new point to the place while it can reach
+it: a USB disk while it is plugged in and admitted, at boot or in F7's
+scan window (or always, with
+.Li allow_hotplug = 1
+in dom0.conf); a network place while the world's network reaches it.
+Copies are thinned as points are: every copy of the last 24 hours, the
+newest of each of the last 7 days, and the newest of each week before.
+No copy is made that would leave less free than the smaller of 5% of
+the file system and 64 GiB: each copy thins first, and while the copies
+kept still fill it, F6 says the place is full.
+While points are off (F11 or dom0.conf), nothing is copied.
+.It Cm place show Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc Ar user
+Say where the world's place is, or that it has none.
+.It Cm place phrase Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc Ar user
+Show the world's recovery phrase: 12 words, from the world's own keys,
+the same every time.
+It is shown on a terminal alone, never into a pipe or a file.
+With a place, they open the world's backups when the password is
+forgotten, on any box.
+Keep them on paper, away from the box and from the place.
+.It Xo
+.Cm place list Oo Fl \-passwords Ar file Oc Oo Fl \-session Ar name Oc
+.Oo Fl \-share | \-root Oc Oo Fl \-check Oc Oo Fl \-phrase Oc Oo Ar at Oc
+.Ar place path user
+.Xc
+List the copies at a place, newest first: each one's hour in UTC, the
+word
+.Cm place open
+takes, in local time, and its size.
+A copy whose manifest does not open is said to be damaged.
+With
+.Fl \-phrase ,
+the place opens with the world's recovery phrase, asked for, not the
+password.
+Only the place and the world's password are needed: the box need never
+have seen the world.
+The place is mounted read-only and nothing on it is written, so a full
+or read-only place lists too.
+.Fl \-check
+reads every chunk of every copy against its manifest and says each copy
+checked, or damaged with how many chunks are bad and the byte of the
+first.
+On a place that reflinks, one bad block can harm many copies.
+.It Xo
+.Cm place open Oo Fl \-passwords Ar file Oc Oo Fl \-store Ar dir Oc
+.Oo Fl \-session Ar name Oc Oo Fl \-share Oc Oo Fl \-damaged\-ok Oc
+.Oo Fl \-phrase Oc Oo Ar at Oc Ar hour place path user
+.Xc
+Restore the copy of
+.Ar hour
+into the store
+.Po Pa /swmdata/images ,
+or
+.Fl \-store
+.Pc ,
+check every chunk of it against its manifest, and mount it read-only at
+.Pa /mnt/ Ns Ar user Ns Pa /place ,
+alone or beside an
+.Cm open
+of the world, run first.
+The store must have room for the copy's data and 1% of the store
+besides.
+The restored copy holds no name in the store: its close, or a power
+cut, frees its space.
+A copy damaged on the place is refused, its first bad chunk named.
+.Fl \-damaged\-ok
+opens it with each bad chunk as zeros and names the bad chunks, then each
+file with data in one.
+A bad chunk in the file system's own blocks can keep the copy from
+opening at all.
+The place is mounted read-only.
+.Ar user
+names the mount and whose password is asked for.
+The place opens with the password alone, so any name does.
+With
+.Fl \-phrase ,
+the recovery phrase opens it instead, as in
+.Cm place list .
+.Pp
+With
+.Fl \-share ,
+.Cm place list
+and
+.Cm place open
+take the world's share's copies instead, in the directory
+.Pa share
+of the session's: the same password opens them, and a user copies their
+own files out of the share as it was.
+.It Xo
+.Cm place world Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Oo Fl \-new Ar file Oc Oo Fl \-phrase Oc Oo Ar at Oc Ar place path user
+.Xc
+Bring a dead box's world back on a new box.
+The world installed here, slot A
+.Ar user ,
+becomes the dead box's world again, under that world's own keys, so
+.Cm place restore
+can bring back its homes, roots and VM disks.
+Run it in rescue, with the place there, before the world installed
+here is ever booted, with the install's username and password.
+Slot B's are asked for next, or read from
+.Fl \-new Ar file ,
+which holds slot B's line alone, when the world has two slots.
+.Pp
+The world's file, in the world's directory on the place, opens by the
+place's header with either slot's password when it is the dead box's.
+With a new password, give
+.Fl \-phrase
+and type the recovery phrase.
+By the password, it runs on a terminal alone: it shows the phrase's
+first four words to check against the paper, and asks for yes, since
+anyone with the place and the password could have written that file.
+.Pp
+The world gets back its sessions, Wi-Fi networks and settings.
+Each home is made empty, and each root and VM disk an empty file, until
+.Cm place restore
+puts its copy there; it names each one.
+An image with no copy on the place is named too: a home starts empty;
+a root or VM disk stays an empty file, and the boot refuses its session,
+saying so, until
+.Cm update\-root
+makes it anew.
+The world's VM kernels are laid from the release beside
+.Nm ,
+with no network.
+This box keeps its own disk key, boot image and fstab, and the GPU and
+network-card approvals its install made, sealed again under the world's
+keys, so the world has its network at its first boot.
+.Pp
+Refused, with nothing written: a world on this box that has those keys
+already, a world installed here that has points, another number of
+slots, an image the world names that is here already, a world with a
+share installed with none, and a rescue with no VM kernels beside
+.Nm .
+If it is cut off, run it again: the next run takes away what the first
+made, or finishes what it left, and names each image again.
+.It Xo
+.Cm place restore Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Oo Fl \-session Ar name Oc Oo Fl \-share | \-root Oc
+.Oo Fl \-remake\-homes Oc Oo Fl \-phrase Oc Oo Ar at Oc Ar hour place path user
+.Xc
+Put the copy of
+.Ar hour
+in place of the world's home, every chunk of it checked first.
+Run it in rescue, for the world
+.Ar user
+of this install, with the password of the world the place was made by,
+or with
+.Fl \-phrase
+and the world's recovery phrase.
+Refused: a place other than the world's, a world whose session is
+running, and a password change not yet done on the place.
+.Pp
+On a new box or a reinstall, the copy is first opened as a home under
+the place's key.
+A copy that does not open is refused, and the home is kept.
+Then the home takes the place's key, the world's points go, and the
+world has the place from then on, as
+.Cm place init
+would adopt it.
+The world's sessions share one home key, so each other session's home
+is then restored the same way, with
+.Fl \-session ,
+from its own copy on the place, and the restore says so.
+A session with no copy there is made anew, empty, under the new key
+with
+.Fl \-remake\-homes .
+Without it, the restore is refused and names the session.
+On the world's own place, the home as it is now is gone unless a point
+holds it.
+The points stay.
+Either way, the next boot's copies go on beside the old ones.
+.Pp
+.Fl \-share
+restores the world's share instead, from the directory
+.Pa share
+of the session's, every file's owner, group, and mode as they were at
+.Ar hour .
+On a new box, the share takes the place's share key.
+.Fl \-root
+restores the session's root, from the directory
+.Pa root
+of the session's, only on the box whose world made it, or after
+.Cm place world :
+another world does not make the root's key, and the restore is refused.
+.El
+.Ss byol's time travel
+On a byol, the root is an image,
+.Pa root.img ,
+in an XFS store on the disk's LUKS2 volume, mounted at
+.Pa /swmdata ;
+see
+.Xr scrotwmos-byol 7 .
+.Xr ttd 8
+takes its points and its copies.
+These commands ask it over its socket, as root.
+Each answers in lines; a refusal's last line starts
+.Li refused: .
+.Bl -tag -width Ds
+.It Cm tt status
+Time travel on or off, the store's size and free space, each point's
+hour and size, and the place: its kind, its disk or address, its newest
+copy, its state, and its last job's end.
+With no place, the USB disks the box takes as one.
+.It Cm tt on | off
+Turn time travel on or off.
+On,
+.Xr ttd 8
+takes this hour's point at once, unless the store has one of this hour
+or this ttd tried one this hour.
+Then it takes one each hour that the root changed.
+The bare
+.Xr tt 8
+takes no point at
+.Cm on :
+it takes a point only at its
+.Cm take
+or
+.Cm copy .
+Off deletes every point, once none is mounted and no job runs.
+.It Cm tt take
+Take a point now.
+.It Cm tt delete
+Delete every point.
+.It Cm tt mount | umount Ar hour
+Mount the point of
+.Ar hour ,
+.Ar YYYYMMDD Ns Li T Ns Ar HH Ns Li Z ,
+read\-only at
+.Pa /points/ Ns Ar hour ,
+or unmount it.
+.It Cm tt back Ar hour | Cm undo
+Make the point of
+.Ar hour
+the root the next boot boots, and lay its kernels on the ESP; or, with
+.Cm undo ,
+the root as it was before the last rollback.
+The root now is kept as
+.Pa root.prev.img .
+A second
+.Cm tt back
+before the boot is refused.
+A kernel update, or the stick's
+.Cm update ,
+cancels a rollback not yet booted.
+.It Cm tt place Ar dir
+Make the directory
+.Ar dir ,
+an absolute path that the user mounted, the root's backup place:
+XFS, ext4, btrfs, FAT or exFAT on a disk, an NFS export, or an SMB share.
+FUSE is refused.
+A directory that is not mounted is absent: no copy is made, and the
+points go on.
+It asks for the place's password twice, the one a restore asks for.
+The copies follow: the first is the whole root, the next only what
+changed.
+They are ciphertext: the root's image is LUKS2.
+A disk the box boots from is refused.
+.It Xo
+.Cm store make | open | attach | restore | cancel | dev | mount | close
+.Ar ...
+.Xc
+The store's own steps, which the install, the stick and the
+initramfs take: make the store and the root's image in it, open or
+close them, name or mount the root, pull the root from a place
+.Pq Cm restore ,
+or cancel a rollback.
+They are not for use by hand.
+.El
+.Ss Other commands
+.Bl -tag -width Ds
+.It Cm keyboard Ar layout | Fl p Ar plan
+Put the console's keys in
+.Ar layout ,
+one the boot reads, by the console map of
+.Xr loadkeys 1 ;
+with
+.Fl p ,
+in the keyboard of
+.Ar plan ,
+read as
+.Cm install
+reads it.
+The install stick runs it at its first question, with
+.Fl p
+for a plan on the stick: every later answer, a password too, is typed in
+it.
+.It Cm survey Oo Fl \-json | \-nic Ar address | \-iommu Oc
+Print what the machine offers the appliance: the IOMMU, the TPM, the
+security tokens, and the PCI devices with their IOMMU groups.
+Without root, the ACPI tables and the TPM may show empty.
+Each GPU shows the rows the GPU table has for its id.
+Each GPU but the display GPU is shown as dom0 holds it, with no driver.
+With
+.Fl \-json ,
+the
+.Li gpu
+object gives each GPU's rows as indexes into the table, per path
+(native context, Venus, VFIO, SR-IOV), \-1 for none.
+.Nm
+does not read the bridges on a GPU's path or its group's state.
+dom0's F9 shows whether a VM gets it.
+.Fl \-nic
+prints only the network function at
+.Ar address ,
+and only when dom0 gives it to no VM: its address, ids, and reason
+in the words of dom0's F5 (its IOMMU group shared or none, or its
+row not listed, excluded, or impossible).
+.Fl \-iommu
+prints nothing and exits 0 when the machine has an IOMMU on, 1 when it
+has none: the install stick asks it before it offers a dom0.
+.Fl \-json ,
+.Fl \-nic
+and
+.Fl \-iommu
+are refused together.
+.It Xo
+.Cm release sign Fl r | b | i Fl s Ar key.sec Fl p Ar key.pub
+.Fl v Ar version Fl d Ar date Fl o Ar out Ar kernel
+.Xc
+Sign a kernel, or the stub, as a release.
+.Fl r
+signs a dom0 kernel with the release key.
+.Fl b
+signs the stub with the release key, with no handoff, so the stub
+refuses it as a boot image and
+.Cm update\-boot
+takes it as the stub.
+.Fl i
+signs an installer kernel with the installer key.
+.Fl s
+and
+.Fl p
+name the signify secret and public keys.
+The public key must be the one
+.Nm
+was built with.
+.Fl v
+is the version, and
+.Fl d
+is the date in UTC seconds.
+The signed image is checked, then written to
+.Ar out ,
+which must not exist.
+A secret key's passphrase is read from the standard input.
+.It Xo
+.Cm release verify Fl r | b | i Fl v Ar version Fl d Ar date
+.Fl m Ar kernel Ar signed
+.Xc
+Check an image that a signer sent back: the image
+.Ar signed
+must be
+.Ar kernel
+signed as
+.Cm release sign
+signs it, byte for byte after its header, with the version and date
+given, under the key
+.Nm
+was built with for that kind.
+A release built with a signer runs it on each image.
+Exit 0 when the image is good, 1 when it is not.
+.It Cm kernel\-verify Oo Fl i Ar index Oc Ar flavor Op Ar blobdir
+Check a VM kernel, or an archive a guest's kernel unpacks, as the
+launcher will.
+Run it in a scrotwmos tree: the key is its
+.Pa kernel/keys/kernel.pub .
+The index,
+.Ar blobdir Ns Pa /index
+or
+.Ar index
+in
+.Ar blobdir ,
+must verify under its signature
+.Pa .sig
+beside it.
+The blob that names
+.Ar flavor
+must have the index's digest.
+.Ar blobdir
+is
+.Pa build/kernel
+when none is given.
+For
+.Li nctx\-mesa
+and
+.Li gpu\-fw\- Ns Ar family ,
+the archive is then listed as
+.Fl c
+lists one.
+.It Cm kernel\-verify Fl c Ar archive Op Li nctx\-mesa | gpu\-fw
+List a zstd newc archive, of the kind named
+.Pf ( Li nctx\-mesa
+when none is), as the build does before it signs one.
+It is refused when it is not one archive and zeros, when an entry is
+named init, is setuid or setgid, is a hard link, or runs through a
+link, or when the file or what it unpacks to is larger than the kind's
+bound.
+An
+.Li nctx\-mesa
+archive holds the directory nctx-mesa and files and directories under
+it.
+A
+.Li gpu\-fw
+archive holds gpu-compositor/scrotwmd, gpu-compositor/gpu-probe, and
+lib/firmware/, its links relative and under lib/firmware/nvidia/.
+.It Cm fill Ar step ...
+The steps the other commands run to fill a root, a home, a share, or a
+kernel store.
+Nobody runs them by hand.
+.It Cm vm start Oo Fl \-temp Oc Ar name
+byol: run the VM
+.Ar name ,
+Void's qemu under runit.
+The VM is its qemu command line as YAML,
+.Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .yaml :
+one map, each key an option,
+.Fl key ,
+each value one word after it, as written (no YAML typing:
+.Li no ,
+.Li 22:22
+and
+.Li 0x10
+stay words), a list the option once an item, an empty value a bare
+flag.
+Only maps, lists and plain or quoted scalars are taken: an anchor, an
+alias, a tag, a directive, a block scalar, a second document, a map
+under a key or in its list, or a key twice, is refused with its file
+and line.
+A value with a comma goes in a block list, not a flow one: in
+.Li [a,b]
+the comma parts two items.
+.Nm
+adds
+.Fl name Ar name Ns ,process=vm\- Ns Ar name Ns ,debug\-threads=on ,
+QMP on
+.Pa /run/vm/ Ns Ar name Ns Pa /qmp ,
+and a console on
+.Pa /run/vm/ Ns Ar name Ns Pa /console :
+a virtconsole (hvc0), or a serial port (COM1) when the YAML has
+.Li console: serial
+.Po
+.Li console: virtio
+is the default
+.Pc ,
+and a
+.Fl sandbox
+(below); nothing else.
+A YAML that sets
+.Li name ,
+.Li qmp ,
+.Li qmp\-pretty ,
+.Li monitor ,
+.Li mon ,
+.Li daemonize ,
+.Li readconfig ,
+.Li gdb ,
+.Li s ,
+.Li qtest ,
+.Li incoming ,
+.Li S ,
+.Li run\-with
+or
+.Li sandbox ,
+a value that starts
+.Li mon:
+.Pq a monitor on a chardev ,
+or an id
+.Li swm* ,
+is refused.
+The list guards the tool's own options and its hold on qemu, no more:
+a VM's YAML is root's.
+qemu runs in the foreground in
+.Pa /var/lib/scrotwmos/vm
+as the VM's own uid, never root, kvm its one other group, under
+.Li "\-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny" :
+no exec, no helper spawned, no new privilege.
+The uid, its gid the same number, is the start of the VM's line
+.Li \-vm\- Ns Ar name Ns Li \&: Ns Ar start Ns Li :65536
+in
+.Pa /etc/subuid
+and
+.Pa /etc/subgid ,
+from the containers' window;
+.Cm vm create
+and
+.Cm vm clone
+make it,
+.Cm vm rm
+spends it, never given again.
+The VM's disk, seed, UEFI vars and
+.Pa /run/vm/ Ns Ar name
+are that uid's: one VM's qemu reaches no other VM's.
+A VM from before its own uid, its files the
+.Li vm
+user's, takes one at its next start or clone: each file its YAML's
+drives name in
+.Pa /var/lib/scrotwmos/vm
+that the
+.Li vm
+user owns is made the new uid's, said once in its service's log.
+A disk its YAML names elsewhere is yours to give to that uid.
+After an update from before the VMs' own uids, restart each VM that is
+up
+.Pq Cm vm restart Ar name ,
+or reboot the box: a qemu still running as the
+.Li vm
+user keeps the disk it opened.
+Its service,
+.Pa /etc/sv/vm\- Ns Ar name ,
+is linked in
+.Pa /var/service ;
+runit starts it again after a crash.
+runit's own stop,
+.Li "sv down"
+or the box's power off, is the VM's power button: the service's
+.Pa control/t
+sends QMP's
+.Li system_powerdown
+and waits 60 s for the guest to power off before runit's TERM.
+A down file there keeps it from starting at boot.
+A VM's NICs are its YAML's
+.Li nic
+list, the tool's key, each NIC one line: its net
+.Po Li lan0 , vmfull0 , vmguest0 , vmisolated0 No or Li user ,
+qemu's user net
+.Pc ,
+its
+.Li mac= ,
+then
+.Li dhcp
+.Pq Li lan0 Ns 's and Li user Ns 's
+or
+.Li addr= ,
+its address on a guests' bridge.
+A static
+.Li lan0
+address,
+.Li addr= Ns Ar addr Ns / Ns Ar bits Ns Li ,via= Ns Ar gw ,
+is a container's alone
+.Pq Cm ct start :
+a VM's start refuses it,
+.Li "lan0's addr=: a container's; a VM's lan0 is dhcp" .
+Each guests' bridge once; lan0 and user any number; 8 NICs at most, a
+ninth refused at the start.
+The tool gives qemu the NIC's
+.Li \-netdev
+and a virtio\-net\-pci
+.Li \-device
+with
+.Li romfile= :
+no option ROM, the firmware boots no NIC;
+a NIC of other words is qemu's own
+.Li netdev
+and
+.Li device :
+no tap, no pin,
+.Li "nic: qemu words"
+in
+.Cm vm list Fl v .
+The ids
+.Li n Ns Ar digits
+are the tool's: another option's
+.Li id=
+or
+.Li netdev=
+of one is refused.
+A tap on the bridge
+.Li lan0 :
+.Li "nic: lan0,mac=52:54:00:12:34:01,dhcp" .
+The run makes the tap itself, as root, before it becomes the VM's
+uid: named
+.Li swmq ,
+the MAC's last three bytes and the NIC's number
+.Pq Li swmq1234010 ,
+not persistent and with no owner, a port of the bridge, up; qemu gets
+its fd
+.Pq Li tap,id=n0,fd=N .
+A tap of that name held by a running VM, whose MAC ends in the same
+three bytes, refuses the start: give one of them another MAC.
+A net but
+.Li lan0 , vmfull0 , vmguest0 , vmisolated0
+and
+.Li user ,
+or a bridge NIC with no MAC, is refused:
+.Li "net not one of lan0,vmfull0,vmguest0,vmisolated0,user" .
+qemu\-bridge\-helper is not used.
+The install, or an update of a box with none, makes
+.Li lan0
+of a wired uplink, the NIC in it and dhcpcd on it and on the real NICs;
+a Wi-Fi uplink
+cannot be bridged: no
+.Li lan0 .
+Each VM on
+.Li lan0
+needs its own fixed MAC in
+.Li mac= :
+qemu gives every VM the same one, and a MAC that changes is a new
+lease.
+A tap on a guests' bridge the same:
+.Li "vmfull0,mac=52:54:00:12:34:02,addr=10.83.87.5" .
+Every install and update lays the three, on any uplink
+.Pq Cm vmnat ,
+each a reach of
+.Xr scrotwmos.conf 5 Ns 's
+.Li session_net :
+.Li vmfull0
+the internet and the LAN,
+.Li vmguest0
+the internet alone,
+.Li vmisolated0
+the host and its own guests alone.
+On each the host the gateway, the guests' addresses fixed, no DHCP;
+guests reach the host and the others on their bridge, and nothing on
+the LAN opens a flow to them.
+A VM may have a NIC on
+.Li lan0
+and on each bridge.
+.Pp
+.Fl \-temp ,
+or a YAML with
+.Li snapshot ,
+runs a temporary VM, for a dirty task: qemu's
+.Fl snapshot ,
+its writes discarded.
+Its service is in
+.Pa /run ,
+started once, never at boot, and gone after the VM stops.
+.It Cm vm stop Ar name
+QMP's
+.Li system_powerdown ,
+then, the VM up 60 s on, a kill; with no QMP, the kill at once.
+QMP that sends no reply in 5 s, its events or not, is no QMP.
+A kill, here or at the box's power off, leaves
+.Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .killed
+.Pq a guest that did not power off: no ACPI daemon ;
+a stop the guest ends removes it.
+.It Cm vm restart Ar name
+Stop, then start; a temporary VM again temporary.
+.It Cm vm list Op Fl v
+Each VM's name, state
+.Pq Li up , temp , down ,
+pid, uptime, boot, mac and ip.
+.Fl v ,
+a block each in place of the row: a line
+.Ar name Ns Li \&: Ar state ,
+with pid and uptime while up, then a
+.Ar label Ns Li \&: Ar value
+line for each:
+.Bl -tag -width "forward" -compact
+.It Li boot
+as the row's
+.It Li stop
+.Li kill
+when its last stop needed the kill
+.Pq Cm vm stop ,
+.Li \-
+else
+.It Li temp
+.Li yes
+for a YAML with
+.Li snapshot
+.It Li image
+the image it was made over, its YAML's
+.Li image
+key (a clone's, its source's);
+.Li none
+for one whose YAML has none
+.It Li uid
+its own uid, its gid the same;
+.Li none
+for one from before them
+.It Li smp , m
+its YAML's
+.It Li disk
+a line each drive: file, format,
+.Li size , used
+on the host and
+.Li backing
+file,
+.Li none
+for no format or backing file;
+.Li size , used
+and
+.Li backing
+.Li \&?
+and
+.Li "(root only)"
+for a disk the user cannot read
+.It Li seed
+its seed, or
+.Li none
+.It Li vars
+its UEFI vars, or
+.Li none
+.It Li nic
+a line each NIC:
+.Li bridge ,
+.Li mac
+and
+.Li ip :
+on
+.Li vmfull0 , vmguest0
+or
+.Li vmisolated0
+its
+.Li nic
+line's
+.Li addr= ,
+up or down; on
+.Li lan0
+as the row's ip.
+A
+.Li user
+NIC: its kind and
+.Li mac .
+A NIC of qemu's own words:
+.Li "qemu words"
+and its device's
+.Li mac .
+.It Li forward
+a line each port forward
+.Pq Cm vm port
+.El
+.Li none
+for no value
+.Pq Li boot , stop : as in the row ,
+.Li \&?
+not read.
+The row's columns:
+.Bl -tag -width "uptime" -compact
+.It Li boot
+.Li on
+when it starts with the box
+.Pq Cm vm enable ,
+.Li off
+for its down file:
+.Cm vm disable ,
+or a
+.Cm vm start
+never enabled;
+.Li \-
+when not linked in
+.Pa /var/service
+(never enabled, or a
+.Fl \-temp
+run alone),
+.Li \&?
+when this user cannot read its service
+.It Li mac
+the first
+.Li mac=
+of a
+.Li device
+or
+.Li nic
+in its YAML, its first NIC's;
+.Li \-
+when none: qemu's own MAC, user net;
+.Li \&?
+when its YAML is not read or not a VM's
+.It Li ip
+its IPv4 addresses while up, comma separated,
+.Li lan0 Ns 's
+first: on
+.Li lan0 ,
+its first NIC's MAC's in
+.Li lan0 Ns 's
+neighbor table, read once, nothing sent, none until heard; on a
+guests' bridge, its first one's: its YAML's key of the bridge's name,
+the address create picked and seeded, its first NIC or not.
+.Li \-
+when down, or none known.
+The table holds the guest once it announces its address with a
+gratuitous ARP, as dhcpcd, NetworkManager and
+.Ox Ns 's kernel do as
+the lease comes:
+.Cm lan0\-link
+sets
+.Li lan0 Ns 's
+.Li arp_accept
+to 2: an address of
+.Li lan0 Ns 's
+subnet alone.
+It is the guest's word: never trust it.
+.El
+.Pp
+Not root, the same state, pid and uptime as root's, by the same proof:
+each guest's service's
+.Pa supervise
+is 0755, its
+.Pa status
+and
+.Pa pid
+runsv's 0644, every user's to read; its
+.Pa ok ,
+a FIFO runsv holds open to read while it runs, is 0602: every user
+opens it to write, which fails while no runsv holds it, and none but
+root opens it to read, so no user's process holds it.
+A status a runsv left before
+.Pq a boot since, its link gone
+is down.
+.Pa control
+and
+.Pa lock
+stay runsv's 0600 root, so no user gains a control.
+.Li \&?
+only for a service laid before this, its
+.Pa ok
+root's alone till the update sets it, or a status not read;
+.Li "lan0: none"
+when the box has no
+.Li lan0 .
+.It Cm vm top
+A top for the VMs, on this terminal: a row each, a second apart, the
+rows the VMs
+.Cm vm list
+finds, scrolled to the selected one when the screen holds fewer.
+The columns:
+.Bl -tag -width "write/s" -compact
+.It Li name
+the VM;
+a name too long for the terminal, 80 columns or wider, cut,
+.Li \(ti
+its last
+.It Li state
+.Li up , temp , down
+or, not root,
+.Li \&?
+as
+.Cm vm list
+says it
+.It Li cpu%
+qemu's CPU time over the second, of one CPU: past 100 with more
+.It Li rss
+qemu's resident memory
+.It Li read/s , write/s
+the disks' bytes a second, QMP's
+.Li query\-blockstats
+.It Li rx/s , tx/s
+the net's bytes a second as the guest sees them, its taps summed:
+.Li rx/s
+the taps'
+.Li tx_bytes
+in
+.Pa /sys/class/net ,
+.Li tx/s
+their
+.Li rx_bytes ;
+a tap is each of qemu's
+.Pa /dev/net/tun
+fds, its fdinfo's
+.Li iff
+.It Li uptime
+since qemu started
+.El
+.Pp
+Sizes are
+.Xr humanize_number 3 Ns 's:
+.Li 340K ,
+.Li 1.5G .
+A
+.Li \-
+is no value: a VM down, its first second, its QMP not answering in
+the second, or no tap (user net).
+qemu's
+.Pa /proc
+and its taps' counters are read in a child and QMP without waiting:
+the screen never stalls on a VM.
+Keys, on the selected VM:
+.Bl -tag -width "Up, Down" -compact
+.It Li u
+.Cm vm start
+.It Li d
+.Cm vm stop
+.It Li r
+.Cm vm restart
+.It Li c
+.Cm vm console ;
+Ctrl\-] back to the top
+.It Li Up , Down
+select a VM
+.It Li q
+quit
+.El
+.Pp
+start, stop and restart run beside the screen, their lines on its last
+line.
+The terminal is as it was after, whatever ends it:
+.Li q ,
+a signal, an error.
+.It Cm vm console Ar name
+The VM's console on this terminal, raw; Ctrl-] leaves.
+The terminal is as it was after, whatever ends it: Ctrl-], the end of
+input, the console closed, a signal.
+.It Cm vm enable | disable Ar name
+Start the VM at boot, or not: its service without, or with, its down
+file.
+A temporary VM is never started at boot.
+.It Cm vm create Ar name image size Oo Fl s Ar disk Oc Oo Fl n Ar nics Oc Op Fl p
+byol: a VM made from the base image
+.Ar image ,
+.Pa /var/lib/scrotwmos/vm/images/ Ns Ar image Ns Pa .qcow2 .
+Its disk,
+.Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .qcow2 ,
+the VM's uid's, 0600, is a full sparse copy of the image, no backing
+file
+.Pq Li "qemu-img convert" ,
+grown to the disk's size
+.Pq Li "qemu-img resize" ;
+a size below the image's is refused.
+The image can then be removed or built again; the VM is its files
+alone.
+No VM disk is made over a backing file.
+Its YAML is
+.Li "machine: q35,accel=kvm" ,
+.Li "cpu: host" ,
+.Li "display: none" ,
+then the image's fragment,
+.Ar image Ns Pa .yaml
+beside it, if there is one, then the size's,
+.Pa /etc/scrotwmos/vm/recipes/sizes/ Ns Ar size Ns Pa .yaml
+or else
+.Pa /usr/lib/scrotwmos/vm/recipes/sizes/ Ns Ar size Ns Pa .yaml ;
+a key in a later one replaces an earlier one's values.
+The sizes:
+.Li small
+1 CPU, 1G, a 20G disk;
+.Li medium
+2, 4G, 40G;
+.Li large
+4, 8G, 100G.
+A size's
+.Li disk
+key is the disk's size, not a qemu option;
+.Fl s
+gives another.
+Then the disk's drive, the seed's (read-only), and each NIC's net and
+device are added.
+.Fl n
+picks the NICs: a comma list of
+.Li lan0 , vmfull0 , vmguest0
+and
+.Li vmisolated0 ,
+each once, in any order; they are laid
+.Li lan0
+first, then
+.Li vmfull0 , vmguest0 , vmisolated0 ,
+a
+.Li nic
+line each in that order
+.Pq Li "lan0,mac=...,dhcp" , Li "vmguest0,mac=...,addr=10.83.86.5" ;
+a bridge the box has not is refused.
+For example,
+.Fl n Li vmguest0,vmisolated0
+for a build VM,
+.Fl n Li lan0,vmguest0
+for a server the LAN reaches.
+No
+.Fl n :
+.Li lan0
+when the box has it, else
+.Li user,mac=...,dhcp .
+The bridges, each a /24 of
+.Li 10.83.84.0/22 ,
+the host its
+.Li .1 :
+.Bl -tag -width "vmisolated0" -compact
+.It Li vmfull0
+.Li 10.83.87.0/24 :
+the internet and the LAN
+.It Li vmguest0
+.Li 10.83.86.0/24 :
+the internet and the other guests on
+.Li vmguest0 ,
+not the LAN
+.It Li vmisolated0
+.Li 10.83.85.0/24 :
+the host and the other guests on
+.Li vmisolated0
+alone: no default route, no resolver, no forward
+.El
+A NIC on a bridge gets an address from its
+.Li .2
+to
+.Li .191
+(the rest left free),
+no other VM's YAML's: the one past the highest taken, else the lowest
+free, so a removed VM's comes back last.
+It is the NIC's
+.Li addr= ,
+as
+.Li "vmguest0,mac=...,addr=10.83.86.5" ,
+and goes to the seed; there is no DHCP on a guests' bridge.
+The MAC is
+.Li 52:54:00
+and the first three bytes of the name's sha256, or, when another VM's
+YAML has that one, of the name with
+.Li #1 ,
+.Li #2 ,
+\&...
+.Li "update: boot"
+in the YAML is the tool's, not qemu's: it goes to the seed.
+.Li image ,
+as
+.Li "image: void\-1" ,
+is the tool's too: the base image the VM was made over, which
+.Cm vm list Fl v
+says and
+.Cm vm clone
+carries; nothing passes it to qemu.
+.Li "version: 1"
+is the tool's too: the YAML's format, which
+.Cm vm create
+writes and
+.Cm vm clone
+carries; nothing passes it to qemu.
+A YAML with no
+.Li version
+is of the format from before it, which the update makes version 1.
+A version newer than this
+.Nm
+reads is refused.
+The YAML's first line,
+.Li "# swmtool vm create" Ar name image size ... ,
+is a comment, a note of the command: nothing reads it.
+.Li vars
+in an image's fragment is the tool's too: a UEFI vars template, copied to
+.Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .vars.fd ,
+the VM's uid's, its pflash drive added;
+.Cm vm clone
+copies it,
+.Cm vm rm
+removes it.
+A random password is made;
+.Fl p
+asks for one, no echo.
+An existing name is refused.
+An image's fragment says what its first boot sets:
+.Li "seed: 3" ,
+every image built now, a NIC on each bridge;
+.Li "seed: 2" ,
+an image from before the three, one NIC, on
+.Li vmfull0
+or
+.Li vmguest0 ;
+none, an image from before the bridges, none.
+.Fl n
+past that is refused,
+.Dq Ar image Ns Li ": built before" Ar bridges Ns Li ", first boot sets no address on it: build image again" .
+Create and clone hold
+.Pa /var/lib/scrotwmos/vm/.lock
+from the names, MACs and addresses they read to the YAML they write,
+and no longer: two at once take two addresses, and one that waits says
+.Li "vm: waiting for another vm create or clone" .
+.Fl p
+asks the password before.
+The build after it, the disk, vars, password and seed, holds
+.Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .build :
+.Cm vm rm ,
+.Cm vm start ,
+another create of
+.Ar name ,
+and a clone to it or from it refuse,
+.Li "<name>: being built" .
+The VM is in
+.Cm vm list
+while it builds; a build cut short leaves its YAML and its address held,
+or, cut before its YAML, its build file alone, and
+.Cm vm rm
+takes either.
+A VM's YAML that create or clone cannot read stops it, the file named:
+its address would be given again.
+.Pp
+The seed,
+.Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .seed.img ,
+is what the image's first boot reads: a vfat file system, label
+.Li SWMSEED ,
+no partition table, made by qemu-img's vvfat driver, no mount.
+Its files hold one value each, no newline after it:
+.Bl -tag -width "authorized_keys" -compact
+.It Pa hostname
+the VM's name
+.It Pa user
+the byol user,
+.Li SWM_USER
+of
+.Pa /etc/sv/swm\-wl/run
+.It Pa authorized_keys
+that user's own key,
+.Pa ~/.ssh/id_ed25519.pub ,
+alone: the VM is the box's, its login the box user's.
+With none, or an empty one,
+.Cm vm create
+and
+.Cm vm clone
+refuse; a passphrase on it is the user's to choose
+.Pq Li ssh\-keygen \-t ed25519 .
+.It Pa update
+.Li boot
+or
+.Li no
+.It Pa id
+32 hex digits, new each create and clone: a new one makes the guest
+make new ssh host keys and machine-id
+.It Pa passhash
+the password's bcrypt hash; never the password
+.It Pa nat_mac , nat_addr , nat_gw , nat_dns
+only for a NIC on a guests' bridge: its MAC, its address
+.Po
+.Li 10.83.87.x/24
+on
+.Li vmfull0
+.Pc ,
+the gateway, its bridge's
+.Li .1 ,
+and the resolver, the gateway again:
+.Cm vmnat
+sends its 53 on to the host's.
+The first such NIC's are
+.Pa nat_* ,
+the second's
+.Pa nat1_* ,
+the third's
+.Pa nat2_* ,
+in the bridges' order.
+The first NIC on
+.Li vmfull0
+or
+.Li vmguest0
+alone gets
+.Pa nat_gw
+and
+.Pa nat_dns ;
+the others, and every NIC on
+.Li vmisolated0 ,
+get neither: no default route, no resolver.
+A VM made before keeps the host's resolver at its create till made
+again.
+The image's first boot sets each such NIC static, found by its MAC;
+its default route after a DHCP NIC's; a NIC with no gateway its
+address alone.
+.El
+Each image's first boot mounts the seed root's alone, lays
+.Pa authorized_keys
+as the user, never as root, and sets
+.Pa passhash
+in no argument a
+.Xr ps 1
+shows.
+.It Cm vm clone Ar src dst
+A full copy of the stopped VM
+.Ar src :
+its disk by
+.Li "qemu-img convert" ,
+no backing file, even when
+.Ar src Ns 's
+disk has one
+.Pq a disk made before disks were copies ;
+its YAML with
+.Ar dst Ns 's
+disk and seed, a new MAC for each NIC, a new address on each guests'
+bridge it has one on, its
+.Li image
+key
+.Ar src Ns 's ;
+a copy of its UEFI vars, if it has them, no larger than its image's
+template;
+a new seed and password; a new uid.
+The copy runs as
+.Ar dst Ns 's
+uid in
+.Ar src Ns 's
+group, which reads
+.Ar src Ns 's
+disk alone.
+Refused while
+.Ar src
+is up or being built
+.Pq Li "<src>: being built" ,
+or when
+.Ar dst
+exists.
+.It Cm vm rm Ar name Op Fl k
+The VM's YAML, service, seed, UEFI vars, password (zeros written over
+it first) and disk, and its uid spent;
+.Fl k ,
+before or after
+.Ar name ,
+keeps the disk, its owner the spent uid.
+Refused while the VM is up.
+.It Cm vm pass Ar name
+The VM's password,
+.Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .pass ,
+root's alone.
+.It Cm vm port Ar name Cm add | rm Ar proto : Ns Ar host : Ns Ar guest
+A port forward to the VM, added to or removed from its YAML's
+.Li forward
+list:
+.Ar proto
+.Li tcp
+or
+.Li udp ,
+.Ar host
+the host's port and
+.Ar guest
+the VM's, 1 to 65535.
+The forward's address is the VM's on
+.Li vmfull0 ,
+else on
+.Li vmguest0 ;
+never on
+.Li vmisolated0 .
+A packet from any device but that address's bridge and a session's
+port, from a source off that bridge's subnet, to one of the host's own
+addresses on that port goes to that address and its port; the host's
+own connection to its own address too, but to a loopback address.
+Then
+.Cm vmnat
+is sent its HUP to lay them; not running, its next start does.
+Refused: a VM with no
+.Li vmfull0
+or
+.Li vmguest0
+address,
+.Dq Ar name Ns Li ": no vmfull0 or vmguest0 address: a forward needs one, never vmisolated0's" ,
+a host port another VM or container forwards, one the host
+listens on, and the box's own whether one listens or not: TCP 22, TCP
+and UDP 53, UDP 67, 68, 123, 546 and 547; a lay skips these too.
+.Cm ct port
+is the same for a container.
+.Cm vm rm
+of a VM with forwards or an address on a guests' bridge sends the HUP;
+.Cm vm create
+and
+.Cm vm clone
+give none.
+.It Cm vm image list
+Each base image's name, size and date.
+.It Cm vm image rm Ar image
+The image, its
+.Pa .sha256 ,
+.Pa .log
+and
+.Pa .yaml .
+Refused while a VM's disk has it as its backing file
+.Pq a disk made before disks were copies .
+.It Cm vm image build void Oo Fl \-repo Ar url Oc Oo Fl \-dir Ar dir Oc
+A Void base image for
+.Cm vm create ,
+made on this box: nothing mounted, no installer.
+Into
+.Pa /var/lib/scrotwmos/vm/images
+.Pq or Ar dir :
+.Pa void\- Ns Ar YYYYMMDD Ns Pa .qcow2 ,
+8G, sparse, 0444;
+its
+.Pa .sha256 ,
+.Pa .log ,
+and
+.Pa .yaml ,
+the qemu options it needs beyond
+.Cm vm create Ns 's.
+Its packages from the box's mirror
+.Pq or Fl \-repo ,
+signatures checked: base\-minimal, linux, openssh, dhcpcd, opendoas,
+openntpd, e2fsprogs, iproute2
+.Pq lo up at boot .
+The build runs as root of a user and a pid namespace of its own, its
+ids the build range
+.Li scrotwmos\-build
+in
+.Pa /etc/subuid
+and
+.Pa /etc/subgid ,
+never as the box's root: the packages' scripts, dracut, GRUB's tools,
+sfdisk, mke2fs and qemu\-img run there, with no tty, and Landlock lets
+them write only in the build's work directory and to
+.Pa /dev/null .
+A kernel without Landlock refuses the build.
+The work directory is in one of root's, 0700, that only the range's
+first uid may pass (a POSIX ACL); a file system without POSIX ACLs
+refuses the build.
+The range is 65536 ids or more, from 100000 up and below the uids
+scrotwmos gives sessions and their services; it meets no other line of
+its file and holds no uid of
+.Pa /etc/passwd
+or gid of
+.Pa /etc/group
+(those files alone: LDAP and other NSS sources are not read).
+Without one, the build is refused before it starts.
+The install and
+.Cm update
+lay it when it is missing, at the lowest free start, a multiple of
+65536.
+GRUB boots it by BIOS; its console is hvc0.
+At each boot it reads its seed, a FAT file system labeled
+.Li SWMSEED :
+.Pa hostname , user , authorized_keys , passhash
+(bcrypt, the user's password: the console and doas),
+.Pa update
+.Pq Li boot : xbps\-install \-Syu ,
+.Pa id
+(a new one: new host keys and machine\-id).
+Each boot it grows its root to the disk's end, partition and ext4:
+.Cm vm create Ns 's disk is larger than the image.
+sshd takes keys alone, never root.
+A second build the same day is refused: its image is there already.
+It is run by root and needs xbps\-install, sfdisk, mke2fs, chroot,
+usermod and qemu\-img; GRUB comes from the mirror into a tools root of
+its own.
+.It Cm vm image build fedora\-45 Op Fl \-dir Ar dir
+A base image for
+.Cm vm create ,
+by its OS's unattended net install from a recipe, its OS's version in
+its name;
+a new version is a new name.
+The release's CHECKSUM is fetched and checked by
+.Xr gpgv 1
+against the release's key, baked in; the netinst kernel, initrd and
+installer image
+.Pq Pa images/install.img
+are fetched and checked against the recipe's sha256s.
+Any mismatch: nothing built, no qemu run.
+Then a temporary qemu, user-mode net alone, installs the OS into a new
+sparse qcow2, 16G, from a kickstart and the checked installer image
+its guestfwd serves
+.Pq Cm swmtool vm image serve ;
+the packages come from the release's mirrors, each one's signature
+checked against the same key before any is laid down;
+a bad one fails the install.
+The build ends when qemu exits.
+.Pa fedora\-45.qcow2 ,
+0444, boots by BIOS; beside it
+.Pa .sha256 ,
+.Pa .log ,
+the install's console, and
+.Pa .yaml ,
+the qemu options the OS needs past a VM's own: no machine, CPU,
+memory, disk or net.
+Into
+.Pa /var/lib/scrotwmos/vm/images
+.Pq or Ar dir ,
+made root's 0755 when missing.
+The fetches and the install run as for void: root of namespaces of
+their own, the build range's ids, never a VM's uid.
+For KVM the host's
+.Li kvm
+group is mapped past the range and is the work's one group, and
+Landlock lets it write
+.Pa /dev/kvm
+too.
+No
+.Pa /dev/kvm
+(no kvm module, or nested virtualization off), or no
+.Li kvm
+group or one of gid 0: refused before anything is made.
+The image is root's.
+It needs qemu, qemu-img, curl and gpgv.
+.Pp
+Each boot it grows its root to the disk's end, partition and ext4:
+.Cm vm create Ns 's disk is larger than the image.
+Then it reads its seed: a FAT12 file system on a whole
+disk, labeled
+.Li SWMSEED ,
+its files
+.Pa hostname ,
+.Pa user
+(made in wheel),
+.Pa authorized_keys ,
+.Pa passhash
+(a bcrypt hash: the console's and sudo's password; sshd takes keys
+alone),
+.Pa update
+.Pq Li boot : No dnf upgrade once a boot, or Li no ,
+and
+.Pa id :
+a new one makes new ssh host keys and a new machine-id.
+.It Cm vm image build openbsd\-8.0 Op Fl \-dir Ar dir
+A base image for
+.Cm vm create
+by OpenBSD 8.0's autoinstall, under UEFI.
+.Pa SHA256.sig
+from cdn.openbsd.org is checked against OpenBSD 8.0's signify key,
+baked in, then each file fetched against it: cdbr, cdboot,
+BOOTX64.EFI, bsd.rd, bsd, bsd.mp, base80, comp80, man80, BUILDINFO.
+Any mismatch: nothing built.
+An ISO of cdbr, cdboot and bsd.rd, by
+.Xr mkisofs 8 ,
+boots by BIOS and UEFI, its console com0.
+A temporary qemu, OVMF (qemu's firmware JSON) and user-mode net alone,
+boots it with a new sparse qcow2, 12G; the tool answers the CD's
+.Li (I)nstall, (U)pgrade, (A)utoinstall or (S)hell?
+with
+.Li a ;
+the installer reads its answers and the sets from guestfwd
+.Pq Cm swmtool vm image serve .
+Root's password is locked; its ssh key is the build's own, for one
+prep boot that lays the seed's script and takes the key, that boot's
+host keys and random seed out again.
+.Pa openbsd\-8.0.qcow2 ,
+0444, with
+.Pa .sha256 ,
+.Pa .log ,
+both boots' console, and
+.Pa .yaml :
+UEFI, the console a serial port, no VGA.
+As for fedora\-45, the work runs as the build range's root, with
+.Li kvm ,
+and the image is root's.
+It needs qemu, qemu-img, qemu-firmware, curl, ssh and mkisofs.
+.Pp
+/ is 8G and does not grow;
+.Pa /home
+is the disk's last partition and grows to its end each boot, before
+sshd, once
+.Cm vm create Ns 's disk is larger.
+Each boot it reads its seed, the sd with no DUID and 2880 sectors:
+.Pa hostname ,
+.Pa user
+(made in wheel; doas
+.Li permit persist :wheel ) ,
+.Pa authorized_keys ,
+.Pa passhash
+(a bcrypt hash: the console's and doas's password; sshd takes keys
+alone),
+.Pa update
+.Pq Li boot : No syspatch and pkg_add -u each boot, or Li no ,
+and
+.Pa id :
+one not the kept one makes new ssh host keys and a new random seed.
+.It Cm lan0\-link
+byol's service
+.Pa /etc/sv/lan0\-link ,
+not a command to type:
+.Li lan0
+follows its NIC's carrier.
+A bridge has carrier while any port has, and a VM's tap keeps it with
+the cable out: dhcpcd would keep
+.Li lan0 's
+lease and default route, over Wi-Fi's.
+The NIC loses carrier,
+.Li lan0
+goes down and dhcpcd drops its lease; the carrier back,
+.Li lan0
+goes up.
+Each new
+.Li lan0
+gets
+.Li arp_accept
+1: a guest's gratuitous ARP of its address is a neighbor entry, its
+MAC and address, for
+.Cm vm list .
+No
+.Li lan0 :
+nothing.
+.It Cm vmnat
+byol's service
+.Pa /etc/sv/vmnat ,
+not a command to type: the guests' bridges, laid at each boot and
+watched, each a fixed reach named after
+.Xr scrotwmos.conf 5 Ns 's
+.Li session_net
+words, all in
+.Li 10.83.84.0/22
+.Pq Li 10.83.84.0/24 No unused :
+.Bl -tag -width "vmisolated0" -compact
+.It Li vmfull0
+.Li 10.83.87.1/24 :
+the internet and the LAN
+.It Li vmguest0
+.Li 10.83.86.1/24 :
+the internet and the other guests on
+.Li vmguest0 ,
+not the LAN
+.It Li vmisolated0
+.Li 10.83.85.1/24 :
+the host and the other guests on
+.Li vmisolated0
+alone
+.El
+None of the block is the session NAT's
+.Li 100.64.0.0/10 ,
+podman's
+.Li 10.88.0.0/16
+and
+.Li 10.89.0.0/16 ,
+Docker's
+.Li 172.17.0.0/16
+to
+.Li 172.31.0.0/16
+or a home router's.
+Each bridge made when missing, its MAC
+.Li 02:00
+and its gateway's address
+.Pq Li 02:00:0a:53:57:01 No for Li vmfull0 ;
+its address its
+.Li .1 ,
+its guests' gateway; IPv6 off on it; IPv4 forwarding on; then the
+rules, in the table
+.Li swm\-nat
+over netlink, no nft.
+.Li vmfull0 Ns 's
+and
+.Li vmguest0 Ns 's
+subnets masqueraded out any other device.
+Guest to guest of one bridge is the bridge's own, the pins' to judge,
+with
+.Li br_netfilter
+loaded or not.
+From each bridge an invalid or untracked packet and a source not of
+its subnet dropped; into it from any other device nothing that is no
+reply but a forward's; no IPv6 through any.
+From
+.Li vmguest0 ,
+no flow opened to the LAN:
+.Li 10.0.0.0/8 , 172.16.0.0/12 , 192.168.0.0/16 , 169.254.0.0/16
+and each subnet the host is on, one in
+.Li 100.64.0.0/10
+.Pq a carrier's NAT
+too, read at each lay and again when the host's IPv4 addresses change;
+so none to another bridge's guests either.
+A reply in a forward's flow passes, to a client on the LAN or on
+another bridge; so does its DNS sent on to the resolver, one on the LAN
+too.
+Past 16 such subnets of the host the rules have no room: nothing from
+.Li vmguest0
+passes, said in vmnat's log, till fewer.
+.Li vmisolated0 :
+no masquerade, nothing forwarded in or out, no port forward into it,
+no DNS relay.
+Every bridge's drops come before any forward's accept, so a guest of
+.Li vmguest0
+or
+.Li vmisolated0
+reaches no other bridge through a forward.
+UDP and TCP 53 from
+.Li vmfull0
+or
+.Li vmguest0 ,
+from its subnet, to its gateway sent on to the host's resolver, the
+first IPv4 server of
+.Pa /etc/resolv.conf
+a guest can reach and not in
+.Li 10.83.84.0/22 ,
+the port kept; nothing else sent there.
+With none
+.Po
+no file, no IPv4 server, a loopback stub alone such as
+systemd-resolved's
+.Li 127.0.0.53 ,
+link-local, or in
+.Li 10.83.84.0/22
+.Pc ,
+UDP and TCP 53 from each bridge to its gateway's address is dropped,
+and said once with why:
+.Dq no DNS ;
+from
+.Li vmisolated0
+it is dropped always.
+Only that is dropped: a DNS server of the host's still answers a guest
+on the host's other addresses, as any port of the host's does.
+The host is reached from every bridge.
+Each guest is pinned, in the bridge family's table
+.Li swm\-nat ,
+laid before the bridges come up: a frame in from a port of a bridge
+passes only as its guest's own, from the VMs' and containers' YAMLs.
+IPv4 from a guest's MAC with that guest's address; ARP Ethernet's for
+IPv4, its source and sender MAC a guest's with that guest's address,
+or a probe's (sender
+.Li 0.0.0.0 )
+from a guest's MAC whose sender MAC is its source; nothing else: no
+IPv6, no VLAN tag, no other type.
+A container's port
+.Pq Li swmc*
+and a VM's tap
+.Pq Li swmq*
+send their own MAC alone, and a guest's MAC comes from its port
+alone.
+Out a port, at the bridge's forward and the host's own output, a
+guest's MAC goes to its own port alone, and a VM's tap takes no unicast
+frame but its guest's.
+A frame to a link-local destination is dropped at the bridge's input,
+and no MAC is learned from one.
+So no container takes another guest's address or MAC, and no guest a
+free address or the gateway's.
+A guest with no YAML sends nothing; a second YAML at an address taken
+is not pinned, and said.
+A second YAML with a MAC taken is not pinned either.
+.Cm vm create , vm clone , vm start , ct create
+and
+.Cm ct clone
+send the service its HUP, which pins the new guest; the new pins take
+over at once, whole, from the old.
+.Li lan0
+is the LAN's: a root container's port there is not pinned; a VM's tap
+is, by its MAC alone, and sends no DHCP server's (UDP from 67), router's
+advertisement or DHCPv6 server's (UDP from 547) frame.
+The holder of a tap's fd may set the tap's MAC, and the bridge would
+then send it that MAC's frames: the service watches the links and
+deletes a VM's tap whose MAC was set since it was made, said.
+Each step sets what it sets: a run again changes nothing.
+No DHCP:
+.Cm vm create
+picks each guest's address.
+Then it watches, no timer: it joins nftables' change group before the
+first lay, and on each deletion it hears of,
+.Li "nft flush ruleset"
+or a stop or restart of Void's nftables service, whose finish flushes
+the ruleset, it counts its rules, each chain's, and lays them again
+when one is gone or off, then flushes the flows a host outside opened
+into the subnets meanwhile; said the first time, then at the 2nd, 4th,
+8th .\|.\|. time with the count.
+Void's nftables service's load at boot is such a flush: no wait.
+With no
+.Pa /etc/nftables.conf
+that service's run exits at once and runit runs its finish, a flush,
+each second: said, and every rule on the box goes each second,
+.Cm vmnat Ns 's
+back each time; give nftables a conf, or turn it off.
+It watches
+.Pa /etc/resolv.conf
+too, inotify on
+.Pa /etc
+and on the directory a link names, or on its nearest ancestor while
+that directory is not made yet: written in place, replaced by rename,
+or a link turned to another target, it is read again a quarter second
+after the last change, the DNS rule alone laid again for the new
+resolver, the DNS flows to the gateway flushed from conntrack so the
+next query is the new resolver's, and the resolver said, one line.
+It watches rtnetlink's links and IPv4 addresses too: a host's address
+added or removed lays the rules again,
+.Li vmguest0 Ns 's
+LAN with it.
+Its HUP
+.Po
+.Cm vm port ,
+.Cm ct port ,
+a removal of a guest with forwards, or
+.Li "sv hup vmnat"
+after a YAML edited by hand
+.Pc
+reads every VM's and container's YAML again and lays the port
+forwards alone again, then flushes from conntrack the flows to the
+host's own addresses on each added or removed forward's port, said:
+from any device but the guest's own bridge and a session's port, from
+a source off that bridge's subnet, a packet to one of the host's own
+addresses on a forward's protocol
+and port DNAT'd to its guest's
+.Li vmfull0
+address, else its
+.Li vmguest0
+one, and port, at prerouting; the host's own the same at output, but
+to a loopback address; and accepted into that bridge.
+The forwards are counted and laid again with the rest after a flush,
+eight to a transaction.
+A forward of a guest with no address, on a host port one before took,
+or on a port the host listens on by then, is skipped and said; a YAML
+not read or not parsed is skipped and said, its guest's forwards none.
+The pins and the rules are laid before the bridges come up, IPv4
+forwarding after them.
+Its log, svlogd's in
+.Pa /var/log/vmnat :
+at start a line each bridge,
+.Li "vmfull0: 10.83.87.1/24, internet and LAN" ,
+.Li "vmguest0: 10.83.86.1/24, internet, no LAN" ,
+.Li "vmisolated0: 10.83.85.1/24, host alone" ;
+a line of all three begins
+.Li vmnat\&: ,
+as
+.Li "vmnat: laid" ,
+.Li "vmnat: 2 forwards" ,
+.Li "vmnat: 3 guests pinned" .
+A failure to lay, to read the rules, to flush or to write the DNS rule
+is said there, all three bridges are taken down, said, and the run
+ends a minute on: runit runs it again, which lays the rules and brings
+them up.
+IPv4 forwarding is the box's, every link's, not the bridges' alone; a
+byol VM session sets it too.
+These rules and the session NAT's, whose forward chain drops a flow into
+a session's client from any other link, hold what crosses into and out
+of the guests' bridges and the sessions' ports, so a guest opens no
+flow to a client; between
+two other links of the box no rule of byol's stands.
+.It Cm ct start Oo Fl \-temp Oc Ar name
+byol: run the container
+.Ar name ,
+a Void root under runit with no kernel of its own.
+The container is its root,
+.Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa /root ,
+in a wrapper,
+.Pa /var/lib/scrotwmos/ct/ Ns Ar name ,
+root's, its group the range's, mode 0710: no other host user reaches
+the root.
+Its YAML is
+.Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa .yaml .
+A root in the old layout, the range's own
+.Pa /var/lib/scrotwmos/ct/ Ns Ar name ,
+is moved into its wrapper, and said, before start, restart, enable,
+exec, clone or rm takes it.
+A root made before the host set its NICs has its own dhcpcd on: its
+first start since takes that service link away, says so, and marks
+its wrapper, so it is done once.
+A dhcpcd link the container lays after that is its own and stays.
+The YAML is read as a VM's is: one map of plain or quoted scalars and
+lists, with no YAML typing.
+Its keys are the tool's, not a command line:
+.Bl -tag -width "forward" -compact
+.It Li version
+the YAML's format, 2:
+.Cm ct create
+writes it,
+.Cm ct clone
+and
+.Cm ct port
+carry it,
+.Cm vmnat
+writes it in each record.
+None is version 0; version 1 is version 0's keys with
+.Li version ;
+version 2 has its NICs
+.Li nic
+lines, which the update makes of an older one's
+.Li net ,
+.Li mac ,
+bridge and
+.Li lan0
+keys.
+A version newer than this
+.Nm
+reads is refused.
+.It Li init
+the program the container starts, as its uid 0.
+A list's item is one argument; a scalar is split at blanks; 32 words
+at most.
+The first word must be an absolute path.
+Refused: a program named
+.Li init ,
+.Li runit
+or
+.Li runit\-init ,
+and any path under
+.Pa /etc/runit/ :
+runit's stages are the box's work.
+Not given:
+.Li "/usr/bin/runsvdir \-P /etc/runit/runsvdir/default" ,
+which runs every service the root has on.
+.It Li memory
+the cgroup's
+.Li memory.max :
+bytes, or digits with K, M, G or T.
+With it,
+.Li memory.swap.max
+is 0.
+.It Li cpus
+its
+.Li cpu.max ,
+1 to 1024 CPUs.
+.It Li pids
+its
+.Li pids.max ,
+1 to 4194304.
+.It Li net
+.Li none ,
+a loopback alone, or
+.Li host ,
+the host's network: with no
+.Li nic .
+Neither and no
+.Li nic :
+none.
+Another word, as an old
+.Li "net: vmfull0" ,
+refuses the start:
+.Li "net: none or host: a NIC is a nic line" .
+.It Li nic
+the NICs, a list, each NIC a line as a VM's
+.Pq Cm vm start :
+its net,
+.Li lan0
+first, then
+.Li vmfull0 , vmguest0 , vmisolated0 ,
+each once
+.Pq no Li user ;
+.Li mac= ,
+one of the pool's,
+.Li 52:54:00:xx:xx:xx ;
+then on a guests' bridge
+.Li addr= ,
+its address there, and on
+.Li lan0
+.Li dhcp ,
+the host its DHCP client, or its static address,
+.Li addr= Ns Ar addr Ns / Ns Ar bits Ns Li ,via= Ns Ar gw ,
+then
+.Li ,dns= Ns Ar addr
+if it names its resolver:
+.Bd -literal -offset indent
+nic:
+  - lan0,mac=52:54:00:3a:91:0c,addr=192.168.1.50/24,via=192.168.1.1
+  - vmfull0,mac=52:54:00:3a:91:0d,addr=10.83.87.5
+.Ed
+.Pp
+An address, gateway or lease in the bridges' block,
+.Li 10.83.84.0/22 ,
+is refused.
+A user's own YAML names each NIC's net alone,
+.Li lan0 ,
+.Li lan0,dhcp
+or a bridge:
+.Cm vmnat
+writes the whole lines in its record; a line whole there, or one of
+its net alone in root's, refuses the start.
+.It Li bind
+.Ar host : Ns Ar path
+or
+.Ar host : Ns Ar path Ns Li :ro ,
+each absolute, with no
+.Pa \&.
+or
+.Pa .. :
+a host directory or file seen at
+.Ar path ,
+which must exist in the root, and not under
+.Pa /proc
+or
+.Pa /sys ,
+nor
+.Pa /dev
+itself.
+Under
+.Pa /dev ,
+the container's own, the host side must be a character device, as
+.Pa /dev/dri/renderD128 ;
+its file and directories there are made first, and anything else is
+refused at start.
+No link may be in the host path, and the container's ids must reach
+it.
+32 at most.
+.It Li forward
+the port forwards that
+.Cm ct port
+adds.
+.El
+.Pp
+The container's root is uid 0 of a user namespace over 65536 ids of
+its own, from 2^30 up: a line
+.Li \-ct\&: Ns Ar start Ns Li :65536
+in
+.Pa /etc/subuid
+and in
+.Pa /etc/subgid ,
+a name no account has, so
+.Ic newuidmap
+maps it for no one.
+Host root never runs in it, and its ids are nobody's on the host.
+The two files hold 64K each: some 1400 containers; past that,
+.Cm ct create
+and
+.Cm ct clone
+are refused.
+Its service,
+.Pa /etc/sv/ct\- Ns Ar name ,
+runs as root only to lay the cgroup
+.Pa /sys/fs/cgroup/scrotwmos\-ct/ Ns Ar name
+with its limits, to make
+.Pa /run/ct/ Ns Ar name
+and the NICs, and to fork the process that writes the container's
+id maps and moves the NICs into it.
+Then it runs as the container's own run uid for good, never root:
+the start of its line
+.Li \-ct\- Ns Ar name Ns Li \&: Ns Ar start Ns Li :65536
+in
+.Pa /etc/subuid
+and
+.Pa /etc/subgid ,
+its gid the same number, from the same window;
+.Cm ct create
+and
+.Cm ct clone
+make it,
+.Cm ct rm
+spends it, never given again.
+.Pa /run/ct/ Ns Ar name
+and its cgroup are that uid's: one container's run reaches no other
+container's.
+A container from before its own run uid takes one at its next start,
+said once in its service's log, and its range's
+.Li ct\&:
+lines, the
+.Li ct
+user's, become
+.Li \-ct\&:
+lines, said.
+After an update, restart every container: till then its old run is the
+.Li ct
+user's, and a break into it reaches every container not yet started
+again.
+runsv starts it again after a crash.
+A down file keeps it from starting at boot.
+.Pp
+The container has its own mount, pid, UTS, IPC and cgroup namespaces,
+and its own net namespace except with
+.Li "net: host" .
+It runs under a seccomp filter that refuses, among others, every
+namespace, mount, module, key, BPF and clock call.
+A denied argument is compared by its low word alone, the int the
+kernel reads, so a value with its high word set is no way past a rule.
+A NIC on
+.Li lan0
+or a guests' bridge is a veth: its host end, named
+.Li swmc ,
+the MAC's last three bytes and the NIC's number (for example,
+.Li swmc4b5e570 ) ,
+is a port of the bridge; its other end is the container's
+.Li eth Ns Ar n .
+The host sets each NIC before init: lo up, then
+.Li eth Ns Ar n Ns 's
+address and a default route from the YAML.
+A NIC on
+.Li lan0
+takes its
+.Li nic
+line's address and gateway, with IPv6 on and the router's
+advertisements taken, so SLAAC, link-local and mDNS work;
+a NIC on a guests' bridge takes its line's address and no IPv6; the
+first on
+.Li vmfull0
+or
+.Li vmguest0
+alone a route through its gateway, the bridge's
+.Li .1 ,
+at metric 2000 (after
+.Li lan0 Ns 's ) ;
+the others, and any on
+.Li vmisolated0 ,
+none.
+On
+.Li lan0 Ns 's
+.Li dhcp
+the host runs the tree's own DHCP client for it, in its net namespace
+(a keeper the run's uid's with
+.Dv CAP_NET_ADMIN
+alone, its engine its own uid, 499999, which must be no account's and
+on no
+.Pa /etc/subuid
+or
+.Pa /etc/subgid
+line): the lease's address and route, held to the rule of a static
+address, renewed while the container runs, taken off when lost; a
+lease refused costs the address, never the keeper; its resolver in
+.Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa /resolv.conf ,
+bound read-only over the root's
+.Pa /etc/resolv.conf .
+No container runs a DHCP client, and none keeps
+.Dv CAP_NET_ADMIN
+or
+.Dv CAP_NET_RAW :
+it changes no link, address, route, qdisc or filter, opens no raw or
+packet socket, and makes the kernel load no module for one.
+The filter also refuses an nftables or xfrm netlink socket, an old
+table's write (iptables, ip6tables, arptables or ebtables) by
+.Fn setsockopt ,
+and an AF_ALG or AF_VSOCK socket.
+ping goes by
+.Pa ping_group_range :
+a container with a net of its own, its own; on
+.Li "net: host" ,
+the host's.
+On
+.Li "net: host"
+the container has no
+.Pa /sys ,
+and a Landlock scope keeps it from the host's abstract sockets; that
+needs Landlock ABI 6.
+.Pp
+The limits: a container shares the host's kernel, and a kernel bug is a
+way out that a VM does not have.
+On
+.Li "net: host"
+it binds no port below 1024: that network is the host's user
+namespace's.
+Moving the ids drops file capabilities.
+.Pp
+Refused: a YAML that does not read, a root owned by root or not in its range,
+and a container up in the other mode
+.Pq Fl \-temp No or not .
+When the container is not up in 15 s, start says so and names its log,
+.Pa /var/log/ct\- Ns Ar name Ns Pa /current .
+.Pp
+.Fl \-temp
+runs it over a tmpfs: an overlay on its root, its writes in memory (at
+most its
+.Li memory ,
+else 1G), gone when it stops.
+Its service is
+.Pa /run/ct/ Ns Ar name Ns Pa .sv ,
+started once, never at boot, and gone when it stops; its log is
+.Pa /var/log/ct\- Ns Ar name Ns Pa .temp .
+.It Cm ct stop Ar name
+runit's stop: each of the container's services down by its runsv
+(runit's stage 3), or a TERM to any other init.
+60 s on, the run kills its cgroup, and 75 s on, stop does if the run
+has hung;
+.Cm ct list Fl v
+then says
+.Li kill .
+.It Cm ct restart Ar name
+Stop, then start; a temporary container again temporary.
+.It Cm ct list Oo Fl v Oc Op Fl a
+Each container's name, state
+.Pq Li up , temp , down ,
+PID, uptime and boot, as
+.Cm vm list
+says them.
+.Fl v ,
+a block each in place of the row, as
+.Cm vm list Fl v Ns 's :
+a line
+.Ar name Ns Li \&: Ar state ,
+with pid and uptime while up, then a
+.Ar label Ns Li \&: Ar value
+line for each:
+.Bl -tag -width "forward" -compact
+.It Li owner
+with
+.Fl a ,
+.Li root
+or the user
+.It Li boot
+as the row's
+.It Li stop
+.Li kill
+when its last stop needed the cgroup's kill,
+.Li \-
+else
+.It Li net
+.Li none
+or
+.Li host ,
+for one with no NIC
+.It Li nic
+a line each NIC, as
+.Cm vm list Fl v
+says it:
+.Li bridge ,
+.Li mac
+and
+.Li ip :
+on a guests' bridge its
+.Li nic
+line's
+.Li addr= ;
+on
+.Li lan0
+its static one, or on
+.Li dhcp ,
+while up, the lease's while it holds one,
+.Li dead
+when its DHCP keeper ended before it;
+.Li none
+else.
+A user's container's are vmnat's record's and lease's, root's, their
+directory readable by the user's own group alone, so a user's own
+list reads them and no other user's; with no record, its own YAML's,
+each
+.Li mac
+and
+.Li ip
+.Li none
+.It Li range
+its range's first id, its root's owner
+.It Li disk
+its root's blocks used and its disk limit,
+.Li 1.2G/10G ;
+.Li \-
+with no limit or the project quota off;
+.Li \&?
+for a user, whom the kernel tells no project's numbers
+.It Li forward
+a line each forward, or
+.Li none
+.El
+A
+.Li \&?
+is a YAML or a root that does not read.
+As a user,
+.Cm ct list
+lists their own containers alone.
+.Fl a ,
+root's alone, adds an
+.Li owner
+column after the name, and each allowed user's containers after
+root's, read by what is root's alone, their place's
+.Pa roots/
+and their cgroup, never their own files: a row's state and PID its
+cgroup's, its range its root's owner, its NICs vmnat's record's and
+lease's (no record:
+.Li "net: ?" ) ,
+its boot and
+.Fl v Ns 's
+stop and forwards
+.Li \&? .
+.It Cm ct top Op Fl a
+.Cm vm top Ns 's
+screen, keys and terminal for the containers
+.Cm ct list
+finds, with
+.Li mem
+in place of
+.Li rss
+and each number from the container's cgroup,
+.Pa /sys/fs/cgroup/scrotwmos\-ct/ Ns Ar name :
+.Bl -tag -width "write/s" -compact
+.It Li cpu%
+.Pa cpu.stat Ns 's
+.Li usage_usec
+over the second, of one CPU: past 100 with more
+.It Li mem
+.Pa memory.current
+.It Li read/s , write/s
+.Pa io.stat Ns 's
+.Li rbytes
+and
+.Li wbytes ,
+its devices summed
+.It Li rx/s , tx/s
+the host ends of its NICs,
+.Li swmc ,
+as a VM's taps:
+.Li rx/s
+their
+.Li tx_bytes ,
+.Li tx/s
+their
+.Li rx_bytes
+.It Li uptime
+since its run started
+.El
+.Pp
+A
+.Li \-
+is no value: a container down, its first second, no NIC
+.Pq Li "net: none" No or Li host ,
+or a controller the box could not give its cgroup: io and memory are
+asked for, and a refusal is said in its log, fatal only for a limit the
+YAML sets (cpus, memory, pids).
+Not root, the states are root's, as
+.Cm vm list
+reads them;
+.Li \&?
+only when
+.Pa /proc
+hides a pid or a status is not read.
+Keys, on the selected container, as
+.Cm vm top Ns 's:
+.Li u
+.Cm ct start ,
+.Li d
+.Cm ct stop ,
+.Li r
+.Cm ct restart ,
+.Li c
+.Cm ct console
+(Ctrl\-] back to the top),
+.Li Up , Down
+and
+.Li q .
+.Pp
+An allowed user's
+.Cm ct top
+shows their own containers.
+.Fl a ,
+root's alone, adds each allowed user's after root's, a row
+.Ar user Ns / Ns Ar name ,
+its numbers its cgroup's, none of its NICs';
+.Li u , d , r
+and
+.Li c
+on such a row are refused: they are the user's to use.
+.It Cm ct console Ar name
+The container's console on this terminal, raw:
+.Pa /dev/console ,
+its init's output.
+A container from
+.Cm ct image build void
+runs Void's
+.Li agetty\-console
+there, a
+.Li login :
+prompt
+.Po
+.Li TERM
+.Li xterm\-256color
+.Pc ;
+press Enter for a fresh one.
+.Cm ct create
+turns it on in a container from an older image that ships the service.
+Under runit's
+.Li runsvdir ,
+init leaves the console free for that getty, as Void's stage 2 does.
+Ctrl-] leaves.
+The terminal is as it was after, whatever ends it: Ctrl-], the end of
+input, the console closed, a signal.
+.It Cm ct exec Ar name Op Ar command ...
+.Ar command
+in the running container, as its uid 0, in its namespaces, its cgroup
+and its filter;
+.Pa "/bin/sh \-l"
+when none.
+It always has a session of its own: with no pty, it has no
+controlling terminal.
+Each of the caller's terminals among the standard input, output and
+error is a pty of the container's; the others pass as they are, so
+.Ic "ct exec web sh \-c 'cat > f' < f"
+copies a file in.
+A file it writes is the container's.
+.It Cm ct enable | disable Ar name
+Start the container at boot, or not: its service without, or with, its
+down file.
+A temporary container is never started at boot.
+.It Xo
+.Cm ct create Ar name image size Op Fl n Ar net
+.Op Fl a Ar "addr/bits via gw [dns addr]"
+.Op Fl d Ar disk
+.Oo Fl P Ar pkg , Ns Ar ... Oc Op Fl p
+.Xc
+byol: a container from the image
+.Pa /var/lib/scrotwmos/ct/images/ Ns Ar image .
+Its root is a copy, reflinked where the file system can, with each id
+moved into a new range.
+Its YAML is its size's,
+.Pa /etc/scrotwmos/ct/recipes/sizes/ Ns Ar size Ns Pa .yaml ,
+or else
+.Pa /usr/lib/scrotwmos/ct/recipes/sizes/ Ns Ar size Ns Pa .yaml :
+.Li small
+1 CPU, 1G, 1024 pids and a 10G disk;
+.Li medium
+2, 4G, 4096 and 40G;
+.Li large
+4, 8G, 16384 and 100G.
+.Pp
+The disk is a hard limit on the root's blocks, and on its inodes, one
+per 4K of it: an XFS project quota.
+A write past it fails with
+.Er ENOSPC ,
+as XFS answers a project's limit.
+It holds against the guest, not against host users: see
+.Cm ct allow .
+The root takes the project id its range's first id \(sl 65536, laid
+with inheritance on the directory the copy is made in, before the
+copy, so every file in the root has it; a copy past the limit fails.
+.Fl d Ar disk ,
+bytes or digits and K, M, G or T, replaces the size's.
+The limit is kept, root's, in
+.Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa /disk ,
+not in the YAML, and laid again at each start.
+When the root's file system is XFS mounted without
+.Li prjquota ,
+create says
+.Dq disk quota: off until reboot
+and goes on; the id is laid all the same.
+byol's install puts
+.Li rootflags=prjquota
+on the kernel's command line and
+.Cm update
+adds it, so quota is on from the next boot.
+Not XFS, it says
+.Dq disk quota: none, not XFS .
+.Pp
+.Fl n
+is
+.Li none ,
+.Li host ,
+or a comma list of
+.Li lan0 , vmfull0 , vmguest0
+and
+.Li vmisolated0 ,
+each once, laid in
+.Cm vm create Ns 's
+order:
+.Li lan0
+.Pq Li eth0
+first, then the bridges.
+A NIC on
+.Li lan0
+takes its address from
+.Fl a ,
+written in its YAML's
+.Li lan0
+line as
+.Li addr= ,
+.Li via=
+and
+.Li dns= :
+an address and its prefix, its gateway, and its resolver if
+given, for example
+.Fl a Li "'192.168.1.50/24 via 192.168.1.1 dns 192.168.1.1'" .
+.Li lan0
+without
+.Fl a
+is refused, and so is
+.Fl a
+without a NIC on
+.Li lan0 ;
+.Fl a Li dhcp :
+the LAN's DHCP server leases it, the host its client.
+Not given:
+.Li lan0
+when
+.Fl a
+is (refused when the box has no
+.Li lan0 ) ,
+else
+.Li vmfull0 ,
+else
+.Li none ,
+and it says so.
+A
+.Li lan0
+address another container holds is refused.
+A NIC gets a MAC, and on a guests' bridge an address, from the pool
+the VMs take theirs from.
+The root's
+.Pa /etc/resolv.conf
+is never the image's: the
+.Li lan0
+line's
+.Li dns=
+when it names one; else on
+.Li vmfull0
+or
+.Li vmguest0 ,
+its first such bridge's gateway, as
+.Li 10.83.87.1 ,
+alone
+.Pf ( Cm vmnat
+sends its queries on to the host's resolver); else a copy of the
+host's.
+A random password is made;
+.Fl p
+asks for one, with no echo.
+.Pp
+The seed, the VM seed's files, goes in the root's
+.Pa /etc/swmseed .
+With the default init, the root's
+.Pa rc.local
+reads it at each start, before runsvdir, and lays: the byol user,
+.Li SWM_USER
+of
+.Pa /etc/sv/swm\-wl/run ,
+with that user's own key,
+.Pa ~/.ssh/id_ed25519.pub ;
+the password's hash; the hostname; and the NIC's static address.
+.Pp
+.Fl P
+installs the packages, separated by commas, with
+.Ic xbps-install
+in the container as its root before it is first used, then turns on
+each service they ship.
+It is one run on the host's network, by a mark that run takes, with
+the host's resolver bound over the root's for it; the YAML and the
+root's resolver are not touched, and a later start never takes the
+host's network.
+When it fails, the container stays, made; remove it with
+.Cm ct rm .
+.Pp
+The copy is made in
+.Pa /var/lib/scrotwmos/ct/.new.\& Ns Ar name
+and moved to its name only once its ids are its range's: a create that
+is cut leaves that directory and its range, and
+.Cm ct rm Ar name
+takes both.
+Refused: a name already taken, no image, no size, no byol user or
+key.
+.It Cm ct clone Ar src dst
+A full copy of the stopped container
+.Ar src
+in a range of its own: its YAML, with new MACs, a new address on each
+guests' bridge and no forwards; a new seed and password.
+Its disk limit is
+.Ar src Ns 's .
+Refused while
+.Ar src
+is up, when
+.Ar dst
+is taken, or when
+.Ar src
+has a NIC on
+.Li lan0 :
+its address is
+.Ar src Ns 's .
+.It Cm ct rm Ar name Op Fl k
+The container's YAML, service, password (zeros written over it first),
+cgroup,
+.Pa /run/ct/ Ns Ar name ,
+root, and its range freed, its disk limit gone, its run uid spent
+.Pq Fl k No too ;
+for a container with forwards,
+.Cm vmnat
+is sent its HUP.
+.Fl k ,
+before or after
+.Ar name ,
+keeps the root and its range: a later
+.Cm ct rm Ar name
+takes both.
+Refused while it runs.
+When its cgroup still holds a process, rm removes the service, keeps
+the YAML, the password, the root and the range, says so and exits 1: a
+new container must not get that process's ids.
+.It Cm ct pass Ar name
+The container's password,
+.Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa .pass ,
+root's alone.
+.It Cm ct port Ar name Cm add | rm Ar proto : Ns Ar host : Ns Ar guest
+.Cm vm port
+for a container; refused without a
+.Li vmfull0
+or
+.Li vmguest0
+address.
+.It Cm ct image list
+Each image's name, size (always
+.Li \- :
+an image is a directory), date and sum:
+.Li yes
+when its
+.Pa .sha256
+is there,
+.Li \-
+when not (an image built before sums).
+.Cm ct image check
+reads the tree.
+.It Cm ct image check Ar image
+The image's tree summed again against
+.Pa Ar image Ns .sha256 ,
+its sum when it was built: each entry's path, type, mode, owner,
+group, xattrs, a file's size and content's sha256, a link's target, a
+device's number, a hard link's first path, sorted by path, no link
+followed.
+.Li ok
+exits 0;
+.Li bad ,
+or no sum, exits 1.
+.Cm ct create
+sums its copy of the image before any id moves and refuses one that is
+not the sum's, and refuses an image with no sum: build it again.
+.It Cm ct image rm Ar image
+The image, its
+.Pa .log
+and its
+.Pa .sha256 .
+A container made from it does not stop it: a container is a copy.
+.It Cm ct image build void Op Fl \-repo Ar url
+A Void root for
+.Cm ct create ,
+named
+.Li void\- Ns Ar yyyymmdd ,
+built as
+.Cm vm image build void
+builds a VM's, in the build range: base-minimal, openssh, opendoas and
+xbps, sshd and the console's getty on
+.Pq Cm ct console ,
+no kernel and no DHCP client.
+.It Cm ct allow Ar user Oo Fl m Ar size Oc Oo Fl p Ar pids Oc Oo Fl d Ar disk Oc Oo Fl f Ar ports Oc Oo Fl l Ar lan0 Oc
+Lets
+.Ar user
+have containers of their own, run as them: their record,
+.Pa /var/lib/scrotwmos/ct\-users/ Ns Ar user Ns Pa .yaml ,
+root's, with their uid, the limits and the grants;
+.Fl m
+and
+.Fl p
+the limits all their containers share (their
+.Pa runsvdir\- Ns Ar user
+tree alone: a namespace they make from a login shell is not under
+them);
+.Fl d ,
+1G at least, the cap of their disk: their place's own 1G and their
+roots' limits summed, a create or clone that would pass it refused;
+.Fl f
+the host ports their forwards may take, a comma apart;
+.Fl l ,
+one each time it is given, up to 8, a
+.Li lan0
+address one container of theirs holds at a time,
+.Ar addr Ns / Ns Ar bits Li via Ar gateway ,
+then
+.Li dns Ar addr
+if it names its resolver, or
+.Li dhcp ;
+their place,
+.Pa /var/lib/scrotwmos/ct\-users/ Ns Ar user Ns Pa / ;
+the service
+.Pa runsvdir\- Ns Ar user ,
+which at each boot sets their cgroup,
+.Pa scrotwmos\-ct\-users/ Ns Ar uid ,
+and runs their containers' services as them; and
+.Li ctplace ,
+the root service their
+.Cm ct create , clone
+and
+.Cm rm
+ask to make, copy and remove a root.
+It says
+.Dl Ar user Ns Li ": allowed, uid" Ar uid Ns Li ", " Ns Ar n Li "port(s), " Ns Ar n Li "lan0(s)"
+with
+.Dq memory limited ,
+.Dq pids limited
+and
+.Dq disk capped
+after the uid when
+.Fl m ,
+.Fl p
+or
+.Fl d
+is given.
+Their place takes a project id of its own, 65536 plus their uid, its
+limit 1G, for their YAMLs, seeds, services and logs; each root its
+own, as root's, laid by
+.Li ctplace .
+The limits hold against the guest, which as root of its own user
+namespace cannot change a project id.
+They do not hold against the owning user, nor any host user: a user
+who maps their range and their uid in a namespace moves a root's files
+off its id, and any host user can set a project id on a file of their
+own and fill a container's limit with it.
+A wall against host users needs a store where no host user owns a
+file.
+Without
+.Fl d ,
+an allow again keeps the cap.
+A user's create needs a limit: a size with a disk, or
+.Fl d .
+Allowed already: the limits replaced; a kind of grant given,
+.Fl f
+or
+.Fl l ,
+replaced, each old one not given again said,
+.Ar user Ns Li ": port" Ar port Li "no more granted"
+or
+.Ar user Ns Li ": lan0" Ar lan0 Li "no more granted" ;
+a kind not given kept.
+As
+.Ar user ,
+.Cm ct create
+with
+.Fl n
+.Cm none , host
+or a list of
+.Cm lan0 , vmfull0 , vmguest0 , vmisolated0 ,
+and
+.Fl a Li dhcp
+with
+.Li lan0 ,
+.Cm start , stop , restart , console , enable , disable , list , top ,
+.Cm exec , pass , clone , rm
+and
+.Cm port
+work on their own containers;
+.Fl a Ns 's
+address,
+.Fl P ,
+.Fl p ,
+.Fl \-temp
+and
+.Cm ct image
+stay root's.
+Each create and clone takes a new range in their name; a user's create
+says no address: vmnat picks it.
+.Pp
+A user's container on a bridge takes its NICs from vmnat, root's:
+their run hands vmnat, on
+.Pa /run/ct\-nat.sock ,
+the container's net namespace; vmnat checks that it is theirs, makes
+the veth, picks its MAC and its address on each guests' bridge, keeps
+them in its own record of the container, and pins its
+port to them; the user's YAML asks for a NIC, never names one.
+.Li lan0
+and forwards are root's grants at
+.Cm ct allow ,
+off until then.
+.Li lan0 :
+a static grant no other container of theirs holds, or, with
+.Fl a Li dhcp
+and the
+.Li dhcp
+grant, a DHCP keeper in the container's namespace, in a cgroup of its
+own; vmnat learns the lease on the host's side, from the LAN server's
+DHCPACK the bridge sends out the container's port, never from what the
+namespace hears, and pins the port to it while it holds.
+On a user's
+.Li lan0
+port, IPv6's router advertisements and DHCPv6 server replies are
+dropped, and its source is pinned to its MAC's link-local and SLAAC
+address, or
+.Li ::
+for DAD.
+Forwards:
+.Cm ct port
+on the granted host ports alone, never a port a root's guest holds;
+vmnat checks.
+A user's
+.Cm ct top
+shows no NIC numbers for a container whose YAML only asks for NICs:
+their names are vmnat's.
+.Pp
+A user's
+.Cm ct clone ,
+the source down, takes a new range; the place helper's child, the root
+of a user namespace that maps both ranges and no host id, copies the
+root and shifts it into the new range.
+The source's forwards and MACs are not kept.
+.Cm ct rm
+asks
+.Li ctplace
+to remove the root, its range retired;
+.Fl k
+keeps the root and the range.
+Root's walls against a user are vmnat's and
+.Li ctplace Ns 's
+checks, the pins, the grants and the cgroup's limits: a user runs
+their own pid 1, so the container's own walls guard the guest, not
+the host.
+.It Cm ct deny Ar user Oo Fl f Oc Oo Fl k Oc
+Undoes
+.Cm ct allow :
+refused while a container of theirs is up,
+.Fl f
+stops them.
+Then their service and cgroup go, every process with an id of their
+ranges is killed, the ranges are retired for good (named
+.Li \-
+in
+.Pa /etc/subuid
+and
+.Pa /etc/subgid ) ,
+and their record and place are removed;
+.Fl k
+keeps their roots, root's to take or remove.
+.It Cm vm run Oo Fl \-temp Oc Ar name , Cm vm term Ar name , Cm vm image serve Ar dir path ... , Cm ct run Oo Fl \-temp Oc Ar name , Cm ct finish Ar name , Cm ct userboot Ar user , Cm ct placed
+Not commands to type.
+.Cm vm run
+is a VM service's
+.Pa run :
+qemu, exec'd as the
+.Li vm
+user.
+.Cm vm term
+is its
+.Pa control/t ,
+the power button runit's stop presses.
+.Cm vm image serve
+is a build's guestfwd: one HTTP request from the guest on the
+standard input, a GET of one of the
+.Ar path Ns s
+in
+.Ar dir ,
+answered on the standard output; anything else is 404.
+.Cm ct run
+and
+.Cm ct finish
+are a container's service's
+.Pa run
+and
+.Pa finish :
+.Cm ct run
+starts the container;
+.Cm ct finish
+removes what its run left.
+.Cm ct userboot Ar user
+is
+.Pa runsvdir\- Ns Ar user Ns 's
+.Pa run ;
+.Cm ct placed
+is
+.Li ctplace Ns 's .
+.It Cm help
+List the commands, one line each.
+.Ic man swmtool
+shows this page, on the stick too.
+.El
+.Sh FILES
+.Bl -tag -width "/usr/local/release/kernelsXX" -compact
+.It Pa keys.wrap
+on the ESP: one entry for each username
+.It Pa /swmdata/images
+the store of every world's images
+.It Pa /swmdata/images/root.img
+on a byol, the root's image; beside it
+.Pa root.next.img ,
+a rollback not yet booted, and
+.Pa root.prev.img ,
+the root before the last rollback
+.It Pa /swmdata/images/tt/
+on a byol, the root's points and its place's record
+.It Pa /points/ Ns Ar hour
+on a byol, a point mounted read\-only
+.Pq Cm tt mount
+.It Pa /run/ttd.sock
+.Xr ttd 8 Ns 's
+socket, root's, which
+.Cm tt
+asks
+.It Pa /usr/local/release/kernels
+in rescue's root: the release's VM kernels, for the worlds it adds;
+update-root replaces it with the kernels it laid
+.It Pa /scrotwmos
+in rescue, dom0's tree, read-only: ttvm
+.Cm place
+boots
+.It Pa /mnt/ Ns Ar user
+.Cm open Ns 's
+.Pa root , home ,
+and
+.Pa point ,
+and
+.Cm place open Ns 's
+.Pa place
+.It Pa /run/plan
+the plan, on the install stick
+.It Pa /run/install.log
+the install log, on the install stick
+.El
+.Pp
+byol's VMs:
+.Bl -tag -width Ds
+.It Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .yaml
+the VM: qemu's command line, 0644
+.It Pa /usr/lib/scrotwmos/vm/recipes/sizes/ Ns Ar size Ns Pa .yaml
+.Cm vm create Ns 's sizes:
+.Li small , medium , large
+.It Pa /etc/scrotwmos/vm/recipes/sizes/ Ns Ar size Ns Pa .yaml
+your own sizes, read first
+.It Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .qcow2
+the VM's disk, its uid's, 0600
+.It Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .seed.img
+the VM's seed, its uid's, 0400
+.It Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .pass
+the VM's password, root's, 0600
+.It Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .killed
+there when the VM's last stop needed the kill
+.Pq Cm vm stop
+.It Pa /var/lib/scrotwmos/vm/.top\- Ns Ar bridge
+the last address on
+.Ar bridge
+create or clone gave, root's: the next is past it, so a removed VM's
+comes back last;
+.Pa .nat_top
+of a box from before is
+.Pa .top\-vmfull0
+.It Pa /var/lib/scrotwmos/vm/ Ns Ar name Ns Pa .vars.fd
+the VM's UEFI vars, for a UEFI image alone, its uid's
+.It Pa /var/lib/scrotwmos/vm/images/ Ns Ar image Ns Pa .qcow2
+a base image, 0444, never changed; beside it
+.Pa .sha256 ,
+.Pa .log ,
+and, when the OS has one,
+.Pa .yaml
+.It Pa /etc/sv/vm\- Ns Ar name
+the VM's runit service:
+.Pa run ,
+.Pa control/t ,
+runit's
+.Pa supervise ,
+0755
+.Pq Cm vm list ,
+and a
+.Pa down
+file unless enabled
+.It Pa /var/service/vm\- Ns Ar name
+its link, once started or enabled
+.It Pa /run/vm/ Ns Ar name Ns Pa .sv , /var/service/vm\- Ns Ar name Ns Pa .temp
+a temporary VM's service and its link, gone when it stops
+.It Pa /run/vm/ Ns Ar name
+the
+.Li vm
+user's, 0700:
+.Pa qmp
+and
+.Pa console ,
+the VM's sockets
+.It Pa /etc/runit/shutdown.d/06\-vm.sh
+the box's power off presses each VM's power button, and stops each
+container, first
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa .yaml
+the container, 0644
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name
+its wrapper: root's, its group the range's first gid, 0710, so no
+other host user reaches the root
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa /root
+its root, its range's
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa /disk
+its disk limit, bytes, root's, 0644; a user's in their
+.Pa roots/ Ns Ar name
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa /hostnics
+root's: the host sets its NICs, its own dhcpcd taken off once, or
+never on
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa /resolv.conf
+.Li lan0 Ns 's
+.Li dhcp
+resolver, root's, 0644: the lease's name servers, written by the host's
+DHCP client, bound read-only over the root's
+.Pa /etc/resolv.conf
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa .pass
+its password, root's, 0600
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa .pkgnet
+.Fl P Ns 's
+mark, root's: its one run on the host's network, which that run takes
+.It Pa /var/lib/scrotwmos/ct/.new.\& Ns Ar name
+a create or clone not yet done, root's, 0700:
+.Cm ct rm
+takes it and its range
+.It Pa /var/lib/scrotwmos/ct/ Ns Ar name Ns Pa /root/etc/swmseed
+its seed, its range root's, 0400
+.It Pa /var/lib/scrotwmos/ct/images/ Ns Ar image
+an image, never changed;
+.Pa images
+root's alone, 0700; beside it
+.Pa .log
+and
+.Pa .sha256 ,
+its sum when it was built, 0444
+.It Pa /usr/lib/scrotwmos/ct/recipes/sizes/ Ns Ar size Ns Pa .yaml
+.Cm ct create Ns 's sizes:
+.Li small , medium , large
+.It Pa /etc/scrotwmos/ct/recipes/sizes/ Ns Ar size Ns Pa .yaml
+your own sizes, read first
+.It Pa /etc/sv/ct\- Ns Ar name , /var/service/ct\- Ns Ar name
+its runit service:
+.Pa run , finish ,
+.Pa log/run ;
+and its link
+.It Pa /run/ct/ Ns Ar name Ns Pa .sv , /var/service/ct\- Ns Ar name Ns Pa .temp
+a temporary container's service and its link
+.It Pa /run/ct/ Ns Ar name
+the container's run uid's, 0700:
+.Pa pid ,
+.Pa console ,
+.Pa killed
+when its last stop needed the kill, and
+.Pa lease ,
+.Li lan0 Ns 's
+.Li dhcp
+address while it holds one
+.It Pa /var/log/ct\- Ns Ar name , /var/log/ct\- Ns Ar name Ns Pa .temp
+its service's log, svlogd's, and a temporary run's
+.It Pa /sys/fs/cgroup/scrotwmos\-ct/ Ns Ar name
+its cgroup: its limits, root's;
+.Pa ct ,
+the container's;
+.Pa keeper ,
+.Li lan0 Ns 's
+.Li dhcp
+DHCP keeper and engine, killed at the run's end
+.It Pa /var/lib/scrotwmos/ct\-users/ Ns Ar user Ns Pa .yaml
+an allowed user's record, root's, 0644:
+.Cm ct allow Ns 's
+uid, limits and grants, the host ports of
+.Fl f
+and the
+.Li lan0
+addresses or
+.Li dhcp
+of
+.Fl l
+.It Pa /var/lib/scrotwmos/ct\-users/ Ns Ar user
+their place, root's, 0711:
+.Pa roots/ ,
+root's, 0711, each
+.Ar name
+in it a container's wrapper, root's, its group the range's first gid,
+0710, and in the wrapper
+.Pa root ,
+the container's root, its range's;
+.Pa ct/ ,
+the user's: their containers' YAMLs, seeds, passwords and services
+.It Pa /etc/sv/runsvdir\- Ns Ar user
+their containers' runsvdir, root's service, run as them; at each boot
+it lays their cgroup and
+.Pa /run/ct\-users/ Ns Ar user
+.It Pa /run/ct\-users/ Ns Ar user
+the user's run directory: each container's pid and console
+.It Pa /etc/sv/ctplace , /run/ct\-place.sock
+the place helper's service and socket, root's: a user's create's copy
+and shift
+.It Pa /sys/fs/cgroup/scrotwmos\-ct\-users/ Ns Ar uid
+an allowed user's cgroup, by uid: their limits, root's; below it,
+delegated to them, each container's
+.It Pa /var/lib/scrotwmos/ct\-users\-net/ Ns Ar user Ns Pa / Ns Ar name Ns Pa .yaml
+vmnat's record of a user's container with NICs, root's;
+.Pa ct\-users\-net
+is 0711 and
+.Ar user Ns Pa /
+0750, its group the user's own (a user with none: 0700): its
+.Li nic
+lines whole, each its MAC and its address or
+.Li dhcp ,
+and its forwards
+.It Pa /run/ct\-nat.sock
+vmnat's socket for users' containers, root's, 0666: their NICs and
+forwards
+.It Pa /run/ct\-users\-net/ Ns Ar user Ns Pa / Ns Ar name Ns Pa .lease
+a user's
+.Li lan0 Ns 's
+.Li dhcp
+lease,
+.Ar addr Ns / Ns Ar bits ,
+vmnat's, learned on the host's side; gone at a boot
+.It Pa /sys/fs/cgroup/scrotwmos\-ct\-keepers/ Ns Ar user Ns Li \&. Ns Ar name
+a user's
+.Li lan0 Ns 's
+.Li dhcp
+DHCP keeper's cgroup, root's
+.It Pa /etc/subuid , /etc/subgid
+a
+.Li \-ct\&: Ns Ar start Ns Li :65536
+line and a
+.Li \-ct\- Ns Ar name Ns Li \&: Ns Ar start Ns Li :65536
+line each container, a
+.Li \-vm\- Ns Ar name Ns Li \&: Ns Ar start Ns Li :65536
+line each VM
+.It Pa /etc/qemu/bridge.conf
+without
+.Li "allow lan0"
+or
+.Li "allow vmnat0" :
+no user's tap in any bridge by qemu\-bridge\-helper; the file's
+other lines kept
+.It Pa /etc/sv/dhcpcd/lan0
+the wired uplink's MAC: the NIC that goes in
+.Li lan0 ,
+and the mark that
+.Li lan0
+is laid
+.It Pa /etc/sv/dhcpcd/conf
+dhcpcd's flags: it makes
+.Li lan0
+and keeps dhcpcd off the NIC in it, the VMs' taps, the containers'
+veths,
+.Li vmfull0 , vmguest0 , vmisolated0
+and the sessions' links, lan0 or none: a user's own tap,
+an OpenVPN
+.Li tap0 ,
+gets no dhcpcd either
+.It Pa /etc/sv/lan0\-link
+the service
+.Cm lan0\-link
+.It Pa /etc/sv/vmnat
+the service
+.Cm vmnat :
+the guests' bridges
+.Li vmfull0 , vmguest0 , vmisolated0
+and their rules, laid and watched
+.It Pa /var/log/vmnat
+its log
+.It Pa /etc/passwd
+the
+.Li vm
+user: a system user, home
+.Pa /var/lib/scrotwmos/vm ,
+shell
+.Pa /sbin/nologin ,
+in
+.Li kvm
+.It Pa /etc/subuid , /etc/subgid
+byol: the build range
+.Li scrotwmos\-build ,
+the ids
+.Cm vm image build
+runs as
+.El
+.Sh EXIT STATUS
+.Cm install
+exits 0 when installed, 1 when it failed after it wrote the disk, 2 on
+a bad command line, and 3 when it refused before it wrote anything.
+.Cm update
+and
+.Cm update\-boot
+exit 3 when they refused before writing anything, with nothing left
+open: a prompt gave nothing (Ctrl\-C, Ctrl\-D), a password refused, a
+keys.wrap that does not parse, or, on dom0, an older release.
+A keys.wrap from before the TOTP mark, or one cut short, says
+.Dq keys.wrap: no TOTP mark: older install, or cut; reinstall .
+.Cm session
+and
+.Cm world
+exit 3 when any of their questions gave nothing; they wrote nothing.
+The other commands exit 0 on success, 2 on a bad command line, and
+another value on failure.
+.Sh EXAMPLES
+On the install stick, open swmdata once, by any world's credentials,
+for
+.Cm open
+and the others that need it
+.Pq Cm unlock :
+.Bd -literal -offset indent
+# swmtool unlock alice
+.Ed
+.Pp
+Update to the release on the stick, from a mirror on your own network,
+or back to an older release:
+.Bd -literal -offset indent
+# swmtool update
+# swmtool update --repo https://example.org/current
+# swmtool update --force /mnt/usb/dom0.signed
+.Ed
+.Pp
+Install packages into alice's world, and chromium into its VM session
+.Li vm :
+.Bd -literal -offset indent
+# swmtool add alice htop mpv
+# swmtool add --session vm alice chromium
+.Ed
+.Pp
+Put back a file from the home as it was three points ago:
+.Bd -literal -offset indent
+# swmtool points alice
+   1  Wed 2026-10-28 14:00 CET  (0 h ago)
+   2  Wed 2026-10-28 13:00 CET  (1 h ago)
+   3  Wed 2026-10-28 12:00 CET  (2 h ago)
+# swmtool open --rw --point 3 alice
+# cp -p /mnt/alice/point/notes.txt /mnt/alice/home/
+# swmtool close alice
+.Ed
+.Pp
+Back up alice's home to a USB disk, then, on any box, read a file back
+from its copy of 09:00 UTC:
+.Bd -literal -offset indent
+# swmtool place init alice /dev/sdb backups
+# swmtool place list /dev/sdb backups alice
+# swmtool place open 20261025T09Z /dev/sdb backups alice
+# cp -p /mnt/alice/place/notes.txt /root/
+# swmtool close alice
+.Ed
+.Pp
+A network place in rescue: ttvm's NIC on a tap, up and on a bridge, the
+bridge its gateway.
+swmtool makes no route or firewall rule: forward and masquerade from the
+bridge to the server yourself.
+.Bd -literal -offset indent
+# ip link add br0 type bridge
+# ip addr add 100.64.0.1/24 dev br0
+# ip link set br0 up
+# ip tuntap add tap0 mode tap
+# ip link set tap0 master br0 up
+# swmtool place init --tap tap0 \e
+    --ip 100.64.0.2::100.64.0.1:255.255.255.0:::off \e
+    alice nfs:192.0.2.5:/backup backups
+.Ed
+.Pp
+A dead box.
+It needs the world's place and the world's password, or the recovery
+phrase when the password is lost.
+While the box lives, F6 shows each session's images and when each was
+last backed up.
+An image shown as
+.Ql never
+or
+.Ql NOT enabled
+has no backup and comes back empty.
+.Bl -enum
+.It
+Install a new box with a world of the same name and the same usernames.
+Add slot B and a share if the dead box had them.
+The password may be new.
+.It
+Boot its rescue world, not the world.
+Plug in the place's USB disk.
+Admit it in F7.
+.It
+Make the world the dead box's again with
+.Cm place world .
+It names each image and the restore that brings it back.
+.It
+Restore each image from an hour that
+.Cm place list
+shows.
+Add
+.Fl \-root
+for a root or VM disk.
+If the password is new, add
+.Fl \-phrase
+to each command.
+Then type the phrase.
+.It
+Boot the world.
+Its homes are the copies'.
+New copies go to the same place.
+In F9 and F5, approve each GPU and network card that the install did
+not approve.
+.El
+.Bd -literal -offset indent
+# swmtool place world /dev/sdb backups alice
+# swmtool place list /dev/sdb backups alice
+# swmtool place restore --session alice 20261025T09Z /dev/sdb backups alice
+.Ed
+.Pp
+To copy back only some files instead, open the new world's home with
+.Fl \-rw
+and the copy beside it, as above.
+A new world of another name opens under its own name, and the copy
+under the old one, at
+.Pa /mnt/ Ns Ar old Ns Pa /place .
+.Pp
+byol: a first VM.
+Build a Void image, make a small VM over it, start it, read its
+password, log in on its console, and start it with the box from now on.
+The image is named for the day it was built:
+.Bd -literal -offset indent
+# swmtool vm image build void
+# swmtool vm image list
+# swmtool vm create web void-20261115 small
+# swmtool vm start web
+# swmtool vm pass web
+# swmtool vm console web
+# swmtool vm enable web
+.Ed
+.Pp
+On a box with
+.Li lan0 ,
+.Cm vm create
+writes this YAML, its first line the command as a comment; the MAC
+comes from the name, so it never changes:
+.Bd -literal -offset indent
+# cat /var/lib/scrotwmos/vm/web.yaml
+# swmtool vm create web void-20261115 small
+machine: q35,accel=kvm
+cpu: host
+display: none
+device:
+  - virtio-rng-pci
+smp: 1
+m: 1G
+version: 1
+image: void-20261115
+drive:
+  - file=/var/lib/scrotwmos/vm/web.qcow2,format=qcow2,if=virtio
+  - file=/var/lib/scrotwmos/vm/web.seed.img,format=raw,if=virtio,readonly=on
+nic:
+  - lan0,mac=52:54:00:4b:5e:57,dhcp
+.Ed
+.Pp
+A Fedora VM and an OpenBSD VM, the second with a 30G disk:
+.Bd -literal -offset indent
+# swmtool vm image build fedora-45
+# swmtool vm create db fedora-45 medium
+# swmtool vm image build openbsd-8.0
+# swmtool vm create fw openbsd-8.0 small -s 30G
+.Ed
+.Pp
+A VM moved over from another box, on
+.Li lan0
+with the MAC it had there, so the LAN's DHCP server gives it the same
+address.
+A relative path is in
+.Pa /var/lib/scrotwmos/vm .
+Its disk must be the VM's own uid's.
+The first start gives the VM its ids: its
+.Li \-vm\-mail
+line of
+.Pa /etc/subuid .
+That start fails: qemu cannot read the disk.
+Give the disk to the ids.
+runit starts qemu again, and qemu opens the disk:
+.Bd -literal -offset indent
+# cat /var/lib/scrotwmos/vm/mail.yaml
+machine: q35,accel=kvm
+cpu: host
+m: 2G
+smp: 2
+display: none
+drive: file=mail.qcow2,if=virtio,format=qcow2
+nic: lan0,mac=52:54:00:12:34:01,dhcp
+# swmtool vm start mail
+# u=$(awk -F: '$1 == "-vm-mail" { print $2 }' /etc/subuid)
+# chown $u:$u /var/lib/scrotwmos/vm/mail.qcow2
+# chmod 600 /var/lib/scrotwmos/vm/mail.qcow2
+.Ed
+.Pp
+The same VM on qemu's user net, with no
+.Li lan0
+or off the LAN, its ssh on the box's port 2222 alone, reached from the
+box; no
+.Li nic
+line says a
+.Li hostfwd ,
+so these are qemu's own words, with an id not the tool's
+.Pq Li n Ns Ar digits ,
+and
+.Cm vm list Fl v
+says
+.Li "nic: qemu words" :
+.Bd -literal -offset indent
+netdev: user,id=hf0,hostfwd=tcp:127.0.0.1:2222-:22
+device: virtio-net-pci,netdev=hf0
+$ ssh -p 2222 alice@127.0.0.1
+.Ed
+.Pp
+Copy a stopped VM whole, then remove the copy but keep its disk:
+.Bd -literal -offset indent
+# swmtool vm stop web
+# swmtool vm clone web web2
+web2: cloned, web, 52:54:00:14:6d:31
+# swmtool vm rm web2 -k
+web2: removed, disk kept
+.Ed
+.Pp
+A temporary VM for a dirty task: its writes are gone when it stops.
+.Bd -literal -offset indent
+# swmtool vm start --temp web
+web: up, temp, pid 3190
+.Ed
+.Pp
+Watch the VMs: once, then live, a second apart:
+.Bd -literal -offset indent
+# swmtool vm list
+name             state pid      uptime  boot mac               ip
+db               up    2817     3h4m    on   52:54:00:7b:dc:25 192.0.2.50
+fw               down  -        -       off  52:54:00:07:f7:ab -
+web              temp  3190     45s     on   52:54:00:4b:5e:57 192.0.2.51
+# swmtool vm top
+name state  cpu%  rss  read/s write/s rx/s tx/s uptime
+db   up      2.1 3.9G    120K    340K 1.5K 900B 3h4m
+fw   down      -    -       -       -    -    - -
+web  temp    0.3 1.0G      0B     12K   0B   0B 45s
+.Ed
+.Pp
+Stop a VM and keep it from starting with the box:
+.Bd -literal -offset indent
+# swmtool vm stop web
+# swmtool vm disable web
+.Ed
+.Pp
+A container on
+.Li vmfull0
+with nginx: made, started and reached from the host, whose address is
+192.0.2.10; then from the LAN, through a forward of the host's port
+8080; then by ssh through the host:
+.Bd -literal -offset indent
+# swmtool ct image build void
+# swmtool ct image list
+name                             size  date       sum
+void-20261117                    -     2026-11-17 yes
+# swmtool ct create web void-20261117 small -n vmfull0 -P nginx
+web: created, void-20261117, small, range 1073741824, net vmfull0, 10.83.87.2/24
+web: packages, on the host's network
+web: up, pid 18060
+[*] Updating repository ...
+nginx-1.30.6_1: installed successfully.
+service nginx: on
+web: stop
+web: down
+# swmtool ct start web
+web: up, pid 18384
+$ curl http://10.83.87.2/
+# swmtool ct port web add tcp:8080:80
+web: forward tcp:8080:80 added
+$ curl http://192.0.2.10:8080/
+$ ssh -J 192.0.2.10 alice@10.83.87.2
+.Ed
+.Pp
+Edit a file in it, as its root, on this terminal:
+.Bd -literal -offset indent
+# swmtool ct exec web vi /etc/nginx/nginx.conf
+# swmtool ct exec web sv restart /etc/runit/runsvdir/default/nginx
+.Ed
+.Pp
+Log in on its console, as the user its seed made, with its password;
+Ctrl\-] leaves:
+.Bd -literal -offset indent
+# swmtool ct pass web
+# swmtool ct console web
+
+web login: alice
+Password:
+.Ed
+.Pp
+Watch it, a second apart:
+.Bd -literal -offset indent
+# swmtool ct top
+name state  cpu%  mem  read/s write/s rx/s tx/s uptime
+web  up      0.3 8.1M      0B     12K  42B   0B 9s
+.Ed
+.Pp
+The same container, run once as a temporary one: its writes are gone
+when it stops.
+.Bd -literal -offset indent
+# swmtool ct stop web
+web: stop
+web: down
+# swmtool ct start --temp web
+web: up, temp, pid 3311
+# swmtool ct list -v
+name             state pid      uptime  boot net    lan0               range  stop ip                              forward
+web              temp  3311     12s     off  vmfull0 -                  1073741824 -    10.83.87.2                      tcp:8080:80
+.Ed
+.Pp
+A user's own containers: root allows alice once, with limits all her
+containers share and one host port for her forwards; she makes,
+starts and uses hers; root sees them beside its own, then denies her.
+.Bd -literal -offset indent
+# swmtool ct allow alice \-m 4G \-p 2000 \-f 8081
+alice: allowed, uid 1001, memory limited, pids limited, 1 port, 0 lan0s
+$ swmtool ct create box void\-20261118 small \-n vmfull0
+box: created, void\-20261118, small, range 1073807360, net vmfull0
+$ swmtool ct start box
+box: up, pid 4410
+$ swmtool ct exec box id \-u
+0
+$ swmtool ct port box add tcp:8081:80
+box: forward tcp:8081:80 added
+# swmtool ct list \-a
+name             owner            state pid      uptime  boot
+web              root             up    3311     2m      on
+box              alice            up    4410     5s      ?
+# swmtool ct deny alice \-f
+alice: denied, 1 range retired
+.Ed
+.Sh SEE ALSO
+.Xr scrotwmos.conf 5 ,
+.Xr swmtool-answer 5 ,
+.Xr scrotwmos 7 ,
+.Xr scrotwmos-byol 7 ,
+.Xr swm-tt 8 ,
+.Xr swm-vmm 8 ,
+.Xr swmstub 8 ,
+.Xr ttd 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

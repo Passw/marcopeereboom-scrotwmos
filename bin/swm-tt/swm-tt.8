@@ -1,0 +1,152 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 20 2026 $
+.Dt SWM-TT 8
+.Os
+.Sh NAME
+.Nm swm-tt
+.Nd time travel's virtual machine's first process
+.Sh SYNOPSIS
+.Nm swm-tt
+.Sh DESCRIPTION
+.Nm
+is
+.Pa /init
+of ttvm, and the only program in its initramfs.
+On dom0, the root monitor starts ttvm to make a place, to write a copy
+of a world to its backup place, and to scrub the copies there.
+.Xr swmtool 8
+starts it to make, list, open, and restore from a place.
+The host is the program that starts ttvm.
+.Nm
+mounts the place's file system in the VM, never on the host.
+A byol runs no ttvm:
+.Xr ttd 8 ,
+.Xr tt 8 ,
+and a restore from a place by
+.Cm swmtool install
+serve the same commands from a child process on the metal, not
+from
+.Nm .
+Nobody runs
+.Nm
+by hand: it must be process 1, and it powers the VM off when it
+is done.
+.Pp
+.Nm
+mounts
+.Pa /dev
+and
+.Pa /sys ,
+opens the bus on the lowest-numbered virtio console port, and serves
+the host's commands one at a time.
+When the host says it is done, when the bus closes, or when a record's
+header is bad, it syncs, unmounts the place, and powers off.
+.Pp
+The VM's disks come from
+.Xr swm-vmm 8 :
+the place's disk read-write, and the point to copy from read-only.
+.Nm
+tells them apart by
+.Pa /sys/block/vd*/ro .
+.Pp
+A USB place is the file system on the place's disk, or on one of its
+partitions, whose UUID the host names; with no UUID, the one file system
+on it.
+.Nm
+finds only XFS, ext4, and btrfs.
+A network place is reached through the VM's network device: NFS 4.2,
+soft, or SMB 3.1.1, at an IP address.
+.Nm
+wipes the SMB password after the mount.
+It mounts the place at
+.Pa /place
+with nosuid, nodev, and noexec.
+It opens the place's directory below the mount, follows no symbolic
+link, and does not leave the mount.
+.Ss Commands
+The host sends one command and reads one reply before it sends the next.
+While a command runs,
+.Nm
+sends a progress record each second.
+The host trusts no byte of a reply.
+.Pp
+.Bl -tag -width "PUBLISHXX" -compact
+.It MOUNT
+Mount the place, and on the host's word make its directory first, or only
+the last directory of its path.
+Unless the host asks for read-only, also check that the place's file system
+keeps sparse files, punches holes, finds data with
+.Dv SEEK_DATA ,
+and makes hard links, and refuse it if not; take the lock; remove
+its own half-written files, and each half of a copy whose other
+half is gone.
+.It GET , PUT
+Read or write a small file of the place.
+.It LIST
+List the place.
+.It UNLINK
+Remove names.
+.It COPY
+Copy the point into a new copy and its manifest, as files that are not
+yet published.
+Refused when it would leave less free space than the smaller of 5% of the
+place and 64 GiB.
+.It READ
+Read a range of a file back from the place, with
+.Dv O_DIRECT
+when the range is aligned to 512 bytes; a place without
+.Dv O_DIRECT
+then fails the read.
+.It PUBLISH
+Give a copy that COPY wrote its name.
+Refused, and the copy's files removed, when the lock is lost or a
+copy appeared that was not there at MOUNT.
+.It DONE
+Sync, reply, and power off.
+.El
+.Pp
+A place mounted read-only takes no PUT, UNLINK, COPY, or PUBLISH.
+A name is at most 79 bytes of
+.Li [0-9a-z.] ,
+and does not start with a dot.
+A copy's name is 32 hex digits; its manifest has the same name followed by
+.Pa .m .
+.Sh FILES
+.Bl -tag -width "/placeXX" -compact
+.It Pa /place
+where the place is mounted
+.El
+.Pp
+In the place's directory:
+.Bl -tag -width "*.partXX" -compact
+.It Pa lock
+held with an open file description lock by the one writer
+.It Pa *.part
+files not yet published
+.El
+.Sh EXIT STATUS
+.Nm
+does not exit.
+It powers the VM off; the host reads a power-off before a reply as a
+failure.
+.Sh SEE ALSO
+.Xr scrotwmos 7 ,
+.Xr swm-vmm 8 ,
+.Xr swmtool 8 ,
+.Xr tt 8 ,
+.Xr ttd 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us

@@ -1,0 +1,199 @@
+.\" Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: October 9 2026 $
+.Dt SCROTWMD 8
+.Os
+.Sh NAME
+.Nm scrotwmd
+.Nd scrotwmos session display server
+.Sh SYNOPSIS
+.Nm scrotwmd
+.Op Fl f Ar fd | Fl s Ar socket | Fl g
+.Sh DESCRIPTION
+.Nm
+is the display server inside a session.
+The programs of a container or a virtual machine talk Wayland to
+.Nm ,
+which has no screen of its own.
+It ships their windows to the host compositor,
+.Xr swm-wl 1 ,
+and takes their keyboard and pointer input back, over the bus.
+It tells the host when a program's menu opens and closes.
+A press outside the session's windows then closes the menu.
+For X11 programs, it starts
+.Pa /usr/bin/xwayland-satellite
+when the image has it.
+Without it, X11 programs fail.
+.Pp
+The root monitor starts
+.Nm
+for each container session, and the guest starts it in a VM.
+Nobody runs it by hand.
+In a virtual machine built from the scrotwmos initramfs,
+.Nm
+is also the guest's first process: it mounts the guest's disk, makes
+the session user's home, and runs itself again with
+.Fl g .
+The second copy, still root, maps the VMM's pixel window and opens the
+bus on the console port, then drops to the session user.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl f Ar fd
+The bus, already connected, on descriptor
+.Ar fd .
+Every host-side launcher passes it.
+.It Fl g
+Run as a virtual machine's guest, with the bus on the guest's console
+port.
+.It Fl s Ar socket
+Listen for the bus on the unix socket
+.Ar socket ,
+for tests.
+.El
+.Pp
+With none of
+.Fl f ,
+.Fl g ,
+or
+.Fl s ,
+.Nm
+listens on
+.Pa /tmp/scrotwmd.sock .
+.Nm
+serves one bus connection.
+When it listens, it accepts one connection, closes the socket, and
+removes it at exit.
+When the bus closes,
+.Nm
+shuts down as on
+.Dv SIGTERM
+and exits 0.
+.Ss Rendering
+.Nm
+composites the windows into one frame.
+It builds a frame only when something on screen changed or a program
+asked for one.
+It builds none while every window is hidden.
+With a GPU render node in
+.Pa /dev/dri ,
+it draws with the GPU (OpenGL ES 2), else with the CPU (pixman).
+Its log says which and why, for example
+.Dq renderer gles2 (i915)
+or
+.Dq renderer pixman (no render node) .
+.Pp
+The log also says how frames reach the host compositor.
+When the host draws with the same GPU and offers it, each frame goes
+over in the GPU's own memory, with no copy:
+.Dq frames as dma-bufs .
+In a VM, the log says what a frame waits on, for example
+.Dq a frame waits on its native fence (native context) .
+Otherwise, with the GPU, each frame is read back into the host
+compositor's memory, and the log says why, for example
+.Dq frames copied (dom0 offers no modifier) .
+.Pp
+When the GPU is lost,
+.Nm
+builds the renderer again.
+After the third loss, it builds no more frames.
+.Sh ENVIRONMENT
+.Nm
+creates its own Wayland socket and gives its name to the programs it
+starts in
+.Ev WAYLAND_DISPLAY .
+They also get
+.Ev DISPLAY
+when its X server runs,
+.Ev XDG_RUNTIME_DIR
+as
+.Nm
+has it or else
+.Pa /tmp ,
+.Ev XDG_ACTIVATION_TOKEN
+when it made one, and
+.Ev CHROME_FLAGS
+from
+.Pa /etc/scrotwmos/chromium-flags
+when that file is valid.
+In a VM whose GPU path is Venus, they also get
+.Ev MESA_LOADER_DRIVER_OVERRIDE Ns = Ns Li zink .
+.Pp
+Of the rest of its environment, only a fixed list passes:
+.Ev PATH ,
+.Ev HOME ,
+.Ev USER ,
+.Ev SHELL ,
+.Ev TERM ,
+the locale, the D-Bus address,
+.Ev SWM_DM_TAG ,
+and a few GTK, Qt, and Mesa settings.
+.Ev LD_PRELOAD
+and the other loader variables never pass.
+Outside a guest, a
+.Ev HOME
+or
+.Ev USER
+it lacks comes from the password file.
+.Sh FILES
+.Bl -tag -width "/usr/bin/xwayland-satelliteXX" -compact
+.It Pa /etc/scrotwmos/chromium-flags
+Chromium's flags, given to each program as
+.Ev CHROME_FLAGS :
+one line of at most 256 bytes, words separated by single spaces, each
+.Li --name
+or
+.Li --name=value ,
+the name of lowercase letters, digits, and hyphens, the value of digits
+and dots.
+A file of any other form gives no flags, and the log says so once.
+.It Pa /tmp/scrotwmd.sock
+the bus socket with no option
+.It Pa /usr/bin/xwayland-satellite
+the X server for X11 programs
+.El
+.Sh SIGNALS
+.Bl -tag -width "SIGTERMXX" -compact
+.It Dv SIGINT , SIGTERM
+Shut down, as on the bus's shutdown: each window is asked to close,
+then the programs it started get
+.Dv SIGHUP ,
+then
+.Dv SIGTERM ,
+then
+.Dv SIGKILL ,
+12 seconds at most, the display up until they are gone.
+Chromium's browser, Wayland or X11, gets
+.Dv SIGHUP
+first, not a close to each window, so it saves every window.
+An X11 Chromium's windows are asked to close once it is gone.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Pp
+As a guest's first process, it does not exit.
+When its
+.Fl g
+copy exits 0, it powers the guest off.
+When that copy ends any other way, it reboots the guest.
+.Sh SEE ALSO
+.Xr scrotwmctl 1 ,
+.Xr swm-wl 1 ,
+.Xr scrotwmos.conf 5 ,
+.Xr scrotwmos 7 ,
+.Xr swm-vmm 8 ,
+.Xr vmm-gfx 8
+.Sh AUTHORS
+.An Marco Peereboom Aq Mt marco@peereboom.us
