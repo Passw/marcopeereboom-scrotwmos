@@ -206,6 +206,7 @@ static pid_t
 peer(int fd[2], const char *say, const char *flood, useconds_t gap)
 {
 	pid_t	pid;
+	char	c;
 
 	if ((pid = fork()) != 0)
 		return (pid);
@@ -216,6 +217,12 @@ peer(int fd[2], const char *say, const char *flood, useconds_t gap)
 	while (flood != NULL && write(fd[1], flood, strlen(flood)) >= 0)
 		if (gap > 0)
 			(void)usleep(gap);
+	/*
+	 * Up until the socket is gone, as qemu is: a peer gone first fails
+	 * the command's send, and the reply is never read.
+	 */
+	while (read(fd[1], &c, 1) > 0)
+		;
 	_exit(0);
 }
 
