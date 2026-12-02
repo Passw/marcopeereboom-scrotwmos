@@ -265,7 +265,7 @@ check-root.needs = libswm libbus libsession libcompat libkeys agent \
 # make guestrd's initramfs carry it as /init.
 agent: $(BUILDDIR)/agent/scrotwmd
 
-# --- the kernels (doc/building.md) -----------------------------------------
+# --- the kernels -----------------------------------------------------------
 #
 # A kernel flavor, signed and indexed, each step a target of its own: the
 # source pinned in kernel/upstream, fetched once and held to its sha256;
@@ -865,7 +865,7 @@ KPIN_TEST = kernel: the TEST kernel key, whose secret is public: for testing
 KERNEL_NOKEY = kernel: no kernel key: RELEASE_KEY=test for the TEST keys, \
     or RELEASE_KEY=<key directory>
 
-# The signer (doc/building.md, "A signer").  SCROTWMOS_SIGNER empty:
+# The signer.  SCROTWMOS_SIGNER empty:
 # the build signs here, with KERNEL_SEC, RELEASE_SEC and INSTALLER_SEC.
 # Else it is a command that signs elsewhere, run as
 #     $(SCROTWMOS_SIGNER) signify kernel|installer [-e] < message > sig
@@ -1212,7 +1212,7 @@ check-stub.needs = $(TEST_STUBS) libkeys libsession libcompat
 check-hostboot.needs = $(TEST_STUBS) libkeys libsession libcompat \
     $(filter kernel-host,$(RUN_GOALS))
 
-# --- the musl dom0 (doc/building.md, "Build") -------------------------------
+# --- the musl dom0 ---------------------------------------------------------
 #
 # The dom0 is musl.  Its build root is a Void musl chroot in MUSLROOT, with
 # the toolchain, and in it the static wlroots/libinput prefix mk/agent.mk
@@ -1552,7 +1552,7 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk mk/cc.mk mk/jobs.mk \
 musl-root: $(MUSL_PREFIX_DONE)
 root-prefix-gone:
 
-# --- the glibc build root -------------------------------------------------
+# --- the glibc build root --------------------------------------------------
 #
 # The guest's native-context Mesa, the overlay, is a dynamic glibc build
 # for the programs of a VM's root, used only inside VMs: dom0 never loads
@@ -2634,7 +2634,7 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap mk/dom0-payload.mk \
 $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
     $(KOUT)/dom0.devnodes
 
-# --- the install media (doc/building.md, "Build") ----------------------------
+# --- the install media -----------------------------------------------------
 #
 # The live installer the media boots, each part made again only from what
 # changed: a glibc Void tree (the packages below, from MIRROR), remade when
@@ -2692,7 +2692,7 @@ LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 	lspci mandoc wpa_supplicant wpa_cli pgrep pkill nl readlink \
 	mount umount mkdir qrencode loadkeys gzip
 
-# The appliance from this tree (doc/building.md), one graph: the install
+# The appliance from this tree, one graph: the install
 # media, from the live tree, the release and swmtool it stages; the
 # release from the scrotwmos package, the kernels and the worlds' repo;
 # the package from the static dom0 binaries.  sudo -n: the media build
@@ -2900,11 +2900,11 @@ $(MEDIA_OUT).sha256: $(MEDIA_OUT)
 
 # The build host's tools, each by the sha256 of its file: an input of
 # the image, so an image and its manifest name the tools it was made
-# with, on any distribution.  The host supplies them (doc/building.md;
-# on Void, Makefile.void); a tool not on PATH stops the first make.
+# with, on any distribution.  The host supplies them (on Void,
+# Makefile.void); a tool not on PATH stops the first make.
 # Made again when a tool's file is newer, or when one is missing.  A
 # make started on objects of another host keeps them; an official build
-# starts from an empty BUILDDIR (doc/building.md, "Manifest").
+# starts from an empty BUILDDIR.
 HOST_TOOLS = make cc clang gcc ld objcopy objdump strip bison flex bc \
 	perl openssl curl signify xbps-install xbps-query xbps-rindex \
 	xbps-create cryptsetup mkfs.vfat mkfs.xfs sfdisk losetup cpio zstd \
@@ -2917,7 +2917,7 @@ $(HOST_MANIFEST): $(HOST_TOOL_FILES) $(if $(filter $(words \
 	@for t in $(HOST_TOOLS); do \
 		p=$$(command -v $$t) && f=$$(readlink -f "$$p") || { \
 		    echo "media: $$t: not on the build host" \
-		    "(doc/building.md)" >&2; exit 1; }; \
+		    "(Makefile.void)" >&2; exit 1; }; \
 		printf '%s %s\n' $$t "$$(sha256sum < "$$f" | cut -c1-64)"; \
 	done > $@.new || { rm -f $@.new; exit 1; }
 	@mv $@.new $@
@@ -2931,7 +2931,7 @@ manifest_whole = n=$$($(2)); [ "$$n" -gt 0 ] && \
 	{ echo "media: $(strip $(3)): not each of its packages with" \
 	"a digest" >&2; false; }
 
-# The media's manifest (doc/building.md, "Manifest"): what the image was
+# The media's manifest: what the image was
 # built from that the commit does not hold, so that a build is known
 # and can be made again.  The version, the commit and whether the tree
 # was clean; the Void mirror; the three public keys by sha256; the

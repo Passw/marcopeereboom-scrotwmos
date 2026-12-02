@@ -16,7 +16,7 @@
 
 # Makefile.void: the build host's packages on Void Linux (x86_64, glibc).
 # The tree's Makefiles install nothing: the host supplies the tools and
-# libraries doc/building.md lists.  On Void, as root:
+# libraries listed below.  On Void, as root:
 #
 #	make -f Makefile.void deps
 #

@@ -14,8 +14,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# signer.sh -- the signer a release's make calls as SCROTWMOS_SIGNER
-# (doc/building.md, "A signer"): it holds the secret keys, and the build
+# signer.sh -- the signer a release's make calls as SCROTWMOS_SIGNER:
+# it holds the secret keys, and the build
 # never does.  One request a run, on stdin and stdout:
 #
 #     signer.sh signify kernel|installer [-e] < message > signature
@@ -32,7 +32,7 @@
 # for: signify and SIGNER_SWMTOOL, a swmtool built once from a reviewed
 # commit with these keys' public halves.  It signs what it is sent: the
 # build checks each result, and a build that is not the owner's gets
-# anything signed (doc/building.md).
+# anything signed.
 #
 # SIGNER_KEYS: the directory of kernel.sec, release.sec, installer.sec and
 # their .pub (unlocked, for this signing alone).  SIGNER_SWMTOOL: that
