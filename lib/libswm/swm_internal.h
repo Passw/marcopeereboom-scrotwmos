@@ -226,11 +226,13 @@ struct swm_color {
 /*
  * Session class (the tier).  Default is an ordinary session with a
  * private disk; a template updates a shared image under the monitor's
- * one-writer lock.  The other tiers (pet, disposable, native) are not
- * implemented yet and are refused.
+ * one-writer lock; a disposable is a shape, started on demand for the
+ * session that lists it, once, and reaped.  The other tiers (pet,
+ * native) are not implemented yet and are refused.
  */
 #define SWM_SESSION_CLASS_NONE		0
 #define SWM_SESSION_CLASS_TEMPLATE	1
+#define SWM_SESSION_CLASS_DISPOSABLE	2
 
 /*
  * What a VM takes a held GPU for, session_gpu (match SESSION_GPU_* in
@@ -256,6 +258,7 @@ struct swm_color {
 #define SWM_SESSION_HOST_NAME	"host"
 #define SWM_SESSION_MOUNTS_MAX	32
 #define SWM_SESSION_ENV_MAX	32
+#define SWM_SESSION_SHAPES_MAX	8
 
 #define SWM_MOUNT_RO	1
 #define SWM_MOUNT_RW	2
@@ -313,6 +316,9 @@ struct swm_session {
 	int			 nmounts;
 	char			*envp[SWM_SESSION_ENV_MAX];
 	int			 nenvp;
+	char			*program;	/* a shape's job, a program[] name */
+	char			*shapes[SWM_SESSION_SHAPES_MAX];
+	int			 nshapes;	/* session_disposable lines */
 	uint64_t		 vm_ram;	/* session_ram bytes; 0 = VMM default */
 	int			 vm_vcpus;	/* session_vcpus; 0 = default */
 	/* Cgroup v2 resource caps; 0 = controller default (no limit). */
@@ -354,7 +360,9 @@ enum {
 	SWM_S_SESSION_GPU,
 	SWM_S_SESSION_RAM,
 	SWM_S_SESSION_VCPUS,
-	SWM_S_SESSION_JOBS
+	SWM_S_SESSION_JOBS,
+	SWM_S_SESSION_PROGRAM,
+	SWM_S_SESSION_DISPOSABLE
 };
 
 /* --- Spawn --------------------------------------------------------------- */

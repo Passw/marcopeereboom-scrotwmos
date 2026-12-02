@@ -476,10 +476,12 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				ss->sclass = SWM_SESSION_CLASS_NONE;
 			else if (strcasecmp(value, "template") == 0)
 				ss->sclass = SWM_SESSION_CLASS_TEMPLATE;
+			else if (strcasecmp(value, "disposable") == 0)
+				ss->sclass = SWM_SESSION_CLASS_DISPOSABLE;
 			else {
 				ALLOCSTR(emsg,
-				    "invalid class: %s (none|template; "
-				    "pet, disposable, native not yet)",
+				    "invalid class: %s (none|template|"
+				    "disposable; pet, native not yet)",
 				    value);
 				return (1);
 			}
@@ -534,6 +536,21 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 		case SWM_S_SESSION_MOUNT:
 			if (parse_session_mount(ss, value, emsg))
 				return (1);
+			break;
+		case SWM_S_SESSION_PROGRAM:
+			free(ss->program);
+			if ((ss->program = strdup(value)) == NULL)
+				err(1, "setconfsession: strdup program");
+			break;
+		case SWM_S_SESSION_DISPOSABLE:
+			if (ss->nshapes >= SWM_SESSION_SHAPES_MAX) {
+				ALLOCSTR(emsg, "too many shapes (max %d)",
+				    SWM_SESSION_SHAPES_MAX);
+				return (1);
+			}
+			if ((ss->shapes[ss->nshapes] = strdup(value)) == NULL)
+				err(1, "setconfsession: strdup shape");
+			ss->nshapes++;
 			break;
 		case SWM_S_SESSION_RAM:
 			if (parse_size(value, &ss->vm_ram)) {

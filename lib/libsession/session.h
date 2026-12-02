@@ -207,10 +207,13 @@ session_reach_net(int reach)
  * Session class (the tier).  Default is an ordinary session; a template
  * updates a shared disk image under the monitor's one-writer lock and a
  * crash-dirty marker.  Crosses the wire so the monitor, the authority,
- * decides.  The other tiers (pet, disposable, native) are not built yet.
+ * decides.  A disposable is started on demand and used once; its uid is
+ * the monitor's (SESSION_DISP_UID).  The other tiers (pet, native) are
+ * not built yet.
  */
 #define SESSION_CLASS_NONE	0
 #define SESSION_CLASS_TEMPLATE	1
+#define SESSION_CLASS_DISPOSABLE	2
 
 /*
  * What a VM takes a held GPU for (session_gpu): none, its desktop, or

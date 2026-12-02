@@ -632,6 +632,8 @@ int	session_bus_left(void);
 int	session_bus_count(void);
 void	session_bus_hurry(void);
 int	session_bus_launch(struct swm_session *ss);
+struct bus_session *session_bus_dispose(struct swm_session *,
+	    struct swm_session *);
 bool	wl_win_is_bus(struct wl_win *);
 void	send_surface_configure(struct bus_session *, struct wl_win *);
 void	bus_surface_teardown(struct wl_win *);

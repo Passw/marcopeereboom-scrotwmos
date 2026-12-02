@@ -2209,6 +2209,8 @@ struct config_option configopt[] = {
 	{ "session_resume",			setconfsession,		SWM_S_SESSION_RESUME },
 	{ "session_rootfs",			setconfsession,		SWM_S_SESSION_ROOTFS },
 	{ "session_share",			setconfsession,		SWM_S_SESSION_SHARE },
+	{ "session_program",			setconfsession,		SWM_S_SESSION_PROGRAM },
+	{ "session_disposable",			setconfsession,		SWM_S_SESSION_DISPOSABLE },
 	{ "session_swap_max",			setconfsession,		SWM_S_SESSION_SWAP_MAX },
 	{ "session_uid",			setconfsession,		SWM_S_SESSION_UID },
 	{ "share_dir",				setconfvalue,		SWM_S_SHARE_DIR },

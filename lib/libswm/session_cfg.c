@@ -279,6 +279,9 @@ session_cfg_cleanup(struct swm_screen *s)
 		}
 		for (i = 0; i < ss->nenvp; i++)
 			free(ss->envp[i]);
+		free(ss->program);
+		for (i = 0; i < ss->nshapes; i++)
+			free(ss->shapes[i]);
 		free(ss);
 	}
 	/* The default pointed into the list just freed. */
@@ -306,6 +309,12 @@ session_cfg_reload_reset(struct swm_screen *s)
 		ss->nenvp = 0;
 		/* The re-parse restores it; a reload that drops it revokes it. */
 		ss->jobs = 0;
+		/* No daemon holds these: the re-parse sets them again. */
+		for (i = 0; i < ss->nshapes; i++)
+			free(ss->shapes[i]);
+		ss->nshapes = 0;
+		free(ss->program);
+		ss->program = NULL;
 	}
 	/* The re-parse restores it; a reload that drops it clears it. */
 	s->session_default = NULL;

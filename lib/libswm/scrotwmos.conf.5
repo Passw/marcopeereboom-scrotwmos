@@ -1583,13 +1583,44 @@ gets the same GPU the same way, and its guest also makes NVIDIA's
 unified-memory device nodes, so CUDA programs run on it.
 .It Ic session_class Ns Bq Ar s
 .Li none
-(the default) or
-.Li template .
+(the default),
+.Li template ,
+or
+.Li disposable .
 A template must be a VM with a
 .Ic session_disk .
 It is the one updater of that shared disk.
 The disk is locked while it runs, and a template that does not power
 off cleanly leaves the disk marked dirty.
+A disposable is a shape: a VM that no workspace names, started on
+demand for a session that lists it in
+.Ic session_disposable ,
+used once, and ended.
+Its name is 20 bytes at most.
+It runs
+.Ic session_program ,
+takes no
+.Ic session_uid
+(the monitor gives each start its own),
+no
+.Ic session_gpu ,
+and no
+.Ic session_net
+but
+.Li none .
+It ends with its session, and a second after its last window closes.
+Its windows open on the workspace it was started from, in its session's
+border color.
+.It Ic session_program Ns Bq Ar s
+A disposable's job: the name of a
+.Ic program .
+.It Ic session_disposable Ns Bq Ar s
+A disposable this session may start, by name.
+Repeat it for more, up to 8.
+.Ic disposable ,
+bound to
+.Cm MOD+Shift+p ,
+starts the first.
 .It Ic session_resume Ns Bq Ar s
 Set to 1 for one start to accept a template's dirty disk.
 Only a template takes it.
@@ -2010,6 +2041,8 @@ resize_centered
 term
 .It Cm MOD+p
 menu
+.It Cm MOD+Shift+p
+disposable
 .It Cm MOD+Shift+q
 quit
 .It Cm MOD+q
@@ -2360,6 +2393,10 @@ Search for a workspace.
 Search the windows on this workspace.
 .It Cm spawn_custom
 Start the program that the binding names.
+.It Cm disposable
+Start a disposable of this workspace's session: the first shape its
+.Ic session_disposable
+names.
 .It Cm panel_ Ns Ar n
 Open tab n.
 .It Cm poweroff

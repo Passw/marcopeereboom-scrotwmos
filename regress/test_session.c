@@ -4117,10 +4117,50 @@ test_template(void)
 	/* An unsupported class value is refused, not treated as none. */
 	default_config(&cfg);
 	cfg.kind = SESSION_KIND_VM;
-	cfg.sclass = SESSION_CLASS_TEMPLATE + 1;
+	cfg.sclass = SESSION_CLASS_DISPOSABLE + 1;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "unsupported") != NULL,
 	    "template: an unsupported class value is refused");
+
+	/* A disposable is a vm, and holds no GPU for the boot. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.sclass = SESSION_CLASS_DISPOSABLE;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "disposable") != NULL,
+	    "disposable: refused on a container");
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.sclass = SESSION_CLASS_DISPOSABLE;
+	cfg.gpu_use = SESSION_GPU_GRAPHICS;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "disposable") != NULL,
+	    "disposable: refused with a held GPU");
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.sclass = SESSION_CLASS_DISPOSABLE;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "disposable: a vm is taken");
+
+	/* A disposable's uid is the monitor's to give, to a disposable alone. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.session_uid = SESSION_DISP_UID(0);
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "disposable's") != NULL,
+	    "disposable: the first of its uids refused to a session");
+	cfg.session_uid = SESSION_DISP_UID(SESSION_DISP_UIDS - 1);
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "disposable: the last of its uids refused to a session");
+	cfg.session_uid = SESSION_DISP_UID_BASE - 1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "disposable: the uid below its range taken by a session");
+	cfg.sclass = SESSION_CLASS_DISPOSABLE;
+	cfg.session_uid = SESSION_DISP_UID(0);
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0 &&
+	    session_uid_ok(cfg.session_uid, "dsp-1", cfg.kind, NULL, 0,
+	    errbuf, sizeof(errbuf)) == 0,
+	    "disposable: a uid of its range taken, as the monitor gave it");
 
 	/* session_gpu: a VM's ask for the held GPU; nothing else's. */
 	default_config(&cfg);

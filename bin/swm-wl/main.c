@@ -3571,6 +3571,29 @@ session_spawn_bus(struct swm_session *cs)
 	return (bs);
 }
 
+/*
+ * Send sp to session bs, to run through its /bin/sh -c, landing on the
+ * workspace of sr: the words as one command line, each single-quoted
+ * (bus_spawn_cmd), so no metacharacter reaches the shell as one.
+ */
+static void
+spawn_bus(struct bus_session *bs, struct spawn_prog *sp, struct swm_region *sr)
+{
+	char	  cmd[BUS_SPAWN_CMD_MAX];
+	char	**real_args;
+	int	  argc, i;
+
+	argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
+	if (bus_spawn_cmd(cmd, argc, real_args) == 0)
+		bus_session_send_spawn(bs, cmd,
+		    (sr != NULL && sr->ws != NULL) ? sr->ws->idx : -1);
+	else
+		warnx("spawn: command too long");
+	for (i = 0; i < argc; i++)
+		free(real_args[i]);
+	free(real_args);
+}
+
 static void
 action_spawn_custom(const char *name)
 {
@@ -3683,22 +3706,7 @@ action_spawn_custom(const char *name)
 #endif
 	/* host session, or a daemonless stub: bs stays NULL, fork on host. */
 	if (bs != NULL) {
-		char	cmd[BUS_SPAWN_CMD_MAX];
-
-		/*
-		 * The words as one command line for the session daemon's
-		 * /bin/sh -c, each single-quoted (bus_spawn_cmd): no
-		 * metacharacter reaches the shell as one.
-		 */
-		argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
-		if (bus_spawn_cmd(cmd, argc, real_args) == 0)
-			bus_session_send_spawn(bs, cmd,
-			    (sr != NULL && sr->ws != NULL) ? sr->ws->idx : -1);
-		else
-			warnx("spawn_custom: command too long");
-		for (i = 0; i < argc; i++)
-			free(real_args[i]);
-		free(real_args);
+		spawn_bus(bs, sp, sr);
 		return;
 	}
 
@@ -3714,6 +3722,40 @@ host:
 	for (i = 0; i < argc; i++)
 		free(real_args[i]);
 	free(real_args);
+}
+
+/*
+ * A disposable for the focused workspace's session: a shape it lists,
+ * started for it, its program sent to it and its window on this
+ * workspace (session_bus_dispose).
+ */
+static void
+action_disposable(void)
+{
+	struct swm_region	*sr = wscr.base.r_focus;
+	struct swm_session	*cs, *shape;
+	struct spawn_prog	*sp;
+	struct bus_session	*bs;
+
+	if (sr == NULL || sr->ws == NULL ||
+	    (cs = ws_spawn_session(sr->ws)) == NULL || cs->nshapes == 0) {
+		warnx("disposable: this workspace's session starts none");
+		return;
+	}
+	/* XXX a menu of the shapes, for a session that lists more than one */
+	if ((shape = session_lookup(sr->ws->s, cs->shapes[0])) == NULL ||
+	    shape->sclass != SWM_SESSION_CLASS_DISPOSABLE ||
+	    (sp = spawn_find(shape->program)) == NULL) {
+		warnx("disposable: %s of session %s is not a disposable",
+		    cs->shapes[0], cs->name);
+		return;
+	}
+	if ((bs = session_bus_dispose(shape, cs)) == NULL) {
+		warnx("disposable: %s for session %s did not start",
+		    shape->name, cs->name);
+		return;
+	}
+	spawn_bus(bs, sp, sr);
 }
 
 static void
@@ -4573,6 +4615,7 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_RESTART:
 	case FN_RESTART_OF_DAY:		action_restart(); break;
 	case FN_SPAWN_CUSTOM:		action_spawn_custom(bp->spawn_name); break;
+	case FN_DISPOSABLE:		action_disposable(); break;
 	case FN_FOCUS:			action_focus_pointer(); break;
 	case FN_BUTTON2:		action_button2(); break;
 	case FN_NAME_WORKSPACE:	action_name_workspace(); break;

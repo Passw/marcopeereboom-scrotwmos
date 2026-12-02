@@ -791,14 +791,47 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 /* Monitor session tracking                                           */
 /* ------------------------------------------------------------------ */
 
+_Static_assert(SESSION_DISP_UIDS >= MONITOR_MAX_SESSIONS,
+    "a disposable uid for each slot");
+
+/*
+ * Is the slot taken: live, or still ending (its port, or its vmm-gfx,
+ * whose cgroup is under it).
+ */
+static int
+monitor_slot_held(const struct monitor_session *ms)
+{
+	return (ms->port.held || mon_gfx_holds(&ms->gfx, ms->active));
+}
+
+/*
+ * A uid for a disposable: the first of SESSION_DISP_UID's that no held
+ * slot has, else 0.
+ */
+static uid_t
+monitor_disp_uid(void)
+{
+	unsigned int	n;
+	int		i;
+
+	for (n = 0; n < SESSION_DISP_UIDS; n++) {
+		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+			if (monitor_slot_held(&msessions[i]) &&
+			    msessions[i].uid == SESSION_DISP_UID(n))
+				break;
+		if (i == MONITOR_MAX_SESSIONS)
+			return (SESSION_DISP_UID(n));
+	}
+	return (0);
+}
+
 static struct monitor_session *
 monitor_alloc_session(void)
 {
 	int	i;
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (!msessions[i].port.held && !mon_gfx_holds(&msessions[i].gfx,
-		    msessions[i].active)) {
+		if (!monitor_slot_held(&msessions[i])) {
 			/*
 			 * Belt and suspenders: every exit path already clears
 			 * have_dc/lock_fd/port, but zero the reused slot so a
@@ -8289,6 +8322,11 @@ handle_create(int ctl_fd)
 	 * identity, owning its own files.  session_run_uid decides;
 	 * session_uid_ok validates the number below, before any fork.
 	 */
+	if (cfg.sclass == SESSION_CLASS_DISPOSABLE &&
+	    (cfg.session_uid = monitor_disp_uid()) == 0) {
+		send_error(ctl_fd, "no disposable uid free");
+		goto out_free;
+	}
 	if (session_runs_as_own_uid(cfg.kind, cfg.session_uid)) {
 		cfg.run_uid = cfg.session_uid;
 		cfg.run_gid = cfg.session_uid;

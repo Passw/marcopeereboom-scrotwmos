@@ -43,8 +43,9 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
-# throttled write; vm_clip 5, the VM's clipboard.
-PLAN=136
+# throttled write; vm_clip 5, the VM's clipboard; vm_disposable 4, a
+# disposable of vm1.
+PLAN=140
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -58,6 +59,8 @@ PPM_REGION="$ROOT/build/regress/ppm_region"
 # before; fifty times the measure.
 VM_LOAD_EXEC_MS="${VM_LOAD_EXEC_MS:-500}"
 VM_LOAD_BPS="${VM_LOAD_BPS:-20971520}"
+# The first uid the monitor gives a disposable, SESSION_DISP_UID(0).
+DISP_UID=4294967262
 GRIM="$(command -v grim 2>/dev/null || true)"
 SHOTS="$ROOT/regress/screenshots"
 
@@ -197,7 +200,13 @@ sweep_dead "$ROOT/build/regress/swm-vm"
 VOLDIR=$(run_dir "$ROOT/build/regress/swm-vm")
 DISK="$VOLDIR/disk.img"
 DISK2="$VOLDIR/disk2.img"
+DISK3="$VOLDIR/disk3.img"
 SUDO_RAN=1
+make_volume "$ROOTFS" "$DISK3" 4G VOLUME_LANG="$VM_LANG" \
+    > "$WORKDIR/volume3.log" 2>&1 || {
+	sed 's/^/    /' "$WORKDIR/volume3.log"
+	exit 1
+}
 make_volume "$ROOTFS" "$DISK2" 4G VOLUME_LANG="$VM_LANG" \
     > "$WORKDIR/volume2.log" 2>&1 || {
 	sed 's/^/    /' "$WORKDIR/volume2.log"
@@ -251,6 +260,16 @@ session_kernel[vm2]	= $BLOBFILE
 session_disk[vm2]	= $DISK2
 session_cpu_max[vm2]	= 150
 session_uid[vm2]	= 500002
+# A disposable of vm1 (vm_disposable): gvim, on vm1's workspace, gone
+# when its window closes.
+session_class[dsp]	= disposable
+session_isolation[dsp]	= vm
+session_daemon[dsp]	= $VMM
+session_kernel[dsp]	= $BLOBFILE
+session_disk[dsp]	= $DISK3
+session_program[dsp]	= gvim
+session_disposable[vm1]	= dsp
+bind[disposable]	= MOD+Shift+F7
 workspace_session[6]	= vm2
 workspace_session[2]	= vm1
 workspace_session[3]	= vm1
@@ -707,6 +726,55 @@ vm_app() {
 			fail "$_bin painted nothing, or its workspace was not empty first ($_leg)"
 		fi
 	done
+}
+
+# A disposable (session_class disposable): MOD+Shift+F7 on vm1's
+# workspace starts dsp for vm1, its own VM, as the first disposable uid;
+# its gvim opens on that workspace; its window closed, it is gone and
+# vm1 is not.  $1 names the leg.
+vm_disposable() {
+	_leg="$1"
+	if [ -z "$WTYPE" ]; then
+		skip_note "wtype missing; the disposable not asserted ($_leg)" 4
+		return
+	fi
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	_wsn=$(lines_matching "$LOG" "workspace 2 shown")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+	wait_lines_above "$LOG" "workspace 2 shown" "$_wsn" 100 || true
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k F7 -m shift -m logo 2>>"$LOG" || true
+	if wait_log "session dsp-1: surface .* on ws 2\$" "$LOG" 600; then
+		pass "a disposable of vm1 opens its window on vm1's workspace ($_leg)"
+	else
+		grep -E "dsp|disposable" "$LOG" | tail -4 | sed 's/^/    /'
+		fail "the disposable's window never reached vm1's workspace ($_leg)"
+		fail "the disposable's uid not read ($_leg)"
+		fail "the disposable not ended by its window ($_leg)"
+		fail "vm1 not left running ($_leg)"
+		return
+	fi
+	_pid=$(sed -n 's/^.*session dsp-1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
+	_uid=$(awk '/^Uid:/ { print $2 }' "/proc/$_pid/status" 2>/dev/null)
+	if [ "$_uid" = "$DISP_UID" ]; then
+		pass "the disposable's VMM runs as the first disposable uid ($_leg)"
+	else
+		fail "the disposable's VMM runs as '$_uid', not $DISP_UID ($_leg)"
+	fi
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k x -m logo 2>>"$LOG" || true
+	if wait_log "session dsp-1: its last window closed, session gone" \
+	    "$LOG" 300; then
+		pass "the disposable ends when its last window closes ($_leg)"
+	else
+		fail "the disposable not ended by its window ($_leg)"
+	fi
+	if grep -q "session vm1: .*session gone" "$LOG"; then
+		fail "vm1 ended with its disposable ($_leg)"
+	else
+		pass "vm1 runs on after its disposable ended ($_leg)"
+	fi
 }
 
 # Tiles the host moves: a guest's window is the host's to lay out, and
@@ -1884,10 +1952,12 @@ else
 	# 0600 to the invoking user is refused.  The volume directory is
 	# made passable, not readable: the session reaches its own disk
 	# by name and lists nothing.
-	# The uids are the config's session_uid[vm1] and [vm2].
+	# The uids are the config's session_uid[vm1] and [vm2], and the
+	# first a disposable is given (SESSION_DISP_UID(0)).
 	chmod 0711 "$VOLDIR" &&
 	    sudo -n chown 500001:500001 "$DISK" &&
-	    sudo -n chown 500002:500002 "$DISK2" ||
+	    sudo -n chown 500002:500002 "$DISK2" &&
+	    sudo -n chown "$DISP_UID:$DISP_UID" "$DISK3" ||
 	    echo "    cannot give the disks to their sessions; the launch will say so"
 	LOG="$WORKDIR/wm-priv.log"
 	SERIAL="$WORKDIR/serial-priv.log"
@@ -2027,6 +2097,7 @@ else
 	vm_menu privsep
 	vm_two privsep
 	vm_clip privsep
+	vm_disposable privsep
 	vm_load privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)

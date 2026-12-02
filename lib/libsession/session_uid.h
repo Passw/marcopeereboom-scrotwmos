@@ -164,6 +164,19 @@ _Static_assert(DISKVM_UID(0) < DEVVM_UID &&
     "the disk VMs' uids are their own");
 
 /*
+ * A disposable's uids: one for each of the monitor's slots, at the top of
+ * the range, the monitor's alone to give (privsep.c handle_create).  At
+ * the top, not below the floor: the guest runs its userland as the uid
+ * and holds it to the floor.  session_uid_ok refuses one to any other
+ * session, so no config names one.
+ */
+#define SESSION_DISP_UIDS	32U
+#define SESSION_DISP_UID_BASE	((uid_t)-1 - 1U - SESSION_DISP_UIDS)
+#define SESSION_DISP_UID(n)	(SESSION_DISP_UID_BASE + (unsigned)(n))
+#define SESSION_DISP_UID_IS(u)	((u) >= SESSION_DISP_UID_BASE && \
+				    (u) < SESSION_DISP_UID_BASE + SESSION_DISP_UIDS)
+
+/*
  * A session name that can also be a user name and a home directory:
  * one path component of [A-Za-z0-9._-], 1..SESSION_USER_MAX bytes,
  * not starting with '-' (an option to anything) or '.' (hidden, or

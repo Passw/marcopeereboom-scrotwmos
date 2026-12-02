@@ -72,6 +72,10 @@
 
 #define BUS_BYTES_PER_PIXEL		4	/* ARGB8888 */
 #define BUS_SESSION_NAME_MAX		64
+/* How long a disposable may have no window before it ends. */
+#define BUS_DISP_REAP_MS		1000
+/* A shape's name, room left for "-N" in a guest's user (SESSION_USER_MAX). */
+#define BUS_DISP_NAME_MAX		20
 #define BUS_MAX_SURFACES_PER_SESSION	256
 #define BUS_MAX_SESSIONS		32
 #define BUS_DESTROY_TIMEOUT_MS		19000	/* own end, then TERM → KILL */
@@ -159,11 +163,14 @@ bus_pbuf_create(void *data, uint32_t width, uint32_t height, uint32_t format,
 
 static bool		 ws_runs_session(struct swm_workspace *,
 			    struct bus_session *);
+static bool		 bus_session_home(struct bus_session *, const char *);
 static struct swm_workspace *ws_running_session(struct swm_screen *,
 		    struct bus_session *);
 
 struct bus_session {
 	char			 name[BUS_SESSION_NAME_MAX];
+	/* A disposable's: the session that started it, its windows' home. */
+	char			 owner[BUS_SESSION_NAME_MAX];
 	/*
 	 * Its CREATE out to the monitor (session_bus_launch): on bus_creating,
 	 * not bus_sessions, till the answer (bus_session_created); dropped,
@@ -201,6 +208,7 @@ struct bus_session {
 	uint32_t		 shm_gen;	/* bumped a region */
 	bool			 said_reuse;
 	uint32_t		 surface_count;
+	struct wl_event_source	*reap_timer;	/* a disposable, windowless */
 
 	/* Frames as dma-bufs: the last BUF_FORMATS, the buffers dom0 holds. */
 	struct fbuf_epoch	 buf_ep;	/* epoch 0: none sent */
@@ -2174,6 +2182,15 @@ bus_surface_teardown(struct wl_win *ww)
 	kill_refs(&ww->w);
 	win_remove(&ww->w);
 	bs->surface_count--;
+	/*
+	 * A disposable is used once: its last window gone, it ends, unless
+	 * a window comes within BUS_DISP_REAP_MS (a splash, then the main
+	 * one).  Not while it ends already: no source.
+	 */
+	if (bs->owner[0] != '\0' && bs->surface_count == 0 &&
+	    bs->bus_source != NULL && bs->reap_timer != NULL)
+		(void)wl_event_source_timer_update(bs->reap_timer,
+		    BUS_DISP_REAP_MS);
 
 	free(ww->w.win_name);
 	free(ww->w.class_name);
@@ -2295,7 +2312,13 @@ bus_session_destroy_surfaces(struct bus_session *bs)
 static int
 bus_session_gone(struct bus_session *bs, const char *why)
 {
+	struct bus_session	*d;
+
 	warnx("session %s: %s, session gone", bs->name, why);
+	/* Its disposables are its own: they end with it. */
+	wl_list_for_each(d, &bus_sessions, link)
+		if (strcmp(d->owner, bs->name) == 0 && d->bus_source != NULL)
+			(void)bus_session_gone(d, "its session ended");
 	if (bs->bus_source != NULL) {
 		wl_event_source_remove(bs->bus_source);
 		bs->bus_source = NULL;
@@ -2317,6 +2340,21 @@ bus_session_gone(struct bus_session *bs, const char *why)
 		 */
 		bus_session_destroy(bs);
 	}
+	return (0);
+}
+
+/*
+ * A disposable with no window since its timer was set: done.
+ * XXX one that never maps a window runs till its owner ends: the job's
+ * exit and a hard timeout end it too.
+ */
+static int
+bus_session_reap(void *data)
+{
+	struct bus_session	*bs = data;
+
+	if (bs->surface_count == 0 && bs->bus_source != NULL)
+		(void)bus_session_gone(bs, "its last window closed");
 	return (0);
 }
 
@@ -3519,7 +3557,7 @@ ws_accepts_session(struct swm_workspace *ws, struct bus_session *bs)
 	 */
 	if (bs == NULL)
 		return (es->host != 0);
-	return (bus_session_for_name(es->name) == bs);
+	return (bus_session_home(bs, es->name));
 }
 
 /*
@@ -3535,7 +3573,7 @@ ws_runs_session(struct swm_workspace *ws, struct bus_session *bs)
 	struct swm_session	*es;
 
 	return (ws != NULL && (es = ws_spawn_session(ws)) != NULL &&
-	    bus_session_for_name(es->name) == bs);
+	    bus_session_home(bs, es->name));
 }
 
 /*
@@ -3569,6 +3607,18 @@ ws_running_session(struct swm_screen *s, struct bus_session *bs)
 			first = cand;
 	}
 	return (first);
+}
+
+/*
+ * Is the configured session name bs's home: bs itself, or the session
+ * that started it, for a disposable.
+ */
+static bool
+bus_session_home(struct bus_session *bs, const char *name)
+{
+	if (bs->owner[0] != '\0')
+		return (strcmp(bs->owner, name) == 0);
+	return (bus_session_for_name(name) == bs);
 }
 
 /*
@@ -3919,6 +3969,10 @@ bus_session_destroy(struct bus_session *bs)
 		wl_event_source_remove(bs->hello_timer);
 		bs->hello_timer = NULL;
 	}
+	if (bs->reap_timer != NULL) {
+		wl_event_source_remove(bs->reap_timer);
+		bs->reap_timer = NULL;
+	}
 
 	bus_session_send_shutdown(bs);
 	(void)bus_conn_flush(&bs->conn);	/* once, never waiting */
@@ -4193,12 +4247,15 @@ bus_session_not_started(struct bus_session *bs)
 
 /*
  * A session that never came up, let go: the jobs that waited for it end
- * first (ctl_session_gone), then it is freed.
+ * first (ctl_session_gone), then its reap timer, a disposable's, goes,
+ * then it is freed.
  */
 static void
 bus_session_free_unstarted(struct bus_session *bs)
 {
 	ctl_session_gone(bs);
+	if (bs->reap_timer != NULL)
+		wl_event_source_remove(bs->reap_timer);
 	free(bs);
 }
 
@@ -4268,26 +4325,32 @@ bus_session_starting(const char *name)
 	return (NULL);
 }
 
-int
-session_bus_launch(struct swm_session *ss)
+/*
+ * Launch ss under name: a configured session under its own, a
+ * disposable under one of its own for each start, owned by the session
+ * that asked (owner, else NULL).
+ */
+static int
+session_bus_launch_as(struct swm_session *ss, const char *name,
+    const char *owner)
 {
 	const struct session_driver	*drv;
 	struct bus_session		*bs;
 	const char			*driver_name;
 	int				 i, j;
 
-	if (ss->name[0] == '\0') {
+	if (name[0] == '\0') {
 		warnx("session_bus_launch: empty name");
 		return (-1);
 	}
 	/* One whose CREATE is out: starting already. */
-	if (bus_session_starting(ss->name) != NULL)
+	if (bus_session_starting(name) != NULL)
 		return (0);
 
 	if (!ans_start_room(session_count, session_creating,
 	    BUS_MAX_SESSIONS)) {
 		warnx("session %s: session limit reached (%u)",
-		    ss->name, BUS_MAX_SESSIONS);
+		    name, BUS_MAX_SESSIONS);
 		return (-1);
 	}
 
@@ -4320,20 +4383,20 @@ session_bus_launch(struct swm_session *ss)
 	/* The none driver execs the daemon in the dom0's own namespace. */
 	if (swm_is_pid1 && strcmp(driver_name, "none") == 0) {
 		warnx("session %s: a daemon with no isolation: "
-		    DOM0_RUNS_NOTHING, ss->name);
+		    DOM0_RUNS_NOTHING, name);
 		return (-1);
 	}
 #endif
 
 	drv = session_driver_lookup(driver_name);
 	if (drv == NULL) {
-		warnx("session %s: unknown driver '%s'", ss->name, driver_name);
+		warnx("session %s: unknown driver '%s'", name, driver_name);
 		return (-1);
 	}
 
 	/* init() is idempotent; calling per-launch avoids tracking state. */
 	if (drv->init() != 0) {
-		warnx("session %s: driver init failed", ss->name);
+		warnx("session %s: driver init failed", name);
 		return (-1);
 	}
 
@@ -4343,7 +4406,17 @@ session_bus_launch(struct swm_session *ss)
 		return (-1);
 	}
 
-	strlcpy(bs->name, ss->name, sizeof(bs->name));
+	strlcpy(bs->name, name, sizeof(bs->name));
+	if (owner != NULL) {
+		strlcpy(bs->owner, owner, sizeof(bs->owner));
+		bs->reap_timer = wl_event_loop_add_timer(
+		    wl_display_get_event_loop(session_dpy), bus_session_reap, bs);
+		if (bs->reap_timer == NULL) {
+			warnx("session %s: no reap timer", name);
+			bus_session_free_unstarted(bs);
+			return (-1);
+		}
+	}
 	bs->driver = drv;
 	bs->shm_fd = -1;
 	bs->bus_fd = -1;
@@ -4393,6 +4466,8 @@ session_bus_launch(struct swm_session *ss)
 	 */
 	if (ss->sclass == SWM_SESSION_CLASS_TEMPLATE)
 		bs->cfg.sclass = SESSION_CLASS_TEMPLATE;
+	else if (ss->sclass == SWM_SESSION_CLASS_DISPOSABLE)
+		bs->cfg.sclass = SESSION_CLASS_DISPOSABLE;
 	else
 		bs->cfg.sclass = SESSION_CLASS_NONE;
 	bs->cfg.resume = ss->resume;
@@ -4493,7 +4568,7 @@ session_bus_launch(struct swm_session *ss)
 	if (strcmp(driver_name, "none") == 0) {
 		if (i + nspawn_env > SESSION_ENV_MAX) {
 			warnx("session %s: session_env and wayland_setenv are "
-			    "more than %d lines", ss->name, SESSION_ENV_MAX);
+			    "more than %d lines", name, SESSION_ENV_MAX);
 			goto fail;
 		}
 		for (j = 0; j < nspawn_env; j++)
@@ -4501,7 +4576,7 @@ session_bus_launch(struct swm_session *ss)
 	}
 	bs->cfg.nenvp = i;
 
-	warnx("session %s: launching (driver=%s)", ss->name, driver_name);
+	warnx("session %s: launching (driver=%s)", name, driver_name);
 	bs->vm = ss->isolation == SWM_SESSION_VM;
 	bs->boot = bus_launch_boot;
 
@@ -4521,7 +4596,7 @@ session_bus_launch(struct swm_session *ss)
 
 	bs->pid = drv->create(&bs->cfg);
 	if (bs->pid <= 0) {
-		warnx("session %s: create failed", ss->name);
+		warnx("session %s: create failed", name);
 		goto fail;
 	}
 	if (bus_session_up(bs) == 0)
@@ -4529,8 +4604,38 @@ session_bus_launch(struct swm_session *ss)
 	bus_driver_destroy(drv, bs->pid, bs->name, BUS_DESTROY_TIMEOUT_MS);
 
 fail:
-	free(bs);
+	bus_session_free_unstarted(bs);
 	return (-1);
+}
+
+int
+session_bus_launch(struct swm_session *ss)
+{
+	return (session_bus_launch_as(ss, ss->name, NULL));
+}
+
+/*
+ * Start shape for owner: a session of its own, named for the shape and
+ * a count, its windows owner's (ws_accepts_session).  The session, held
+ * until its start is answered, or NULL.
+ */
+struct bus_session *
+session_bus_dispose(struct swm_session *shape, struct swm_session *owner)
+{
+	static unsigned int	 count;
+	struct bus_session	*bs;
+	char			 name[BUS_SESSION_NAME_MAX];
+
+	if (snprintf(name, sizeof(name), "%s-%u", shape->name, ++count) >=
+	    (int)sizeof(name)) {
+		warnx("disposable %s: name too long", shape->name);
+		return (NULL);
+	}
+	if (session_bus_launch_as(shape, name, owner->name) != 0)
+		return (NULL);
+	if ((bs = bus_session_for_name(name)) == NULL)
+		bs = bus_session_starting(name);
+	return (bs);
 }
 
 void
@@ -4617,6 +4722,57 @@ bus_session_pid_reaped(pid_t pid, int status)
  * Silent fallback to no isolation is a false sense of security —
  * the user thinks they are protected when they are not.
  */
+static void
+session_check_shapes(struct swm_screen *s, struct swm_session *ss)
+{
+	struct swm_session	*sh;
+	int			 k;
+
+	/*
+	 * A shape is a VM with a job and no uid of its own: the monitor
+	 * gives each one its slot's.  No workspace names it; it runs only
+	 * for a session that lists it.
+	 */
+	if (ss->sclass == SWM_SESSION_CLASS_DISPOSABLE) {
+		if (ss->isolation != SWM_SESSION_VM)
+			config_fatal("session %s: a disposable is a vm",
+			    ss->name);
+		if (ss->uid != 0)
+			config_fatal("session %s: a disposable takes its uid "
+			    "from its slot, not session_uid", ss->name);
+		/* Its starts' names, shape-N, are its guest's user too. */
+		if (strlen(ss->name) > BUS_DISP_NAME_MAX)
+			config_fatal("session %s: a disposable's name is %d "
+			    "bytes at most", ss->name, BUS_DISP_NAME_MAX);
+		/* XXX the owner's network, cut down to the shape's */
+		if (ss->net != SWM_SESSION_NET_NONE)
+			config_fatal("session %s: a disposable has no network "
+			    "yet", ss->name);
+		if (ss->program == NULL || spawn_find(ss->program) == NULL)
+			config_fatal("session %s: a disposable needs a "
+			    "session_program that names a program", ss->name);
+		if (s->session_default == ss)
+			config_fatal("session %s: a disposable is no "
+			    "session_default", ss->name);
+		for (k = 0; k < SWM_WS_MAX; k++) {
+			struct swm_workspace	*ws = workspace_lookup(s, k);
+
+			if (ws != NULL && ws->session == ss)
+				config_fatal("session %s: a disposable is no "
+				    "workspace_session", ss->name);
+		}
+	} else if (ss->program != NULL)
+		config_fatal("session %s: session_program is a "
+		    "disposable's", ss->name);
+	for (k = 0; k < ss->nshapes; k++) {
+		sh = session_lookup(s, ss->shapes[k]);
+		if (sh == NULL || !sh->defined ||
+		    sh->sclass != SWM_SESSION_CLASS_DISPOSABLE)
+			config_fatal("session %s: session_disposable %s is "
+			    "not a disposable", ss->name, ss->shapes[k]);
+	}
+}
+
 /*
  * An isolated session -- a container or a vm -- runs its userland as
  * the session_uid said in the config.  It needs one, and two of them
@@ -4636,7 +4792,12 @@ session_bus_check_uids(void)
 		return;
 	for (i = 0; i < ctx->num_screens; i++) {
 		TAILQ_FOREACH(ss, &ctx->screens[i]->sessions, entry) {
-			if (!ss->defined || ss->host)
+			if (!ss->defined)
+				continue;
+			session_check_shapes(ctx->screens[i], ss);
+			if (ss->host)
+				continue;
+			if (ss->sclass == SWM_SESSION_CLASS_DISPOSABLE)
 				continue;
 			if (ss->isolation != SWM_SESSION_CONTAINER &&
 			    ss->isolation != SWM_SESSION_VM)
@@ -4787,6 +4948,9 @@ session_bus_launch_each(void)
 				continue;
 			}
 
+			/* A shape starts only on demand. */
+			if (ss->sclass == SWM_SESSION_CLASS_DISPOSABLE)
+				continue;
 			/*
 			 * An isolated session that fails to launch is
 			 * skipped, not fatal.  It must never run on the

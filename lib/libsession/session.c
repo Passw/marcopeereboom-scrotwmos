@@ -1342,6 +1342,7 @@ session_pin_ok(const struct session_config *cfg,
 
 	if (!p->armed)
 		return (0);
+	/* XXX a disposable's pin, by its shape: till then dom0 refuses one */
 	for (i = 0; !p->bad && cfg->name != NULL && i < p->n; i++)
 		if (strcasecmp(p->pin[i].name, cfg->name) == 0 &&
 		    strcmp(p->pin[i].image, cfg->image != NULL ? cfg->image :
@@ -1947,6 +1948,21 @@ session_config_validate(const struct session_config *cfg,
 				    "it updates");
 			return (-1);
 		}
+	} else if (cfg->sclass == SESSION_CLASS_DISPOSABLE) {
+		/* Used once: a vm, with nothing held for the boot. */
+		if (cfg->kind != SESSION_KIND_VM ||
+		    cfg->gpu_use != SESSION_GPU_NONE) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen, "a disposable is a "
+				    "vm with no held GPU");
+			return (-1);
+		}
+	} else if (SESSION_DISP_UID_IS(cfg->session_uid)) {
+		/* The monitor gives these, to a disposable alone. */
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "session_uid %u is a "
+			    "disposable's", (unsigned)cfg->session_uid);
+		return (-1);
 	} else if (cfg->sclass != SESSION_CLASS_NONE) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "unsupported session class %d",
