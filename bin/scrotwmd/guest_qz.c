@@ -531,21 +531,30 @@ qz_thread(void *arg)
 	return (NULL);
 }
 
+/*
+ * The port, and what its thread takes: mkfs, the uid and gid a disk is
+ * mounted for.  mkfs is ours from here: with no port nothing runs it,
+ * and it is closed, so PID 1 holds only what it uses.
+ */
 int
 guest_qz_open(int mkfs, uid_t uid, gid_t gid)
 {
-	qz_mkfs = mkfs;
 	qz_uid = uid;
 	qz_gid = gid;
 	/* Only a VMM given -Q has the port: none, no quiesce, said. */
 	if ((qz_fd = open(QZ_PORT, O_RDWR | O_NOCTTY | O_CLOEXEC)) < 0)
-		return (-1);
+		goto fail;
 	if ((qz_root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
 		(void)close(qz_fd);
 		qz_fd = -1;
-		return (-1);
+		goto fail;
 	}
+	qz_mkfs = mkfs;
 	return (0);
+fail:
+	if (mkfs >= 0)
+		(void)close(mkfs);
+	return (-1);
 }
 
 void

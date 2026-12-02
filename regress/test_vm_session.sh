@@ -1708,7 +1708,7 @@ fi
 if grep -q '^vmm [0-9][0-9]*| guest-std vm1 init holds fds 0 1 2 3 and no window' "$SERIAL"; then
 	pass "the guest's PID 1 holds its console and the log pipe, no wire, no window (none)"
 else
-	grep 'guest-std init holds' "$SERIAL" | sed 's/^/    /'
+	grep 'guest-std .*init holds' "$SERIAL" | sed 's/^/    /'
 	fail "the guest's PID 1 holds more than its console and the log pipe (none)"
 fi
 
@@ -1983,7 +1983,7 @@ else
 	if grep -q '^vmm [0-9][0-9]*| guest-std vm1 init holds fds 0 1 2 3 and no window' "$SERIAL"; then
 		pass "the guest's PID 1 holds its console and the log pipe, no wire, no window (privsep)"
 	else
-		grep 'guest-std init holds' "$SERIAL" | sed 's/^/    /'
+		grep 'guest-std .*init holds' "$SERIAL" | sed 's/^/    /'
 		fail "the guest's PID 1 holds more than its console and the log pipe (privsep)"
 	fi
 	# The same disk, opened by the monitor as the user: the guest
