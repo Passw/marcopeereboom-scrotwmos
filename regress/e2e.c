@@ -1306,13 +1306,30 @@ e2e_drop(uid_t uid, gid_t gid, uint64_t keep)
 	return (0);
 }
 
+/*
+ * A child under test starts as a shell would start it: every signal at
+ * its default and none blocked.  An ignored PIPE or INT (a job a script
+ * ran with &) stays ignored across fork and exec, and a TERM blocked or
+ * caught here would keep PDEATHSIG from ending it.
+ */
+static void
+sig_default(void)
+{
+	sigset_t	none;
+	int		sig;
+
+	for (sig = 1; sig < NSIG; sig++)
+		(void)signal(sig, SIG_DFL);
+	(void)sigemptyset(&none);
+	(void)sigprocmask(SIG_SETMASK, &none, NULL);
+}
+
 pid_t
 e2e_spawn(const struct e2e_child *c, int *pfd)
 {
 	static char *const	 empty[] = { NULL };
 	pid_t			 parent = getpid(), pid;
-	sigset_t		 none;
-	int			 ep[2], err, fd, nul, sig;
+	int			 ep[2], err, fd, nul;
 	ssize_t			 n;
 
 	if (pfd != NULL)
@@ -1350,16 +1367,7 @@ e2e_spawn(const struct e2e_child *c, int *pfd)
 			goto fail;
 		if (c->drop && e2e_drop(c->uid, c->gid, c->keep) != 0)
 			goto fail;
-		/*
-		 * What is under test starts as a shell would start it: every
-		 * signal at its default and none blocked -- an ignored PIPE
-		 * stays ignored across exec, and a TERM blocked or caught
-		 * here would keep PDEATHSIG from ending it.
-		 */
-		for (sig = 1; sig < NSIG; sig++)
-			(void)signal(sig, SIG_DFL);
-		(void)sigemptyset(&none);
-		(void)sigprocmask(SIG_SETMASK, &none, NULL);
+		sig_default();
 		/* Last, as a change of creds clears it. */
 		if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0 ||
 		    getppid() != (c->init ? 0 : parent))
@@ -1516,6 +1524,7 @@ e2e_tty_run(struct e2e_tty *t)
 		if ((pid = fork()) == -1)
 			goto out;
 		if (pid == 0) {
+			sig_default();
 			if (dup2(in, STDIN_FILENO) < 0 ||
 			    dup2(out, STDOUT_FILENO) < 0 ||
 			    dup2(ef >= 0 ? ef : out, STDERR_FILENO) < 0)
