@@ -2302,6 +2302,7 @@ SUITES = test_tally \
 	test_plan_gen \
 	test_prompts \
 	test_byol_conf \
+	test_commits \
 	test_byol_vmnat_fill \
 	test_release_stamp \
 	test_kernel_key \
@@ -2860,6 +2861,13 @@ $(OK)/test_plan_gen: test_plan_gen.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_byol_conf: test_byol_conf.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running byol's config update test ==="
 	@sh test_byol_conf.sh
+	@echo ""
+	@touch $@
+
+# Commit subjects: check-commits takes the good ones and names the bad.
+$(OK)/test_commits: test_commits.sh ../mk/commits.mk | $(OK)
+	@echo "=== Running the commit subject test ==="
+	@sh test_commits.sh
 	@echo ""
 	@touch $@
 
