@@ -24,7 +24,7 @@
 .Op Fl F Ar flavor
 .Op Fl k Ar fd Oo Fl B Oc Oo Fl K Ar sha256 Oc Op Fl i Ar fd Op Fl I Ar sha256
 .Op Fl t Ar seconds
-.Op Fl b Ar fd
+.Op Fl b Ar fd | Fl r Ar fd
 .Op Fl p Op Fl r Ar fd
 .Op Fl M Ar fd
 .Op Fl m Ar bytes
@@ -276,12 +276,18 @@ takes no
 or
 .Fl W .
 .It Fl r Ar fd
-With
-.Fl p ,
-a second disk, an open file read-only, shown to the guest as a
-read-only virtio disk.
+A disk, an open file read-only, shown to the guest as a read-only
+virtio disk.
 .Nm
 refuses a write.
+With
+.Fl p ,
+it is a second disk.
+Without, it is the only disk, a disposable's root: it takes no
+.Fl b
+or
+.Fl H ,
+and the guest writes over it to memory.
 .It Fl S Ar peers
 The sessions in the share, as
 .Ar name : Ns Ar uid

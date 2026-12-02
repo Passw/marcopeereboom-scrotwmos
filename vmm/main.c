@@ -45,9 +45,10 @@
  * guest as virtio-blk.  The launcher opened it; we never see a path.
  * -p makes the guest ttvm: headless, its bus vmm/backup_wire.h's records
  * and no pixel window, standalone its flavor "ttvm"; it needs -f and takes
- * no -G, -T, -W, -X, -s, -V, -C, -A or -u.  -r, only with -p, is a second
- * disk, open read-only, its own device that offers VIRTIO_BLK_F_RO and
- * refuses every write: the point ttvm copies from.
+ * no -G, -T, -W, -X, -s, -V, -C, -A or -u.  -r is a disk open
+ * read-only, its own device that offers VIRTIO_BLK_F_RO and refuses every
+ * write: with -p a second disk, the point ttvm copies from; without, the
+ * only disk, a disposable's root (no -b or -H).
  *
  * -T makes the net device the trunk, the net VM's: <fd> is the control
  * socket the monitor sends the switch's ports on (virtio_net.c,
@@ -924,7 +925,7 @@ main(int argc, char **argv)
 			errx(VMM_EXIT_FAILURE, "usage: swm-vmm [-d blobdir]"
 			    " [-F flavor] [-k fd [-B] [-K sha256]"
 			    " [-i fd [-I sha256]]]"
-			    " [-t seconds] [-b fd] [-p [-r fd]] [-M fd]"
+			    " [-t seconds] [-b fd | -r fd] [-p [-r fd]] [-M fd]"
 			    " [-m bytes]"
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
 			    " [-u name:uid:gid]"
@@ -1008,12 +1009,12 @@ main(int argc, char **argv)
 		    "device");
 	/*
 	 * ttvm: a bus, the place's disk or network, and the point read-only;
-	 * nothing of a screen, a share, a GPU or a user.  The read-only disk
-	 * is its alone.
+	 * nothing of a screen, a share, a GPU or a user.  Without -p the
+	 * read-only disk is a disposable's root, its only disk.
 	 */
-	if (rodisk >= 0 && !place)
+	if (rodisk >= 0 && !place && (disk >= 0 || hot >= 0))
 		errx(VMM_EXIT_FAILURE,
-		    "-r needs -p: the read-only disk is ttvm's");
+		    "-r takes no -b or -H without -p: it is the root");
 	if (place && bus < 0)
 		errx(VMM_EXIT_FAILURE, "-p needs -f: ttvm's bus");
 	if (place && (gpath != NULL || ctl >= 0 || wct >= 0 || share >= 0 ||
@@ -1064,9 +1065,10 @@ main(int argc, char **argv)
 	if (wct >= 0 && (vfc >= 0 || nvfg > 0 || vfa != NULL))
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -V, -C or -A: the gfx VM has no whole GPU");
-	if (wct >= 0 && disk >= 0)
+	if (wct >= 0 && (disk >= 0 || rodisk >= 0))
 		errx(VMM_EXIT_FAILURE,
-		    "-W takes no -b: the gfx VM's image is signed and fixed");
+		    "-W takes no -b or -r: the gfx VM's image is signed and "
+		    "fixed");
 	if (wct >= 0 && user != NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -u: the gfx VM runs no user's programs");

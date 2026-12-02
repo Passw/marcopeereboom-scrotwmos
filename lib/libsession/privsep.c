@@ -6123,7 +6123,8 @@ monitor_node_dir(char *errbuf, size_t errlen)
  * Returns an owned fd, or -1 with errbuf filled.
  */
 static int
-monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
+monitor_open_image_fd(const char *image, int mode, char *errbuf,
+    size_t errlen)
 {
 	struct stat	st;
 	const char	*rel;
@@ -6151,7 +6152,7 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
 		    SESSION_IMAGE_ROOT, strerror(errno));
 		return (-1);
 	}
-	fd = blob_openat(dirfd, rel, image, O_RDWR, BLOB_ANY_SIZE, &st,
+	fd = blob_openat(dirfd, rel, image, mode, BLOB_ANY_SIZE, &st,
 	    errbuf, errlen);
 	(void)close(dirfd);
 	if (fd < 0)
@@ -6391,16 +6392,17 @@ monitor_disks_open(int sync_fd)
 
 /*
  * Open and map one encrypted image under the image store at node, into
- * dc.  Returns 0, or -1 with errbuf filled and dc unused.
+ * dc, read-only when mode is O_RDONLY (dmcrypt_open maps as the fd is
+ * open).  Returns 0, or -1 with errbuf filled and dc unused.
  */
 static int
-monitor_image_map(const char *path, const uint8_t *key, size_t keylen,
-    const char *node, struct dmcrypt *dc, const char *what, char *errbuf,
-    size_t errlen)
+monitor_image_map(const char *path, int mode, const uint8_t *key,
+    size_t keylen, const char *node, struct dmcrypt *dc, const char *what,
+    char *errbuf, size_t errlen)
 {
 	int	ifd;
 
-	if ((ifd = monitor_open_image_fd(path, errbuf, errlen)) < 0)
+	if ((ifd = monitor_open_image_fd(path, mode, errbuf, errlen)) < 0)
 		return (-1);
 	/* dmcrypt_open owns ifd (closes it on failure too). */
 	if (dmcrypt_open(ifd, key, keylen, DMCRYPT_LUKS2_OFFSET_SECTORS, node,
@@ -6428,7 +6430,7 @@ monitor_image_up(const char *label, const uint8_t *key, size_t keylen,
 	(void)snprintf(node, sizeof(node), "%s/.%s", MONITOR_IMAGE_NODE_DIR,
 	    what);
 	if (monitor_node_dir(err, sizeof(err)) != 0 ||
-	    monitor_image_map(path, key, keylen, node, dc, what, err,
+	    monitor_image_map(path, O_RDWR, key, keylen, node, dc, what, err,
 	    sizeof(err)) != 0) {
 		warnx("monitor: %s", err);
 		return (-1);
@@ -6749,8 +6751,8 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 		    label);
 		goto out;	/* key holds no secret on this path; uniform anyway */
 	}
-	if (monitor_image_map(cfg->image, key, sizeof(key), node, &ms->dc,
-	    cfg->name, errbuf, errlen) != 0)
+	if (monitor_image_map(cfg->image, session_disk_mode(cfg) & O_ACCMODE,
+	    key, sizeof(key), node, &ms->dc, cfg->name, errbuf, errlen) != 0)
 		goto out;
 	ms->have_dc = 1;
 	if (strlcpy(cfg->image_node, ms->dc.node, sizeof(cfg->image_node)) >=
@@ -6771,8 +6773,8 @@ monitor_image_setup(struct monitor_session *ms, struct session_config *cfg,
 			(void)snprintf(errbuf, errlen, "home node path too long");
 			goto out;
 		}
-		if (monitor_image_map(cfg->home, hkey, sizeof(hkey), node,
-		    &ms->dc_home, "home", errbuf, errlen) != 0)
+		if (monitor_image_map(cfg->home, O_RDWR, hkey, sizeof(hkey),
+		    node, &ms->dc_home, "home", errbuf, errlen) != 0)
 			goto out;
 		ms->have_dc_home = 1;
 		if (strlcpy(cfg->home_node, ms->dc_home.node,
@@ -8194,7 +8196,8 @@ static void
 monitor_qz_pair(struct monitor_session *ms, struct session_config *cfg)
 {
 	if (cfg->kind != SESSION_KIND_VM || !ms->have_dc || cfg->disk_fd <= 0 ||
-	    cfg->gfxvm || cfg->backup || cfg->net == SESSION_NET_TRUNK)
+	    session_disk_ro(cfg) || cfg->gfxvm || cfg->backup ||
+	    cfg->net == SESSION_NET_TRUNK)
 		return;
 	qz_pair_make(ms->name, &ms->qz_fd, &ms->hot_fd, cfg);
 }

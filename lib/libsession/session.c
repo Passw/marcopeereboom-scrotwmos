@@ -2363,6 +2363,31 @@ vm_file_hash(int fd, const char *what, const char *path, off_t max,
 }
 
 /*
+ * How a VM's disk is opened.  Write-through: a write is on the medium
+ * when the guest hears it is, and the guest, told the disk has no write
+ * cache, never asks for a FLUSH that would drain dom0's whole backlog at
+ * the stick's pace with the guest's filesystem stood behind it.  A
+ * disposable's read-only: the VMM offers it so (-r), and nothing it
+ * writes outlives it.
+ */
+int
+session_disk_mode(const struct session_config *cfg)
+{
+	return (cfg->sclass == SESSION_CLASS_DISPOSABLE ? O_RDONLY :
+	    O_RDWR | O_DSYNC);
+}
+
+/* The disk as it was opened: read-only, the VMM's -r, or not. */
+int
+session_disk_ro(const struct session_config *cfg)
+{
+	int	fl;
+
+	fl = fcntl(cfg->disk_fd, F_GETFL);
+	return (fl != -1 && (fl & O_ACCMODE) == O_RDONLY);
+}
+
+/*
  * One of the compositor's files: a regular file, opened with the flags
  * given, and when hash is not NULL read through and digested.  The path
  * is the compositor's word and the launcher may be root, so the open
@@ -2761,14 +2786,7 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 			session_vm_files_close(cfg);
 			return (-1);
 		}
-		/*
-		 * Write-through: a write is on the medium when the guest
-		 * hears it is, and the guest, told the disk has no write
-		 * cache, never asks for a FLUSH that would drain dom0's whole
-		 * backlog at the stick's pace with the guest's filesystem
-		 * stood behind it.
-		 */
-		dfd = open(cfg->image_node, O_RDWR | O_DSYNC | O_CLOEXEC |
+		dfd = open(cfg->image_node, session_disk_mode(cfg) | O_CLOEXEC |
 		    O_NOCTTY);
 		if (dfd < 0) {
 			snprintf(errbuf, errlen, "vm image %s: %s",
@@ -2844,9 +2862,8 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    cfg->initrd_path, (long long)len, cfg->initrd_hash);
 	}
 	if (cfg->disk_path != NULL) {
-		/* Write-through, as the image node above. */
 		cfg->disk_fd = vm_file_open("disk", cfg->disk_path,
-		    O_RDWR | O_DSYNC, NULL, &len, errbuf, errlen);
+		    session_disk_mode(cfg), NULL, &len, errbuf, errlen);
 		if (cfg->disk_fd < 0)
 			goto out;
 		warnx("session %s: disk %s %lld bytes", name, cfg->disk_path,
@@ -4085,7 +4102,8 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		argv[ac++] = (char *)cfg->initrd_hash;
 	}
 	if (cfg->disk_fd > 0) {
-		argv[ac++] = (char *)"-b";
+		argv[ac++] = session_disk_ro(cfg) ? (char *)"-r" :
+		    (char *)"-b";
 		if ((argv[ac++] = argnum(cfg->disk_fd, buf, len, &off)) == NULL)
 			return (-1);
 	}

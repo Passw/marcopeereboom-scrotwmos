@@ -985,6 +985,8 @@ void	child_build_envp(const struct session_config *cfg, char **full_envp,
  * Returns 0, or -1 with errbuf filled and nothing left open.  A
  * config naming no files opens none.
  */
+int	session_disk_mode(const struct session_config *cfg);
+int	session_disk_ro(const struct session_config *cfg);
 int	session_vm_files_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_vm_files_close(struct session_config *cfg);

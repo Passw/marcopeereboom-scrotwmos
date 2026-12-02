@@ -43,9 +43,9 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
-# throttled write; vm_clip 5, the VM's clipboard; vm_disposable 4, a
+# throttled write; vm_clip 5, the VM's clipboard; vm_disposable 6, a
 # disposable of vm1.
-PLAN=140
+PLAN=142
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -735,9 +735,11 @@ vm_app() {
 vm_disposable() {
 	_leg="$1"
 	if [ -z "$WTYPE" ]; then
-		skip_note "wtype missing; the disposable not asserted ($_leg)" 4
+		skip_note "wtype missing; the disposable not asserted ($_leg)" 6
 		return
 	fi
+	# The disk is the disposable uid's, 0600: read as root.
+	_sum=$(sudo -n sha256sum "$DISK3" | cut -d' ' -f1)
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
 	_wsn=$(lines_matching "$LOG" "workspace 2 shown")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
@@ -753,7 +755,17 @@ vm_disposable() {
 		fail "the disposable's uid not read ($_leg)"
 		fail "the disposable not ended by its window ($_leg)"
 		fail "vm1 not left running ($_leg)"
+		fail "the disposable's root not read-only ($_leg)"
+		fail "the disposable's disk not left as it was ($_leg)"
 		return
+	fi
+	if grep -qE '^vmm [0-9]+\| guest-std dsp-1 root read-only, writes in memory' \
+	    "$SERIAL" && grep -qE '^vmm [0-9]+\| guest-std dsp-1 disk boot 1($|[^0-9])' \
+	    "$SERIAL"; then
+		pass "the disposable's root is read-only, its writes in memory ($_leg)"
+	else
+		grep -E 'dsp-1' "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "the disposable's root not read-only ($_leg)"
 	fi
 	_pid=$(sed -n 's/^.*session dsp-1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 	_uid=$(awk '/^Uid:/ { print $2 }' "/proc/$_pid/status" 2>/dev/null)
@@ -774,6 +786,12 @@ vm_disposable() {
 		fail "vm1 ended with its disposable ($_leg)"
 	else
 		pass "vm1 runs on after its disposable ended ($_leg)"
+	fi
+	if [ -n "$_sum" ] &&
+	    [ "$(sudo -n sha256sum "$DISK3" | cut -d' ' -f1)" = "$_sum" ]; then
+		pass "the disposable left its disk as it was ($_leg)"
+	else
+		fail "the disposable's disk not left as it was ($_leg)"
 	fi
 }
 

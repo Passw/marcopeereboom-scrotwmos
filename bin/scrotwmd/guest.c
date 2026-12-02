@@ -124,6 +124,8 @@
 
 #define DISK_DEV	"/dev/vda"
 #define DISK_MNT	"/mnt"
+#define DISK_LOWER	"/lower"	/* a read-only disk, under the overlay */
+#define DISK_UPPER	"/upper"	/* the tmpfs over it */
 #define DISK_COUNT	"/swm-boot"	/* on the root, once the disk is it */
 #define ROOT_OSRELEASE	"/etc/os-release"
 #define DISK_TRIES	50	/* x 100ms */
@@ -553,6 +555,68 @@ modules_shut(void)
 }
 
 /*
+ * The disk on DISK_MNT.  A disk the VMM offers read-only (a disposable's)
+ * is mounted read-only under an overlay whose writes go to tmpfs: the
+ * userland writes where it likes, and all it wrote ends with the guest.
+ * Otherwise the disk itself, read-write.  0, or -1 said.
+ */
+static int
+root_mount(void)
+{
+	int	fd, ro = 0;
+
+	if ((fd = open(DISK_DEV, O_RDONLY | O_CLOEXEC)) < 0) {
+		say_err("disk open failed", errno);
+		return (-1);
+	}
+	if (ioctl(fd, BLKROGET, &ro) != 0) {
+		say_err("disk read-only state unknown", errno);
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	if (!ro) {
+		if (mount(DISK_DEV, DISK_MNT, "xfs", MS_NODEV | MS_NOSUID,
+		    NULL) != 0) {
+			say_err("disk mount failed", errno);
+			return (-1);
+		}
+		return (0);
+	}
+	(void)mkdir(DISK_LOWER, 0755);
+	(void)mkdir(DISK_UPPER, 0755);
+	/* A log to replay cannot be replayed here: refused, not skipped. */
+	if (mount(DISK_DEV, DISK_LOWER, "xfs", MS_RDONLY | MS_NODEV |
+	    MS_NOSUID, NULL) != 0) {
+		say_err("read-only disk mount failed", errno);
+		return (-1);
+	}
+	if (mount("tmpfs", DISK_UPPER, "tmpfs", MS_NODEV | MS_NOSUID,
+	    "mode=0755") != 0 ||
+	    mkdir(DISK_UPPER "/u", 0755) != 0 ||
+	    mkdir(DISK_UPPER "/w", 0755) != 0 ||
+	    mount("overlay", DISK_MNT, "overlay", MS_NODEV | MS_NOSUID,
+	    "lowerdir=" DISK_LOWER ",upperdir=" DISK_UPPER "/u,workdir="
+	    DISK_UPPER "/w") != 0) {
+		say_err("root overlay failed", errno);
+		(void)umount(DISK_UPPER);
+		(void)umount(DISK_LOWER);
+		return (-1);
+	}
+	guest_say("root read-only, writes in memory\n");
+	return (0);
+}
+
+/* What root_mount mounted, for a switch that did not happen. */
+static void
+root_unmount(void)
+{
+	(void)umount(DISK_MNT);
+	(void)umount(DISK_UPPER);
+	(void)umount(DISK_LOWER);
+}
+
+/*
  * The root: the disk the VMM attached, when it did.  Mounted — nodev,
  * nosuid: it carries the userland, and nothing on it is ever setuid
  * or a device node — then made the root the way switch_root does it:
@@ -585,10 +649,8 @@ root_switch(void)
 		return (0);
 	}
 	(void)mkdir(DISK_MNT, 0755);
-	if (mount(DISK_DEV, DISK_MNT, "xfs", MS_NODEV | MS_NOSUID, NULL) != 0) {
-		say_err("disk mount failed", errno);
+	if (root_mount() != 0)
 		return (0);
-	}
 	/*
 	 * Where the moves land, on the volume; already there is fine,
 	 * as long as it is a directory: a link there would send the
@@ -601,13 +663,13 @@ root_switch(void)
 	    lstat(DISK_MNT "/proc", &st) != 0 || !S_ISDIR(st.st_mode)) {
 		say_err("root: no /dev or /proc directory on the disk",
 		    errno);
-		(void)umount(DISK_MNT);
+		root_unmount();
 		return (0);
 	}
 	/* Nothing has moved yet: refused here, the initramfs serves on. */
 	if (mount("/dev", DISK_MNT "/dev", NULL, MS_MOVE, NULL) != 0) {
 		say_err("root: /dev would not move", errno);
-		(void)umount(DISK_MNT);
+		root_unmount();
 		return (0);
 	}
 	/* From here a refusal leaves a namespace nobody should serve on. */
