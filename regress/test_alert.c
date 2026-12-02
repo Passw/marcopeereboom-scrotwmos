@@ -19,7 +19,7 @@
  * order, each code once, none 0, two lines each of at most 64 columns and
  * each a label, a dead end only for swmdata.  The id's layout, and the
  * alert each end of a session raises, a hostile one only for a VM.  The docs:
- * doc/scrotwmos.7's alert list is the C table, row for row.
+ * share/man/man7/scrotwmos.7's alert list is the C table, row for row.
  *
  * usage: test_alert [path/to/scrotwmos.7]
  */
@@ -476,7 +476,7 @@ doc_legs(const char *path)
 
 	t = alert_table(&n);
 	if ((f = fopen(path, "r")) == NULL) {
-		tally_check(0, "doc/scrotwmos.7 opens");
+		tally_check(0, "share/man/man7/scrotwmos.7 opens");
 		return;
 	}
 	/* An alert is three lines: .It Li #CODE, what happened, what to do. */
@@ -501,7 +501,7 @@ doc_legs(const char *path)
 	if (same && i != n)
 		printf("    the doc has %zu rows, the C table %zu\n", i, n);
 	tally_check(same && i == n,
-	    "doc/scrotwmos.7's alert list is the C table");
+	    "share/man/man7/scrotwmos.7's alert list is the C table");
 }
 
 int
@@ -515,6 +515,6 @@ main(int argc, char *argv[])
 	id_legs();
 	end_legs();
 	trunk_end_legs();
-	doc_legs(argc > 1 ? argv[1] : "../doc/scrotwmos.7");
+	doc_legs(argc > 1 ? argv[1] : "../share/man/man7/scrotwmos.7");
 	return (tally_done());
 }

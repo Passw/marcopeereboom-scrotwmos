@@ -213,13 +213,12 @@ endif
 endif
 
 MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
-	installer/swmtool-answer.5 doc/scrotwmos.7 doc/scrotwmos-dom0.7 \
-	doc/scrotwmos-byol.7 bin/swm-wl/swm-wl.1 \
-	bin/swm-x11/swm-x11.1 bin/scrotwmd/scrotwmd.8 vmm/swm-vmm.8 \
-	bin/scrotwmctl/scrotwmctl.1 bin/swm-web/swm-web.1 bin/swm-ntp/swm-ntp.8 \
-	bin/vmm-gfx/vmm-gfx.8 bin/gpu-probe/gpu-probe.8 \
-	bin/swm-tt/swm-tt.8 bin/swmstub/swmstub.8 \
-	bin/ttd/ttd.8 bin/tt/tt.8
+	installer/swmtool-answer.5 share/man/man7/scrotwmos.7 \
+	share/man/man7/scrotwmos-dom0.7 share/man/man7/scrotwmos-byol.7 \
+	bin/swm-wl/swm-wl.1 bin/swm-x11/swm-x11.1 bin/scrotwmd/scrotwmd.8 \
+	vmm/swm-vmm.8 bin/scrotwmctl/scrotwmctl.1 bin/swm-web/swm-web.1 \
+	bin/swm-ntp/swm-ntp.8 bin/vmm-gfx/vmm-gfx.8 bin/gpu-probe/gpu-probe.8 \
+	bin/swm-tt/swm-tt.8 bin/swmstub/swmstub.8 bin/ttd/ttd.8 bin/tt/tt.8
 
 # The tree's C flags, for a script that compiles outside make.
 cflags:
