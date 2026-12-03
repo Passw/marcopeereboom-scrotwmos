@@ -647,24 +647,22 @@ fi
 # ── The VMs' images ─────────────────────────────────────────────────
 
 # make kernel's flavors on x86_64: one line each of guest-std, netvm,
-# the gfx VM's gfxvm, the screen VM's screen
-# and ttvm's backup
-# in the index.  The index holds
-# lines of others too: the Mesa overlay's (nctx-mesa), the GSP
-# firmware's (gpu-fw), each held by its own cases,
-# and the host's and the installer's kernels once make kernel-host or
-# make install-media ran in the tree: these read the five VM flavors'
-# alone.  The make kernel above has made it.
-if [ "$(awk '$1 ~ /^(guest-std|netvm|gfxvm|screen|backup)$/ { print $1 }' \
+# ttvm, the device VM's devvm, the gfx VM's gfxvm and the screen VM's
+# screen in the index.  The index holds lines of others too: the Mesa
+# overlay's (nctx-mesa), the GSP firmware's (gpu-fw), each held by its
+# own cases, and the host's and the installer's kernels once make
+# kernel-host or make install-media ran in the tree: these read the six
+# VM flavors' alone.  The make kernel above has made it.
+if [ "$(awk '$1 ~ /^(guest-std|netvm|ttvm|devvm|gfxvm|screen)$/ { print $1 }' \
     "$OUT/index" | sort | uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
-    "backup:1 gfxvm:1 guest-std:1 netvm:1 screen:1 " ]
+    "devvm:1 gfxvm:1 guest-std:1 netvm:1 screen:1 ttvm:1 " ]
 then
-	pass "make kernel indexes five flavors, guest-std, netvm, gfxvm," \
-	    "screen, backup"
+	pass "make kernel indexes six flavors, guest-std, netvm, ttvm," \
+	    "devvm, gfxvm, screen"
 else
 	sed 's/^/    /' "$OUT/index"
-	fail "the index is not one line each of guest-std, netvm, gfxvm," \
-	    "screen, backup"
+	fail "the index is not one line each of guest-std, netvm, ttvm," \
+	    "devvm, gfxvm, screen"
 fi
 # The screen VM's image: its config
 # what kernel/screen.fragment states, virtio-gpu with no KMS beside no
@@ -738,11 +736,11 @@ else
 fi
 _vf=$(mkvar VM_FLAVORS)
 if [ "$(printf '%s\n' $_vf | sort | tr '\n' ' ')" = \
-    "gfxvm gpu-fw-ga10x gpu-fw-tu10x guest-std nctx-mesa nctx-mesa-manifest netvm screen ttvm " ]; then
-	pass "the release's VM kernels: the five kernels, nctx-mesa and its manifest, gpu-fw a family"
+    "devvm gfxvm gpu-fw-ga10x gpu-fw-tu10x guest-std nctx-mesa nctx-mesa-manifest netvm screen ttvm " ]; then
+	pass "the release's VM kernels: the six kernels, nctx-mesa and its manifest, gpu-fw a family"
 else
 	echo "    $_vf"
-	fail "the release's VM kernels are not the five kernels, nctx-mesa and its manifest, gpu-fw"
+	fail "the release's VM kernels are not the six kernels, nctx-mesa and its manifest, gpu-fw"
 fi
 
 
