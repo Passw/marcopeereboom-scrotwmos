@@ -75,6 +75,7 @@
 #include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_nat.h"
+#include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
@@ -103,6 +104,7 @@
 #include <linux/capability.h>
 #include <linux/input.h>
 #include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <linux/seccomp.h>
 #include <linux/module.h>
 
@@ -3637,6 +3639,114 @@ dev_input_read(int i, struct bus_conn *bus)
 }
 
 /*
+ * dev.vm's links, by index, 0 none: its switch port, the VMM's
+ * virtio-net, and the one USB adapter whose frames go through it, each
+ * redirected whole to the other (nl_redirect), both up and promiscuous.
+ * A second adapter is said and left down: two would join two LANs.
+ */
+static struct {
+	int	port;
+	int	nic;
+} dev_net;
+
+/* Link l, new or changed, or gone; its requests over rt. */
+static void
+dev_link(int rt, const struct nl_link *l, int gone)
+{
+	const unsigned int	on = IFF_UP | IFF_PROMISC;
+	char			line[96];
+
+	if (gone) {
+		if (l->index == dev_net.nic) {
+			dev_net.nic = 0;
+			(void)snprintf(line, sizeof(line), "dev: %s: the "
+			    "adapter gone\n", l->name);
+			guest_say(line);
+		}
+		return;
+	}
+	if (l->index == dev_net.port || l->index == dev_net.nic)
+		return;
+	switch (dev_agent_link("/sys", l->name)) {
+	case DEV_LINK_PORT:
+		if (dev_net.port == 0)
+			dev_net.port = l->index;
+		return;
+	case DEV_LINK_USB:
+		break;
+	default:
+		return;
+	}
+	if (dev_net.port == 0 || dev_net.nic != 0) {
+		(void)snprintf(line, sizeof(line), "dev: %s: an adapter not "
+		    "used: %s\n", l->name, dev_net.port == 0 ? "no port" :
+		    "one is used");
+		guest_say(line);
+		return;
+	}
+	if (nl_redirect(rt, l->index, dev_net.port) != 0 ||
+	    nl_redirect(rt, dev_net.port, l->index) != 0 ||
+	    nl_link_flags(rt, dev_net.port, on, on) != 0 ||
+	    nl_link_flags(rt, l->index, on, on) != 0) {
+		say_err("dev: the adapter's redirect", errno);
+		return;
+	}
+	dev_net.nic = l->index;
+	(void)snprintf(line, sizeof(line), "dev: %s: the adapter, its frames "
+	    "through the port\n", l->name);
+	guest_say(line);
+}
+
+/* Every link sysfs has, as dev_link: at the start, and after an overrun. */
+static void
+dev_link_walk(int rt)
+{
+	struct nl_link	 l;
+	struct dirent	*e;
+	DIR		*d;
+
+	/* An adapter whose end went in the overrun: none. */
+	if (dev_net.nic != 0 && nl_link_get(NULL, dev_net.nic, &l) != 0)
+		dev_net.nic = 0;
+	if ((d = opendir("/sys/class/net")) == NULL) {
+		say_err("dev: /sys/class/net", errno);
+		return;
+	}
+	while ((e = readdir(d)) != NULL)
+		if (e->d_name[0] != '.' && nl_link_get(e->d_name, 0, &l) == 0)
+			dev_link(rt, &l, 0);
+	(void)closedir(d);
+}
+
+/* The link group's messages on lfd, as dev_link. */
+static void
+dev_link_read(int lfd, int rt)
+{
+	static char		 buf[8192];
+	const struct nlmsghdr	*h;
+	struct nl_link		 l;
+	ssize_t			 n;
+	size_t			 left;
+
+	while ((n = recv(lfd, buf, sizeof(buf), MSG_DONTWAIT)) != 0) {
+		if (n < 0) {
+			if (errno == ENOBUFS)
+				dev_link_walk(rt);	/* some lost */
+			else if (errno != EINTR)
+				return;
+			continue;
+		}
+		left = (size_t)n;
+		for (h = (const struct nlmsghdr *)buf; NLMSG_OK(h, left);
+		    h = NLMSG_NEXT(h, left))
+			if ((h->nlmsg_type == RTM_NEWLINK ||
+			    h->nlmsg_type == RTM_DELLINK) &&
+			    nl_link_parse(h, &l) == 0)
+				dev_link(rt, &l, h->nlmsg_type == RTM_DELLINK);
+	}
+}
+
+/*
  * The device VM's role (swm_dev=usb, which only -O writes): its kernel held
  * to what dev.vm is given -- no modules, and no USB device authorized at its
  * arrival on any of the controllers' root hubs, read back from sysfs as 0 --
@@ -3645,7 +3755,10 @@ dev_input_read(int i, struct bus_conn *bus)
  * heard before the walk, so no device comes unsaid between them; one said
  * twice the compositor takes as its state.  The policy is the dom0's: dev.vm
  * binds nothing it was not told to.  The input nodes of the devices it was
- * told to bind are read, their events on the bus (dev_input_read).  PID 1
+ * told to bind are read, their events on the bus (dev_input_read).  A
+ * network adapter it was told to bind has its frames redirected through
+ * the switch port and back (dev_link), the links' changes heard as the
+ * uevents are, before the walk.  PID 1
  * reaps, and powers off on anything that fails, the bus's end too.  No user,
  * no share, no compositor of its own.
  */
@@ -3655,14 +3768,16 @@ guest_dev_usb(void)
 	static struct bus_msg	 in, out;
 	static char		 ev[8192];
 	struct sockaddr_nl	 sa;
+	struct sockaddr_nl	 la;
 	struct bus_conn		 bus;
-	struct pollfd		 pfd[2 + DEV_INPUTS];
+	struct pollfd		 pfd[3 + DEV_INPUTS];
 	struct dirent		*e;
 	DIR			*d;
 	socklen_t		 salen;
 	ssize_t			 n;
 	char			 p[PATH_MAX], v[16], line[96];
-	int			 hubs = 0, devs = 0, st, fd, ufd, rc, i;
+	int			 hubs = 0, devs = 0, st, fd, ufd, lfd, rt, rc;
+	int			 i;
 
 	if (access("/proc/modules", F_OK) == 0) {
 		guest_say("dev: a kernel with modules\n");
@@ -3680,6 +3795,18 @@ guest_dev_usb(void)
 		say_err("dev: /sys/bus/usb/devices and its uevents", errno);
 		guest_halt(RB_POWER_OFF);
 	}
+	/* The links' changes, heard before the walk, as the uevents. */
+	memset(&la, 0, sizeof(la));
+	la.nl_family = AF_NETLINK;
+	la.nl_groups = RTMGRP_LINK;
+	if ((lfd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) < 0 || bind(lfd, (struct sockaddr *)&la,
+	    sizeof(la)) != 0 || (rt = socket(AF_NETLINK, SOCK_RAW |
+	    SOCK_CLOEXEC, NETLINK_ROUTE)) < 0) {
+		say_err("dev: the links", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	dev_link_walk(rt);
 	while ((e = readdir(d)) != NULL) {
 		if (strncmp(e->d_name, "usb", 3) == 0) {
 			/* A root hub: its devices wait for dom0's word. */
@@ -3725,16 +3852,17 @@ guest_dev_usb(void)
 	guest_say("dev: on the bus\n");
 	pfd[0].fd = fd;
 	pfd[1].fd = ufd;
+	pfd[2].fd = lfd;
 	for (i = 0; i < DEV_INPUTS; i++)
 		dev_in[i].fd = -1;
 	for (;;) {
-		for (i = 0; i < 2 + DEV_INPUTS; i++) {
-			if (i >= 2)
-				pfd[i].fd = dev_in[i - 2].fd;
+		for (i = 0; i < 3 + DEV_INPUTS; i++) {
+			if (i >= 3)
+				pfd[i].fd = dev_in[i - 3].fd;
 			pfd[i].events = POLLIN;
 			pfd[i].revents = 0;
 		}
-		if (poll(pfd, 2 + DEV_INPUTS, 1000) < 0 && errno != EINTR) {
+		if (poll(pfd, 3 + DEV_INPUTS, 1000) < 0 && errno != EINTR) {
 			say_err("dev: poll", errno);
 			guest_halt(RB_POWER_OFF);
 		}
@@ -3750,8 +3878,10 @@ guest_dev_usb(void)
 			    1 && bus_conn_send(&bus, &out) != 0)
 				break;
 		}
+		if (pfd[2].revents != 0)
+			dev_link_read(lfd, rt);
 		for (i = 0; i < DEV_INPUTS; i++)
-			if (pfd[2 + i].revents != 0 && dev_in[i].fd >= 0 &&
+			if (pfd[3 + i].revents != 0 && dev_in[i].fd >= 0 &&
 			    dev_input_read(i, &bus) != 0)
 				break;
 		if (i < DEV_INPUTS)

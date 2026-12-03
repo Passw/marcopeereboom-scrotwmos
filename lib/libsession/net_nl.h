@@ -147,8 +147,21 @@ int	 nl_link_del(int fd, const char *name);
  * link's IFLA_LINK_NETNSID is such an id: getting the link gives one.
  */
 int	 nl_nsid(int ns);
+/*
+ * Link index's IFF_* flags in change set as flags has them, the rest
+ * left, over the rtnetlink socket fd: 0, or -1.
+ */
+int	 nl_link_flags(int fd, int index, unsigned int flags,
+	    unsigned int change);
 /* Link index up, or down, over the rtnetlink socket fd: 0, or -1. */
 int	 nl_link_up(int fd, int index, int up);
+/*
+ * Every frame link from receives sent out of link to, whole, and no
+ * further into this host: from's clsact qdisc made again (its filters
+ * gone with the old one), an ingress matchall filter on it, its action a
+ * mirred egress redirect to to, over the rtnetlink socket fd: 0, or -1.
+ */
+int	 nl_redirect(int fd, int from, int to);
 /*
  * Link index a port of the bridge of index master (0: of none), over the
  * rtnetlink socket fd: 0, or -1.

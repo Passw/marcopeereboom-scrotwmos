@@ -444,13 +444,79 @@ test_translate(void)
 	    "a sum held; a message not valid or not INPUT ends the bus");
 }
 
+/* root/rel a symlink to to. */
+static int
+fake_link(const char *rel, const char *to)
+{
+	char	path[PATH_MAX];
+
+	if (snprintf(path, sizeof(path), "%s/%s", root, rel) >=
+	    (int)sizeof(path))
+		return (-1);
+	return (symlink(to, path));
+}
+
+/*
+ * A network link as sysfs has it: class/net/name to its directory under
+ * its device dev, whose device link goes back to dev, and dev's driver
+ * drv ("" none).
+ */
+static int
+fake_net(const char *name, const char *dev, const char *drv)
+{
+	char	rel[PATH_MAX], to[PATH_MAX];
+
+	(void)snprintf(rel, sizeof(rel), "devices/%s/net/%s/ifindex", dev,
+	    name);
+	if (fake(rel, "1") != 0 || fake("class/net/keep", "") != 0)
+		return (-1);
+	(void)snprintf(rel, sizeof(rel), "devices/%s/net/%s/device", dev,
+	    name);
+	if (fake_link(rel, "../..") != 0)
+		return (-1);
+	(void)snprintf(rel, sizeof(rel), "class/net/%s", name);
+	(void)snprintf(to, sizeof(to), "../../devices/%s/net/%s", dev, name);
+	if (fake_link(rel, to) != 0)
+		return (-1);
+	if (drv[0] == '\0')
+		return (0);
+	(void)snprintf(rel, sizeof(rel), "devices/%s/driver", dev);
+	(void)snprintf(to, sizeof(to), "../../bus/x/drivers/%s", drv);
+	return (fake_link(rel, to));
+}
+
+static void
+test_link(void)
+{
+	int	ok;
+
+	if (fake_net("eth0", "pci0/virtio0", "virtio_net") != 0 ||
+	    fake_net("eth1", "pci0/usb2/2-1/2-1:1.0", "r8152") != 0 ||
+	    fake_net("lo", "virtual", "") != 0 ||
+	    fake_net("eth2", "pci0/0000:00:05.0", "e1000e") != 0) {
+		tally_check(0, "link: the fake sysfs");
+		return;
+	}
+	ok = dev_agent_link(root, "eth0") == DEV_LINK_PORT &&
+	    dev_agent_link(root, "eth1") == DEV_LINK_USB &&
+	    dev_agent_link(root, "lo") == DEV_LINK_NONE &&
+	    dev_agent_link(root, "eth2") == DEV_LINK_NONE &&
+	    dev_agent_link(root, "eth9") == DEV_LINK_NONE &&
+	    dev_agent_link(root, "") == DEV_LINK_NONE &&
+	    dev_agent_link(root, "..") == DEV_LINK_NONE &&
+	    dev_agent_link(root, "../net/eth1") == DEV_LINK_NONE;
+	tally_check(ok, "link: virtio-net's driver is the port, a link under "
+	    "a root hub an adapter; any other link, a missing one, or a name "
+	    "with a path is neither");
+}
+
 int
 main(void)
 {
 	const char	*tmp = getenv("TMPDIR");
 	char		 rm[sizeof(root) + 16];
 
-	tally_plan(11);
+	tally_plan(12);
 	(void)snprintf(root, sizeof(root), "%s/test_dev_agent.XXXXXX",
 	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
 	if (mkdtemp(root) == NULL) {
@@ -468,6 +534,7 @@ main(void)
 	test_table();
 	test_input();
 	test_translate();
+	test_link();
 	(void)snprintf(rm, sizeof(rm), "rm -rf -- '%s'", root);
 	if (system(rm) != 0)
 		tally_detail("%s left", root);

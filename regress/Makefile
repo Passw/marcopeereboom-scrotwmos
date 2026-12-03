@@ -49,7 +49,7 @@ LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 MON_POINTS_SRCS = ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_fscreen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer $(B)/test_dev_agent \
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_fscreen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer $(B)/test_dev_agent $(B)/test_nl_redirect \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub $(B)/test_mon_warm \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy $(B)/test_chromium_flags $(B)/test_chromium_lock \
@@ -1261,6 +1261,9 @@ $(B)/test_f7_detail: ../bin/swm-wl/wl_f7.c ../bin/swm-wl/wl_fscreen.c \
 $(B)/test_dev_agent: ../bin/swm-wl/wl_devvm.c $(LIBSESSION) $(LIBBUS) \
     $(LIBCOMPAT) ../lib/libsession/dev_agent.h ../bin/swm-wl/wl_devvm.h
 
+# dev.vm's redirect with real frames in a netns (root; a skip without).
+$(B)/test_nl_redirect: $(LIBSESSION) $(LIBCOMPAT) ../lib/libsession/net_nl.h
+
 # The monitor's answers judged on now (wl_answer.c): its callers' rules.
 $(B)/test_wl_answer: ../bin/swm-wl/wl_answer.c $(LIBCOMPAT) \
     ../bin/swm-wl/wl_answer.h ../bin/swm-wl/wl_fscreen.h
@@ -2369,6 +2372,7 @@ SUITES = test_tally \
 	test_f9_table \
 	test_wl_answer \
 	test_dev_agent \
+	test_nl_redirect \
 	test_mon_tm \
 	test_qz \
 	test_libtt \
@@ -3227,6 +3231,11 @@ $(OK)/test_dev_agent: $(B)/test_dev_agent | $(OK)
 	@$(B)/test_dev_agent
 	@touch $@
 
+$(OK)/test_nl_redirect: $(B)/test_nl_redirect | $(OK)
+	@echo "=== Running test_nl_redirect (the redirect needs root) ==="
+	@$(B)/test_nl_redirect
+	@touch $@
+
 $(OK)/test_panel_gate: $(B)/test_panel_gate | $(OK)
 	@echo "=== Running test_panel_gate ==="
 	@$(B)/test_panel_gate
@@ -4052,7 +4061,7 @@ swmtool-proof: $(LIBKEYS) swmtool-nokey
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_dom0_totp test_byol_hook test_ttd test_ttd_btrfs test_byol_recover test_byol_vmnat test_vm_boot test_ct_boot test_ct_rootless test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_luks_interop test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_nl_redirect test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_dom0_totp test_byol_hook test_ttd test_ttd_btrfs test_byol_recover test_byol_vmnat test_vm_boot test_ct_boot test_ct_rootless test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_luks_interop test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -4115,6 +4124,12 @@ $(ROOT_OK)/test_session: $(B)/runbox $(B)/test_session $(B)/ignore_term \
 $(ROOT_OK)/test_net_tap: $(B)/runbox $(B)/test_net_tap | $(ROOT_OK)
 	@echo "=== Running net tap tests as root (the live tap) ==="
 	@$(BOX) $(B)/test_net_tap
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_nl_redirect: $(B)/runbox $(B)/test_nl_redirect | $(ROOT_OK)
+	@echo "=== Running test_nl_redirect as root (frames through the redirect) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_nl_redirect
 	@echo ""
 	@touch $@
 

@@ -20,11 +20,15 @@
 
 #include <netinet/in.h>			/* htonl */
 #include <linux/genetlink.h>
+#include <linux/if_ether.h>		/* ETH_P_ALL */
 #include <linux/if_link.h>
 #include <linux/neighbour.h>
 #include <linux/net_namespace.h>	/* NETNSA_* */
 #include <linux/netlink.h>
+#include <linux/pkt_cls.h>
+#include <linux/pkt_sched.h>
 #include <linux/rtnetlink.h>
+#include <linux/tc_act/tc_mirred.h>
 #include <linux/veth.h>		/* VETH_INFO_PEER */
 
 #include <errno.h>
@@ -612,7 +616,7 @@ nl_link_del(int fd, const char *name)
 }
 
 int
-nl_link_up(int fd, int index, int up)
+nl_link_flags(int fd, int index, unsigned int flags, unsigned int change)
 {
 	struct nlbuf		*b;
 	struct ifinfomsg	 ifi;
@@ -623,12 +627,86 @@ nl_link_up(int fd, int index, int up)
 	memset(&ifi, 0, sizeof(ifi));
 	ifi.ifi_family = AF_UNSPEC;
 	ifi.ifi_index = index;
-	ifi.ifi_flags = up ? IFF_UP : 0;
-	ifi.ifi_change = IFF_UP;
+	ifi.ifi_flags = flags & change;
+	ifi.ifi_change = change;
 	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
 	    sizeof(ifi));
 	nl_msg_end(b);
 	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
+}
+
+int
+nl_link_up(int fd, int index, int up)
+{
+	return (nl_link_flags(fd, index, up ? IFF_UP : 0, IFF_UP));
+}
+
+/* A tcmsg of link index, its parent and handle: the qdisc's and filter's. */
+static void
+nl_tc_msg(struct nlbuf *b, uint16_t type, uint16_t flags, int index,
+    uint32_t parent, uint32_t handle, uint32_t info)
+{
+	struct tcmsg	tcm;
+
+	memset(&tcm, 0, sizeof(tcm));
+	tcm.tcm_family = AF_UNSPEC;
+	tcm.tcm_ifindex = index;
+	tcm.tcm_parent = parent;
+	tcm.tcm_handle = handle;
+	tcm.tcm_info = info;
+	nl_msg(b, type, NLM_F_REQUEST | NLM_F_ACK | flags, 1, &tcm,
+	    sizeof(tcm));
+}
+
+int
+nl_redirect(int fd, int from, int to)
+{
+	struct nlbuf		*b;
+	struct tc_mirred	 m;
+	uint32_t		 skip = TCA_CLS_FLAGS_SKIP_HW;
+	size_t			 opt, acts, act, aopt;
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	/* Its clsact, and with it every filter it had: none is no fault. */
+	nl_tc_msg(b, RTM_DELQDISC, 0, from, TC_H_CLSACT,
+	    TC_H_MAKE(TC_H_CLSACT, 0), 0);
+	nl_attr_str(b, TCA_KIND, "clsact");
+	nl_msg_end(b);
+	if (nl_talk(fd, b, 1) != 0 && errno != ENOENT && errno != EINVAL) {
+		free(b);
+		return (-1);
+	}
+	memset(b, 0, sizeof(*b));
+	nl_tc_msg(b, RTM_NEWQDISC, NLM_F_CREATE | NLM_F_EXCL, from,
+	    TC_H_CLSACT, TC_H_MAKE(TC_H_CLSACT, 0), 0);
+	nl_attr_str(b, TCA_KIND, "clsact");
+	nl_msg_end(b);
+	/* Every frame in, of any protocol, out of to: stolen, so no more. */
+	nl_tc_msg(b, RTM_NEWTFILTER, NLM_F_CREATE | NLM_F_EXCL, from,
+	    TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_INGRESS), 0,
+	    TC_H_MAKE(1U << 16, htons(ETH_P_ALL)));
+	nl_attr_str(b, TCA_KIND, "matchall");
+	opt = nl_nest(b, TCA_OPTIONS);
+	nl_attr(b, TCA_MATCHALL_FLAGS, &skip, sizeof(skip));
+	acts = nl_nest(b, TCA_MATCHALL_ACT);
+	act = nl_nest(b, 1);
+	nl_attr_str(b, TCA_ACT_KIND, "mirred");
+	aopt = nl_nest(b, TCA_ACT_OPTIONS);
+	memset(&m, 0, sizeof(m));
+	m.action = TC_ACT_STOLEN;
+	m.eaction = TCA_EGRESS_REDIR;
+	m.ifindex = (uint32_t)to;
+	nl_attr(b, TCA_MIRRED_PARMS, &m, sizeof(m));
+	nl_nest_end(b, aopt);
+	nl_nest_end(b, act);
+	nl_nest_end(b, acts);
+	nl_nest_end(b, opt);
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 2);
 	free(b);
 	return (rv);
 }

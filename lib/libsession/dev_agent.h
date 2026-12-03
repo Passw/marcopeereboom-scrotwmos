@@ -77,4 +77,14 @@ void	dev_agent_input_init(struct bus_msg *out);
 int	dev_agent_input_add(struct bus_msg *out, uint16_t type, uint16_t code,
 	    int32_t value);
 
+/*
+ * The network link ifname under sysroot: DEV_LINK_PORT when its driver
+ * is virtio-net (the VMM's, its switch port), DEV_LINK_USB when it sits
+ * under a root hub (an adapter), DEV_LINK_NONE for any other or none.
+ */
+#define DEV_LINK_NONE	0
+#define DEV_LINK_PORT	1
+#define DEV_LINK_USB	2
+int	dev_agent_link(const char *sysroot, const char *ifname);
+
 #endif /* _DEV_AGENT_H_ */

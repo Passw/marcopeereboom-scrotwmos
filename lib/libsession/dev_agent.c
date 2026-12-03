@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>			/* readlink */
 
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/dev_agent.h"
@@ -149,6 +150,33 @@ dev_agent_input_node(const char *buf, size_t n, char *node, size_t len)
 	action = sys_uevent_field(buf, n, "ACTION");
 	return (strcmp(action, "add") == 0 ? 1 :
 	    strcmp(action, "remove") == 0 ? 2 : 0);
+}
+
+int
+dev_agent_link(const char *sysroot, const char *ifname)
+{
+	char		 p[PATH_MAX], l[PATH_MAX];
+	const char	*base;
+	ssize_t		 n;
+
+	if (ifname[0] == '\0' || strchr(ifname, '/') != NULL ||
+	    strcmp(ifname, ".") == 0 || strcmp(ifname, "..") == 0)
+		return (DEV_LINK_NONE);
+	/* Its device's driver: virtio-net's is the port. */
+	if (snprintf(p, sizeof(p), "%s/class/net/%s/device/driver", sysroot,
+	    ifname) < (int)sizeof(p) &&
+	    (n = readlink(p, l, sizeof(l) - 1)) > 0) {
+		l[n] = '\0';
+		base = strrchr(l, '/');
+		if (strcmp(base != NULL ? base + 1 : l, "virtio_net") == 0)
+			return (DEV_LINK_PORT);
+	}
+	/* Its place: under a root hub is a USB device's. */
+	if (snprintf(p, sizeof(p), "%s/class/net/%s", sysroot, ifname) >=
+	    (int)sizeof(p) || (n = readlink(p, l, sizeof(l) - 1)) <= 0)
+		return (DEV_LINK_NONE);
+	l[n] = '\0';
+	return (strstr(l, "/usb") != NULL ? DEV_LINK_USB : DEV_LINK_NONE);
 }
 
 void
