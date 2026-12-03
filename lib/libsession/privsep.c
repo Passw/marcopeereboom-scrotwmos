@@ -10035,6 +10035,9 @@ monitor_trunk_tick(void)
 	reach[NET_TAG_BACKUP - 1] = monitor_backup.reach;
 	if (ports[NET_TAG_BACKUP - 1] >= 0)
 		live++;
+	/* dev.vm's: no port of its own yet. */
+	ports[NET_TAG_UPLINK - 1] = -1;
+	reach[NET_TAG_UPLINK - 1] = 0;
 	/*
 	 * A measure's card is ready between its scratch VMs, its row
 	 * allowed for them: a trunk started meanwhile would take it.  One

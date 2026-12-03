@@ -134,8 +134,12 @@ net_agent_port_serve(int fd, int s, const char *lower,
 	*op = rec[0];
 	*tag = rec[1];
 	if (*op == NET_AGENT_ADD) {
-		/* What it reaches, before it carries a packet. */
-		if ((reach != NULL && reach(*tag, rec[2]) != 0) ||
+		/*
+		 * What it reaches, before it carries a packet; dev.vm's is a
+		 * link of this VM's and reaches nothing as a client.
+		 */
+		if ((*tag != NET_TAG_UPLINK && reach != NULL &&
+		    reach(*tag, rec[2]) != 0) ||
 		    net_port_up(s, lower, *tag) != 0)
 			return (-1);
 	} else {

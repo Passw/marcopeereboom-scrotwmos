@@ -16,6 +16,7 @@
 
 #include "net_tap.h"
 #include "lib/libsession/net_nl.h"
+#include "lib/libsession/net_switch.h"	/* NET_TAG_UPLINK */
 #include "lib/libsession/sysfs.h"
 
 #include <sys/ioctl.h>
@@ -403,7 +404,8 @@ net_port_name(char *name, size_t len, const char *lower, uint32_t tag)
 		errno = EINVAL;
 		return (-1);
 	}
-	r = snprintf(name, len, "%s.%u", lower, tag);
+	r = tag == NET_TAG_UPLINK ? snprintf(name, len, "%s", NET_UPLINK_DEV) :
+	    snprintf(name, len, "%s.%u", lower, tag);
 	if (r < 0 || (size_t)r >= len) {
 		errno = ENAMETOOLONG;
 		return (-1);
@@ -411,14 +413,29 @@ net_port_name(char *name, size_t len, const char *lower, uint32_t tag)
 	return (0);
 }
 
+/* VLAN device name removed: 0, or -1. */
+static int
+vlan_del(int s, const char *name)
+{
+	struct vlan_ioctl_args	va;
+
+	memset(&va, 0, sizeof(va));
+	va.cmd = DEL_VLAN_CMD;
+	(void)strlcpy(va.device1, name, sizeof(va.device1));
+	return (ioctl(s, SIOCSIFVLAN, &va) == -1 ? -1 : 0);
+}
+
 /*
  * One port of the net VM (net_tap.h): the VLAN device <lower>.<tag> on
- * the trunk's lower device, the tag's gateway on it, up.
+ * the trunk's lower device, the tag's gateway on it, up.  dev.vm's,
+ * NET_TAG_UPLINK, is a link and no client: renamed out of the ports'
+ * prefix, which every client rule matches, with no address, and down.
  */
 int
 net_port_up(int s, const char *lower, uint32_t tag)
 {
 	struct vlan_ioctl_args	va;
+	struct ifreq		ifr;
 	struct net_tap		nt;
 	char			name[IFNAMSIZ];
 	int			saved;
@@ -432,11 +449,23 @@ net_port_up(int s, const char *lower, uint32_t tag)
 	va.u.VID = (int)tag;
 	if (ioctl(s, SIOCSIFVLAN, &va) == -1)
 		return (-1);
+	if (tag == NET_TAG_UPLINK) {
+		memset(&ifr, 0, sizeof(ifr));
+		(void)snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s.%u",
+		    lower, tag);
+		(void)strlcpy(ifr.ifr_newname, name, sizeof(ifr.ifr_newname));
+		if (ioctl(s, SIOCSIFNAME, &ifr) == 0)
+			return (0);
+		saved = errno;
+		(void)vlan_del(s, ifr.ifr_name);
+		errno = saved;
+		return (-1);
+	}
 	if (net_if_addr_up(s, name, nt.host_addr, nt.netmask) == 0)
 		return (0);
 	/* All or nothing: a half-made port would read as a held tag. */
 	saved = errno;
-	(void)net_port_down(s, lower, tag);
+	(void)vlan_del(s, name);
 	errno = saved;
 	return (-1);
 }
@@ -448,15 +477,11 @@ net_port_up(int s, const char *lower, uint32_t tag)
 int
 net_port_down(int s, const char *lower, uint32_t tag)
 {
-	struct vlan_ioctl_args	va;
-	char			name[IFNAMSIZ];
+	char	name[IFNAMSIZ];
 
 	if (net_port_name(name, sizeof(name), lower, tag) != 0)
 		return (-1);
-	memset(&va, 0, sizeof(va));
-	va.cmd = DEL_VLAN_CMD;
-	(void)strlcpy(va.device1, name, sizeof(va.device1));
-	return (ioctl(s, SIOCSIFVLAN, &va) == -1 ? -1 : 0);
+	return (vlan_del(s, name));
 }
 
 /* Whether the net VM takes an ADD (net_tap.h). */

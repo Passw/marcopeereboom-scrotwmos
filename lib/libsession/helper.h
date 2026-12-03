@@ -53,7 +53,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		70	/* v70: DISK_STATUS's hot-plug use
+#define HELPER_VERSION		71	/* v71: NET_STATUS's port_name
+					 * a port more, dev.vm's;
+					 * v70: DISK_STATUS's hot-plug use
 					 * and who, DISK_ADD's kind, DISK_GIVE;
 					 * v69: DISK_STATUS's disks and add,
 					 * DISK_ADD, F6's;
@@ -434,7 +436,7 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 
 #define HELPER_NET_NAME		16	/* IFNAMSIZ */
 #define HELPER_NET_DNS		3	/* NET_DHCP_DNS_MAX */
-#define HELPER_NET_PORTS	257	/* NET_SWITCH_PORTS */
+#define HELPER_NET_PORTS	258	/* NET_SWITCH_PORTS */
 #define HELPER_NET_NICS		VFIO_FN_MAX	/* the trunk's functions */
 /*
  * A network function F5 names: its address ("" none), ids and class; the

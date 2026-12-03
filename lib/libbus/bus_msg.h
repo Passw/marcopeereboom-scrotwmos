@@ -40,7 +40,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	20	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	21	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -60,7 +60,9 @@
 					 * SPAWN_DONE; 19: OPEN, _DATA,
 					 * _TAKEN, _DONE, _HERE, _OWN,
 					 * FILE_IN, _TAKEN, _FAILED; 20:
-					 * SPAWN_OWN */
+					 * SPAWN_OWN; 21:
+					 * NET_STATS a port more,
+					 * dev.vm's */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -69,9 +71,9 @@
 #define BUS_MINOR_NET_MODE	11
 /*
  * The minor NET_STATS needs from the compositor, and its size, a count
- * for each of its ports, from the net VM (see below).
+ * for each of its ports, dev.vm's too, from the net VM (see below).
  */
-#define BUS_MINOR_NET_STATS	17
+#define BUS_MINOR_NET_STATS	21
 /*
  * The minor of a session's menus: it says when one opens and closes
  * (MENU), and takes a POINTER press on surface 0 as a press outside
@@ -1219,7 +1221,7 @@ _Static_assert(sizeof(struct bus_net_uplink) == 64, "the uplink is packed");
  * monitor names the same function by it; a count not read is zeros.
  * Past nnic, zeros.  BUS_NET_STATS_NICS is the VMM's most functions.
  */
-#define BUS_NET_STATS_PORTS	257
+#define BUS_NET_STATS_PORTS	258
 #define BUS_NET_STATS_HELD	(howmany(BUS_NET_STATS_PORTS, 64) * 8)
 #define BUS_NET_STATS_NICS	8
 struct bus_net_count {

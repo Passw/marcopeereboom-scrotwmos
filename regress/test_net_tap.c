@@ -1157,6 +1157,15 @@ test_ports(const char *lower)
 	tally_check(net_if_up(s, lower) == 0 && net_port_up(s, lower, 2) == 0 &&
 	    vlan_is(name, 2, lower),
 	    "port 2, the lower up again: a port");
+	/* dev.vm's: a link of the net VM's, out of the ports' prefix. */
+	vlan_name(name, lower, NET_TAG_UPLINK);
+	tally_check(strcmp(name, NET_UPLINK_DEV) == 0 &&
+	    net_port_up(s, lower, NET_TAG_UPLINK) == 0 &&
+	    vlan_is(name, NET_TAG_UPLINK, lower) && if_addr(name) == 0 &&
+	    !if_is_up(name) && net_port_down(s, lower, NET_TAG_UPLINK) == 0 &&
+	    if_nametoindex(name) == 0,
+	    "dev.vm's tag: " NET_UPLINK_DEV ", VID %u on the lower, no address, "
+	    "down; gone at its DEL", (unsigned)NET_TAG_UPLINK);
 	test_stats_live(lower);
 	test_port_down(s, lower);
 	test_port_serve(s, lower);

@@ -147,6 +147,7 @@ net_tap_vm_name(char *name, size_t len, const uint8_t *mac, int nic)
  * A port's device name, <lower>.<tag>: the kernel takes VID 0 and names
  * the device lower.tag in a fresh namespace
  * (VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD), so the range is checked here.
+ * dev.vm's, NET_TAG_UPLINK, is NET_UPLINK_DEV (net_port_up renames it).
  * 0, or -1 with errno (EINVAL, ENAMETOOLONG).
  */
 int	net_port_name(char *name, size_t len, const char *lower, uint32_t tag);

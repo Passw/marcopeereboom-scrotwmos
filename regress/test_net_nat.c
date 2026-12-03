@@ -958,7 +958,7 @@ test_ct_want(void)
 	const uint32_t	need = NET_NAT_CT_NEED(NET_SWITCH_PORTS);
 	const uint32_t	dom0 = NET_NAT_CT_NEED(MONITOR_MAX_SESSIONS);
 
-	tally_check(need == 453344 && net_nat_ct_want(0, NET_SWITCH_PORTS) ==
+	tally_check(need == 455104 && net_nat_ct_want(0, NET_SWITCH_PORTS) ==
 	    need && net_nat_ct_want(1024, NET_SWITCH_PORTS) == need,
 	    "ct size: below the need (a small VM's 1024), the need: each "
 	    "switch port's cap, burst and 30 s of its rate, and 1024");

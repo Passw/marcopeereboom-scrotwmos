@@ -157,14 +157,19 @@
 #endif
 
 /*
- * One for each session's slot, a tag its slot + 1; and one past them,
- * NET_TAG_BACKUP, ttvm's when its place is NFS or SMB.  The net VM's
- * NET_STATS has a count for each (BUS_NET_STATS_PORTS).  A set of tags
- * is a bit array, tag - 1 its bit (setbit, <sys/param.h>).
+ * One for each session's slot, a tag its slot + 1; one past them,
+ * NET_TAG_BACKUP, ttvm's when its place is NFS or SMB; and the last,
+ * NET_TAG_UPLINK, dev.vm's: a USB network adapter's frames, a link of
+ * the net VM's and never a client, its device NET_UPLINK_DEV
+ * (net_port_name).  The net VM's NET_STATS has a count for each
+ * (BUS_NET_STATS_PORTS).  A set of tags is a bit array, tag - 1 its bit
+ * (setbit, <sys/param.h>).
  */
-#define NET_SWITCH_PORTS	(MONITOR_MAX_SESSIONS + 1)
+#define NET_SWITCH_PORTS	(MONITOR_MAX_SESSIONS + 2)
 #define NET_SWITCH_TAG_BYTES	howmany(NET_SWITCH_PORTS, NBBY)
-#define NET_TAG_BACKUP		NET_SWITCH_PORTS
+#define NET_TAG_BACKUP		(MONITOR_MAX_SESSIONS + 1)
+#define NET_TAG_UPLINK		(NET_TAG_BACKUP + 1)
+#define NET_UPLINK_DEV		"devvm"
 #define NET_SWITCH_SEGS		(UIO_MAXIOV - 1)	/* a chain's segments */
 #define NET_SWITCH_VIDS		4096	/* every 12-bit VLAN ID */
 #define NET_SWITCH_MACS		(2 * ETH_ALEN)	/* the tag goes after */
