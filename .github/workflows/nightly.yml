@@ -1,0 +1,410 @@
+# Nightly: each night main changed builds the appliance and publishes
+# it as the rolling "nightly" prerelease, signed with the nightly keys:
+# three signify keys (kernel, release, installer), their secret halves
+# the secrets of the "nightly" environment, which only main may read,
+# their public halves in release/keys/nightly, marked not-a-release.  On
+# main a missing key is a failure, never a fallback.  A pull request
+# that changes what the nightly builds builds it too, with three keys
+# made for the run, and publishes nothing.
+#
+# It runs on GitHub alone: a mirror's CI reads this directory too,
+# and has no nightly keys.
+#
+# Each secret key is on disk only for the step that signs with it: the
+# musl root, the dom0 and the agent (the third-party builds) are made
+# before any is written.  The kernel key is there while make builds
+# the kernels it signs, and the release and installer keys while make install-media
+# lays the live system down before it signs the installer kernel.
+#
+# The build job reads; the publish job, which only downloads what the
+# build made, is the one that writes, and only from main's head.  The
+# image and the actions are pinned by digest.
+
+name: nightly
+
+on:
+  schedule:
+    - cron: '47 5 * * *'
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - Makefile
+      - mk/**
+      - installer/Makefile
+      - bin/swm-wl/Makefile
+      - bin/swm-x11/Makefile
+      - scripts/**
+      - kernel/**
+      - bin/swm-wl/upstream
+      - release/**
+      - lib/libkeys/release.mk
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request's newer push cancels its older build; main's builds run
+# to their end, one at a time.
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The night's run: main's head against the head of nightly's last
+  # finished run on main.  The same head builds nothing.
+  changed:
+    if: github.server_url == 'https://github.com' &&
+      github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.head.outputs.run }}
+    steps:
+      - id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          h=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=1" \
+              -q '.workflow_runs[0].head_sha // ""')
+          echo "main $GITHUB_SHA, last run ${h:-none}"
+          [ "$h" = "$GITHUB_SHA" ] && r=false || r=true
+          echo "run=$r" >> "$GITHUB_OUTPUT"
+
+  media:
+    needs: changed
+    if: >-
+      !cancelled() && github.server_url == 'https://github.com' &&
+      (github.event_name != 'schedule' ||
+      needs.changed.outputs.run == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    environment: >-
+      ${{ github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' && 'nightly' || '' }}
+    # The musl root chroots and the media loop-mounts: privileged, as
+    # the build host's sudo is.  The host's /dev: a container's /dev is
+    # a copy made at its start, so the loop device's partitions
+    # (losetup -P) never show in it.  The runner's SDKs, mounted to be
+    # emptied: the six kernel trees fill the disk the runner leaves.
+    container:
+      image: ghcr.io/void-linux/void-glibc-full@sha256:9533af64ff46c0173b671ebc3477857c622afdb36eaf11f51419adb0a32f9f90
+      options: >-
+        --privileged -v /dev:/dev
+        -v /usr/local/lib/android:/runner/android
+        -v /usr/share/dotnet:/runner/dotnet
+        -v /opt/ghc:/runner/ghc
+        -v /opt/hostedtoolcache:/runner/toolcache
+    env:
+      ONMAIN: >-
+        ${{ github.event_name != 'pull_request' &&
+        github.ref == 'refs/heads/main' }}
+    steps:
+      - name: room
+        run: |
+          df -h /
+          rm -rf /runner/android/* /runner/dotnet/* /runner/ghc/* \
+              /runner/toolcache/*
+          df -h /
+      # git and make to check out and read Makefile.void, which lists
+      # the rest.
+      - name: git
+        run: |
+          xbps-install -Syu xbps
+          xbps-install -Syu
+          xbps-install -y git make
+      # The whole history: the package and the signed headers take the
+      # commit's date and version from git.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: packages
+        run: |
+          make -f Makefile.void deps-media
+          xbps-query -l > "$RUNNER_TEMP/packages"
+      # The build runs as a user with sudo, as on the build host; make
+      # test makes user namespaces as that user.
+      - name: user
+        run: |
+          useradd -m -s /bin/sh ci
+          echo 'ci ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/ci
+          chown -R ci:ci .
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          [ ! -e $f ] || echo 0 > $f
+      # The upstream sources the build fetches (the kernel's, and mk/agent.mk's
+      # for the stack the dom0 and the agent link), keyed on their pins:
+      # each is checked against its pinned digest after it is restored, as
+      # after a fetch.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            /home/ci/.cache/scrotwmos/kernel/dl
+            /home/ci/.cache/scrotwmos/dl
+          key: nightly-dl-${{ hashFiles('kernel/upstream', 'bin/swm-wl/upstream') }}
+      # The kernels' source and build trees (the kernel cache's src and
+      # obj), from main's last nightly: make finds a flavor whose inputs
+      # did not change built, and kbuild redoes only what did.  Keyed on
+      # the toolchain the packages step installed (a new gcc is a cold
+      # build); restored from main's caches, or a branch's own (GitHub
+      # scopes a branch's caches to it: main never restores one); saved
+      # from main, or a hand-run on a branch, after the keys are gone.  No
+      # key is in these trees; certs/ is left out all the same.
+      - name: kernel trees' key
+        id: ktree
+        run: |
+          t=$(grep -E '^ii (gcc|binutils|flex|bison|make|perl|elfutils|openssl|zstd|xz)-[0-9]' \
+              "$RUNNER_TEMP/packages" | sha256sum | cut -c1-16)
+          echo "key=kernel-trees-$t" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            /home/ci/.cache/scrotwmos/kernel/src
+            /home/ci/.cache/scrotwmos/kernel/obj
+            !/home/ci/.cache/scrotwmos/kernel/obj/*/certs
+          key: ${{ steps.ktree.outputs.key }}-${{ github.sha }}
+          restore-keys: ${{ steps.ktree.outputs.key }}-
+      - name: the cache, the build user's
+        run: |
+          [ ! -d build ] || chown -R ci:ci build
+          [ ! -d /home/ci/.cache ] || chown -R ci:ci /home/ci/.cache
+          [ ! -d /home/ci/musl-dev ] || chown ci:ci /home/ci/musl-dev
+      # The public keys the build pins, in a key directory marked
+      # not-a-release: on main the nightly's, each checked against its
+      # secret half by signing and verifying a canary; on a pull request
+      # three made for the run.  putkey, for the signing steps, puts one
+      # secret key where the build reads it, the ci user's alone.
+      - name: keys
+        env:
+          NIGHTLY_KERNEL_KEY: ${{ secrets.NIGHTLY_KERNEL_KEY }}
+          NIGHTLY_RELEASE_KEY: ${{ secrets.NIGHTLY_RELEASE_KEY }}
+          NIGHTLY_INSTALLER_KEY: ${{ secrets.NIGHTLY_INSTALLER_KEY }}
+        run: |
+          set -eu
+          cat > /usr/local/bin/putkey <<'EOF'
+          #!/bin/sh
+          # putkey <kernel|release|installer> <path>: from NIGHTLY_<NAME>_KEY
+          # on main, from the run's own keys on a pull request.
+          set -eu
+          umask 077
+          if [ "$ONMAIN" = true ]; then
+                  eval "v=\${NIGHTLY_$(echo "$1" | tr a-z A-Z)_KEY:-}"
+                  [ -n "$v" ] || { echo "putkey: no $1 key" >&2; exit 1; }
+                  printf '%s\n' "$v" > "$2"
+          else
+                  cp /home/ci/runkeys/"$1".sec "$2"
+          fi
+          chown ci:ci "$2"
+          EOF
+          chmod 0755 /usr/local/bin/putkey
+          if [ "$ONMAIN" = true ]; then
+                  n=0
+                  for v in "$NIGHTLY_KERNEL_KEY" "$NIGHTLY_RELEASE_KEY" \
+                      "$NIGHTLY_INSTALLER_KEY"; do
+                          [ -z "$v" ] || n=$((n + 1))
+                  done
+                  [ $n -eq 3 ] || { echo "::error::$n of the 3 nightly" \
+                      "keys are in the nightly environment"; exit 1; }
+                  d=$PWD/release/keys/nightly
+                  t=$(mktemp -d)
+                  trap 'rm -rf $t' EXIT
+                  echo canary > $t/m
+                  for k in kernel release installer; do
+                          putkey $k $t/$k.sec
+                          signify -S -s $t/$k.sec -m $t/m -x $t/m.sig
+                          signify -Vq -p $d/$k.pub -m $t/m -x $t/m.sig || {
+                                  echo "::error::the $k secret is not" \
+                                      "$d/$k.pub's"
+                                  exit 1
+                          }
+                  done
+                  echo "KEYS=nightly" >> "$GITHUB_ENV"
+          else
+                  d=/home/ci/runkeys
+                  install -d -m 0700 -o ci -g ci $d
+                  for k in kernel release installer; do
+                          signify -G -n -p $d/$k.pub -s $d/$k.sec
+                  done
+                  echo "made for this run" > $d/not-a-release
+                  chown -R ci:ci $d
+                  echo "KEYS=run" >> "$GITHUB_ENV"
+          fi
+          [ -e $d/not-a-release ]
+          echo "KEYDIR=$d" >> "$GITHUB_ENV"
+      # The tree built; its unit tests are ci's, on the same commit (ci ran
+      # on its push to main), and publish waits for ci's verdict.
+      - name: make
+        run: su ci -c 'make'
+      # The third-party builds, with no secret key on disk.
+      - name: musl root
+        run: su ci -c 'make musl-root'
+      - name: dom0, agent, swmtool
+        run: su ci -c "make RELEASE_KEY=$KEYDIR musl-dom0 agent swm-ntp swmtool"
+      - name: kernels
+        env:
+          NIGHTLY_KERNEL_KEY: ${{ secrets.NIGHTLY_KERNEL_KEY }}
+        run: |
+          s=/home/ci/.scrotwmos/signify
+          install -d -m 0700 -o ci -g ci /home/ci/.scrotwmos $s
+          trap 'rm -f $s/kernel.sec' EXIT
+          putkey kernel $s/kernel.sec
+          unset NIGHTLY_KERNEL_KEY NIGHTLY_RELEASE_KEY NIGHTLY_INSTALLER_KEY
+          su ci -c "make RELEASE_KEY=$KEYDIR kernel check-build"
+      - name: package
+        run: su ci -c "make RELEASE_KEY=$KEYDIR pkg"
+      - name: release
+        env:
+          NIGHTLY_KERNEL_KEY: ${{ secrets.NIGHTLY_KERNEL_KEY }}
+          NIGHTLY_RELEASE_KEY: ${{ secrets.NIGHTLY_RELEASE_KEY }}
+        run: |
+          s=/home/ci/.scrotwmos/signify
+          trap 'rm -f $s/kernel.sec /home/ci/release.sec' EXIT
+          putkey kernel $s/kernel.sec
+          putkey release /home/ci/release.sec
+          unset NIGHTLY_KERNEL_KEY NIGHTLY_RELEASE_KEY NIGHTLY_INSTALLER_KEY
+          su ci -c "make RELEASE_KEY=$KEYDIR RELEASE_SEC=/home/ci/release.sec release"
+      - name: install media
+        env:
+          NIGHTLY_KERNEL_KEY: ${{ secrets.NIGHTLY_KERNEL_KEY }}
+          NIGHTLY_RELEASE_KEY: ${{ secrets.NIGHTLY_RELEASE_KEY }}
+          NIGHTLY_INSTALLER_KEY: ${{ secrets.NIGHTLY_INSTALLER_KEY }}
+        run: |
+          s=/home/ci/.scrotwmos/signify
+          trap 'rm -f $s/kernel.sec /home/ci/release.sec /home/ci/installer.sec' EXIT
+          putkey kernel $s/kernel.sec
+          putkey release /home/ci/release.sec
+          putkey installer /home/ci/installer.sec
+          unset NIGHTLY_KERNEL_KEY NIGHTLY_RELEASE_KEY NIGHTLY_INSTALLER_KEY
+          su ci -c "make RELEASE_KEY=$KEYDIR RELEASE_SEC=/home/ci/release.sec INSTALLER_SEC=/home/ci/installer.sec install-media"
+      - name: forget the keys
+        if: always()
+        run: |
+          rm -rf /home/ci/.scrotwmos /home/ci/runkeys /home/ci/release.sec \
+              /home/ci/installer.sec /usr/local/bin/putkey
+      # What was built, from what: the commit, the image, the keys, every
+      # package; and the files' digests.
+      - name: dist
+        run: |
+          mkdir dist
+          # The release's files; its byol/ tree rides in the media, and a
+          # release asset cannot be a directory.
+          find build/release -maxdepth 1 -type f -exec cp {} dist/ \;
+          # The VM kernels, flat beside them: the index, its signature
+          # and each <sha256>.zst, what swmtool update-root --kernels
+          # fetches from the release's download URL.  A build without
+          # them fails here.
+          cp build/release/kernels/index build/release/kernels/index.sig \
+              build/release/kernels/*.zst dist/
+          cp build/install-media.img build/install-media.img.manifest \
+              build/install-media.img.SHA256.sig dist/
+          {
+                  echo "commit $GITHUB_SHA"
+                  echo "image ghcr.io/void-linux/void-glibc-full@sha256:9533af64ff46c0173b671ebc3477857c622afdb36eaf11f51419adb0a32f9f90"
+                  echo "keys $KEYS"
+                  echo "packages:"
+                  cat "$RUNNER_TEMP/packages"
+          } > dist/build-info.txt
+          (cd dist && sha256sum * > SHA256SUMS)
+      # Three days: the published nightly release keeps the image; the
+      # artifact is the run's own copy, and a nightly is about 200 MB.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: nightly
+          path: dist/
+          retention-days: 3
+      # The kernel trees' cache last, once the artifact is up: packing 5
+      # GiB of trees needs the room the musl root, the media's live tree,
+      # the release and dist held, and they go first.  A cache that cannot
+      # be saved costs the next nightly time, never this one its release.
+      - name: room for the kernel trees' cache
+        continue-on-error: true
+        if: >-
+          success() && (env.ONMAIN == 'true' ||
+          github.event_name == 'workflow_dispatch')
+        run: |
+          rm -rf dist build/media build/release /home/ci/musl-dev \
+              /var/cache/xbps
+          df -h .
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        if: >-
+          success() && (env.ONMAIN == 'true' ||
+          github.event_name == 'workflow_dispatch')
+        with:
+          path: |
+            /home/ci/.cache/scrotwmos/kernel/src
+            /home/ci/.cache/scrotwmos/kernel/obj
+            !/home/ci/.cache/scrotwmos/kernel/obj/*/certs
+          key: ${{ steps.ktree.outputs.key }}-${{ github.sha }}
+
+  # Publishing writes, so it is its own job: from main's head alone, only
+  # what the nightly keys signed, never two at once and never cancelled.
+  # The new release is a draft until every file is in it; then the old one
+  # goes and the draft takes its tag.
+  publish:
+    needs: media
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: nightly-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: nightly
+          path: dist
+      - name: publish
+        run: |
+          set -eu
+          grep -qx 'keys nightly' dist/build-info.txt || {
+                  echo "::error::not signed with the nightly keys"
+                  exit 1
+          }
+          (cd dist && sha256sum -c --quiet SHA256SUMS)
+          # ci's verdict on this commit: the unit tests the nightly does not
+          # run again.  No ci run, or one that did not pass, publishes
+          # nothing; one still running is waited for, 30 minutes at most.
+          n=0
+          while :; do
+                  c=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push" \
+                      --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"')
+                  case "$c" in
+                  "completed success") break ;;
+                  completed*|"" | null*) echo "::error::ci on $GITHUB_SHA: ${c:-none}"; exit 1 ;;
+                  esac
+                  n=$((n + 1))
+                  [ $n -lt 60 ] || { echo "::error::ci on $GITHUB_SHA did not finish"; exit 1; }
+                  sleep 30
+          done
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+                  echo "main is at $head now: its own run publishes"
+                  exit 0
+          fi
+          for r in $(gh release list --json tagName,isDraft \
+              --jq '.[] | select(.isDraft) | .tagName' | grep '^nightly-'); do
+                  gh release delete "$r" --yes
+          done
+          new=nightly-$GITHUB_RUN_ID
+          gh release create "$new" --draft --prerelease \
+              --target "$GITHUB_SHA" --title "nightly ${GITHUB_SHA:0:7}" \
+              --notes "Signed with the nightly keys (release/keys/nightly): not a release. Check the media with signify -C -p installer.pub -x install-media.img.SHA256.sig, installer.pub from release/keys/nightly in the tree; install-media.img.manifest says what it was built from." \
+              dist/*
+          want=$(ls dist | sort)
+          got=$(gh release view "$new" --json assets --jq '.assets[].name' | sort)
+          [ "$want" = "$got" ] || {
+                  echo "::error::the draft does not hold every file"
+                  exit 1
+          }
+          if gh release view nightly >/dev/null 2>&1; then
+                  gh release delete nightly --yes --cleanup-tag
+          fi
+          gh release edit "$new" --tag nightly --draft=false
