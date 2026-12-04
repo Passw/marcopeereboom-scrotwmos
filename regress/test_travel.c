@@ -109,6 +109,10 @@
  *             adds a line, the top its user's; e: "safe to remove"; the
  *             dom0 kernel asked the boot disk's table alone: its line
  *             for the boot disk, none for the USB disk's partition
+ *   container boot 34, a blank USB disk made ours by F6 and the password,
+ *             g, 4: the container ab's disk VM started, "given to ab,
+ *             mounted there"; ab's MOD+Shift+F2 sees /run/disk as FUSE,
+ *             its top ab's user's, and adds a line; e: "safe to remove"
  *   nfs       the rig's network (regress/netplace.c): the
  *             NFS server on its bridge, the box's uplink on tap1 leased
  *             by dhcp_serve (no time server: the clock stays the test's),
@@ -201,10 +205,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		23
+#define PLAN		24
 #define NFS_PLAN	6		/* TRAVEL_ONLY=nfs: its checks */
-#define HOT_PLAN	3		/* TRAVEL_ONLY=hotdisk: its checks */
-#define BOOTS		34
+#define HOT_PLAN	4		/* TRAVEL_ONLY=hotdisk: its checks */
+#define BOOTS		35
 #define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
 #define ROOT_BOOT	28		/* the root's copy to the place */
 #define DR_BOOT		29		/* dr: the dead box's world, restored */
@@ -221,6 +225,7 @@
 #define DEVVM_INPUT	"dev.vm: its first input, a program's"
 #define HOT_BOOT	32		/* hotdisk: a blank disk made ours, given */
 #define FAT_BOOT	33		/* foreign: a FAT given as it is */
+#define CT_BOOT		34		/* container: a disk given through a VM */
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
@@ -2621,6 +2626,41 @@ hot_legs(void)
 	tally_check(why[0] == '\0', "foreign: the dom0 kernel read the boot "
 	    "disk's table alone, as PID 1 asked: its partitions listed, the "
 	    "USB disk's none%s%s", why[0] != '\0' ? ": " : "", why);
+
+	/* container: a blank disk made ours, given to ab through a disk VM. */
+	bplace = hot;
+	if (blank_disk(hot, HOT_SIZE) != 0)
+		(void)snprintf(why, sizeof(why), "no blank disk");
+	else {
+		boot(CT_BOOT, WORLD, pass1, "session ab: launched", 1,
+		    (const char *[]){ "--until", "session vm3: launched",
+		    "--wait", "10", "--plug", "--wait", "10", "--key",
+		    "meta_l f6", "--wait", "3", "--key", "down", "--wait", "2",
+		    "--key", "a", "--wait", "2", "--type-env", "SWM_TEST_PASS",
+		    "--within", "60", "--until", "made a hot-plug disk",
+		    "--wait", "3", "--key", "g", "--wait", "2", "--key", "4",
+		    "--within", "120", "--until", "given to ab, mounted there",
+		    "--key", "esc", "--key", "meta_l 1", "--wait", "3",
+		    "--key", "meta_l shift f2", "--wait", "8", "--key",
+		    "meta_l f6", "--wait", "3", "--key", "down", "--wait", "2",
+		    "--key", "e", "--within", "60", "--until",
+		    "safe to remove", "--key", "esc", "--powerdown", NULL },
+		    (const char *[]){
+		    "panel 6: disk sda: giving to ab",
+		    "monitor: disk.vm0 for ab started",
+		    "monitor: disk sda: given to ab, mounted there",
+		    "monitor: disk sda: safe to remove", NULL },
+		    (const char *[]){ "launch failed", "sda not prepared",
+		    "sda not given", "sda not ejected", "not mounted there",
+		    "no word from it", "ab, no answer",
+		    "its disk VM did not start",
+		    "its /run/disk could not be made", NULL });
+		hot_why(CT_BOOT, -1, "fuse", 1, 0, why, sizeof(why));
+	}
+	tally_check(why[0] == '\0', "container: a blank USB disk made ours, "
+	    "given to the container ab through a disk VM, at /run/disk over "
+	    "FUSE, its top ab's user's, written; ejected safe to remove%s%s",
+	    why[0] != '\0' ? ": " : "", why);
 	bplace = was;
 	(void)unlink(hot);
 	(void)unlink(fat);
