@@ -169,8 +169,13 @@ static struct swm_workspace *ws_running_session(struct swm_screen *,
 
 struct bus_session {
 	char			 name[BUS_SESSION_NAME_MAX];
-	/* A disposable's: the session that started it, its windows' home. */
+	/*
+	 * A disposable's: the session that started it, its windows' home
+	 * (empty for a job's, scrotwmctl(1), which has no window); and
+	 * why it is to end, once its job asks (session_bus_dispose_end).
+	 */
 	char			 owner[BUS_SESSION_NAME_MAX];
+	const char		*end_why;
 	/*
 	 * Its CREATE out to the monitor (session_bus_launch): on bus_creating,
 	 * not bus_sessions, till the answer (bus_session_created); dropped,
@@ -2344,18 +2349,40 @@ bus_session_gone(struct bus_session *bs, const char *why)
 }
 
 /*
- * A disposable with no window since its timer was set: done.
- * XXX one that never maps a window runs till its owner ends: the job's
- * exit and a hard timeout end it too.
+ * A disposable's timer.  Ended by its job (session_bus_dispose_end): a
+ * start still out is dropped, destroyed at its answer, else it is gone.
+ * Else, a windowed one with no window since the timer was set: gone.
+ * XXX a windowed one that never maps a window runs till its owner ends:
+ * a hard timeout ends it too.
  */
 static int
 bus_session_reap(void *data)
 {
 	struct bus_session	*bs = data;
 
-	if (bs->surface_count == 0 && bs->bus_source != NULL)
+	if (bs->end_why != NULL) {
+		if (bus_session_starting(bs->name) == bs)
+			ans_start_drop(&bs->start);
+		else if (bs->bus_source != NULL)
+			(void)bus_session_gone(bs, bs->end_why);
+	} else if (bs->owner[0] != '\0' && bs->surface_count == 0 &&
+	    bs->bus_source != NULL)
 		(void)bus_session_gone(bs, "its last window closed");
 	return (0);
+}
+
+/*
+ * End disposable bs, for why: from its timer, never inside a caller
+ * that may be its own bus reader.  A session that is not a disposable,
+ * or one ending already, is left as it is.
+ */
+void
+session_bus_dispose_end(struct bus_session *bs, const char *why)
+{
+	if (bs->cfg.sclass != SESSION_CLASS_DISPOSABLE || bs->end_why != NULL)
+		return;
+	bs->end_why = why;
+	(void)wl_event_source_timer_update(bs->reap_timer, 1);
 }
 
 /*
@@ -4427,8 +4454,9 @@ session_bus_launch_as(struct swm_session *ss, const char *name,
 	}
 
 	strlcpy(bs->name, name, sizeof(bs->name));
-	if (owner != NULL) {
+	if (owner != NULL)
 		strlcpy(bs->owner, owner, sizeof(bs->owner));
+	if (ss->sclass == SWM_SESSION_CLASS_DISPOSABLE) {
 		bs->reap_timer = wl_event_loop_add_timer(
 		    wl_display_get_event_loop(session_dpy), bus_session_reap, bs);
 		if (bs->reap_timer == NULL) {
@@ -4631,8 +4659,10 @@ session_bus_launch(struct swm_session *ss)
 
 /*
  * Start shape for owner: a session of its own, named for the shape and
- * a count, its windows owner's (ws_accepts_session).  The session, held
- * until its start is answered, or NULL.
+ * a count, its windows owner's (ws_accepts_session); owner NULL for a
+ * job's (wl_ctl.c), which has no window and ends with its job
+ * (session_bus_dispose_end).  The session, held until its start is
+ * answered, or NULL.
  */
 struct bus_session *
 session_bus_dispose(struct swm_session *shape, struct swm_session *owner)
@@ -4646,7 +4676,8 @@ session_bus_dispose(struct swm_session *shape, struct swm_session *owner)
 		warnx("disposable %s: name too long", shape->name);
 		return (NULL);
 	}
-	if (session_bus_launch_as(shape, name, owner->name) != 0)
+	if (session_bus_launch_as(shape, name,
+	    owner != NULL ? owner->name : NULL) != 0)
 		return (NULL);
 	if ((bs = bus_session_for_name(name)) == NULL)
 		bs = bus_session_starting(name);
@@ -4776,9 +4807,12 @@ session_check_shapes(struct swm_screen *s, struct swm_session *ss)
 		if (strlen(ss->name) > BUS_DISP_NAME_MAX)
 			config_fatal("session %s: a disposable's name is %d "
 			    "bytes at most", ss->name, BUS_DISP_NAME_MAX);
-		if (ss->program == NULL || spawn_find(ss->program) == NULL)
+		/* A job's (session_jobs) runs what scrotwmctl gives it. */
+		if ((ss->program == NULL && !ss->jobs) ||
+		    (ss->program != NULL && spawn_find(ss->program) == NULL))
 			config_fatal("session %s: a disposable needs a "
-			    "session_program that names a program", ss->name);
+			    "session_program that names a program, or "
+			    "session_jobs", ss->name);
 		if (s->session_default == ss)
 			config_fatal("session %s: a disposable is no "
 			    "session_default", ss->name);
@@ -4798,6 +4832,10 @@ session_check_shapes(struct swm_screen *s, struct swm_session *ss)
 		    sh->sclass != SWM_SESSION_CLASS_DISPOSABLE)
 			config_fatal("session %s: session_disposable %s is "
 			    "not a disposable", ss->name, ss->shapes[k]);
+		/* The key's start runs its program: a job's has none. */
+		if (sh->program == NULL)
+			config_fatal("session %s: session_disposable %s has no "
+			    "session_program", ss->name, ss->shapes[k]);
 	}
 }
 

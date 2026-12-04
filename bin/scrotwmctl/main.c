@@ -176,7 +176,8 @@ ctl_done(const struct bus_msg *msg)
 static int
 cmd_sessions(const char *path)
 {
-	static const char *const	kind[] = { "none", "container", "vm" };
+	static const char *const	kind[] = { "none", "container", "vm",
+	    "shape" };
 	struct bus_conn			conn;
 	struct bus_msg			msg;
 

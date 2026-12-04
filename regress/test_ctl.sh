@@ -462,7 +462,7 @@ R="$WORK/jobs"
 rc=$?
 if [ "$rc" = 0 ] && head -1 "$WORK/rec" | grep -q "^1 1 .* 0 open " &&
     grep -q " client [0-9]* pid [0-9]* exe .*approved by client" \
-    "$WORK/rec" && grep -q " $hello job .* session test argc 3$" \
+    "$WORK/rec" && grep -q " $hello job .* session test as test argc 3$" \
     "$WORK/rec"; then
 	pass "the record: every entry in its chain; clients, approvals, jobs"
 else

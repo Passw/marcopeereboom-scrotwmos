@@ -895,6 +895,7 @@ struct bus_spawn_exit {
 #define BUS_CTL_KIND_NONE	0	/* a daemon, no isolation */
 #define BUS_CTL_KIND_CONTAINER	1
 #define BUS_CTL_KIND_VM		2
+#define BUS_CTL_KIND_SHAPE	3	/* started for each job, then gone */
 struct bus_ctl_session {
 	char		name[BUS_CTL_NAME_MAX];
 	uint64_t	kind;

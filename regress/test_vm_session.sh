@@ -44,8 +44,8 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
 # throttled write; vm_clip 5, the VM's clipboard; vm_disposable 6, a
-# disposable of vm1.
-PLAN=142
+# disposable of vm1; vm_shape_job 3, a shape started for a job.
+PLAN=145
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -270,6 +270,14 @@ session_disk[dsp]	= $DISK3
 session_program[dsp]	= gvim
 session_disposable[vm1]	= dsp
 bind[disposable]	= MOD+Shift+F7
+# A job's shape (vm_shape_job): scrotwmctl spawn jb starts one for the
+# job alone, read-only on the disposables' disk.
+session_class[jb]	= disposable
+session_isolation[jb]	= vm
+session_daemon[jb]	= $VMM
+session_kernel[jb]	= $BLOBFILE
+session_disk[jb]	= $DISK3
+session_jobs[jb]	= 1
 workspace_session[6]	= vm2
 workspace_session[2]	= vm1
 workspace_session[3]	= vm1
@@ -792,6 +800,48 @@ vm_disposable() {
 		pass "the disposable left its disk as it was ($_leg)"
 	else
 		fail "the disposable's disk not left as it was ($_leg)"
+	fi
+}
+
+# A job's shape (session_jobs on a disposable, scrotwmctl(1)): spawn jb
+# starts a disposable for the job alone; its output and status come
+# back; the disposable ends with the job; the record says the shape and
+# the start it ran in.  Each client approved as it waits.  $1 the leg.
+vm_shape_job() {
+	_leg="$1"
+	_ctl="$ROOT/build/bin/scrotwmctl/scrotwmctl"
+	( while :; do
+		XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" waiting 2>/dev/null |
+		    while read -r _id _; do
+			XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" approve "$_id" \
+			    > /dev/null 2>&1
+		done
+		sleep 0.2
+	done ) &
+	_ap=$!
+	_out=$(XDG_RUNTIME_DIR="$WORKDIR" timeout 300 "$_ctl" spawn jb -- \
+	    uname -m 2> "$WORKDIR/jb.err")
+	_rc=$?
+	kill "$_ap" 2>/dev/null
+	wait "$_ap" 2>/dev/null
+	if [ "$_rc" = 0 ] && [ "$_out" = "$(uname -m)" ]; then
+		pass "a job on a shape: its output and status back ($_leg)"
+	else
+		sed 's/^/    /' "$WORKDIR/jb.err"
+		grep -E "jb|ctl:" "$LOG" | tail -6 | sed 's/^/    /'
+		fail "a job on a shape: rc $_rc, '$_out' ($_leg)"
+	fi
+	if wait_log "session jb-[0-9]*: its job ended, session gone" "$LOG" \
+	    300; then
+		pass "the shape's start ends with its job ($_leg)"
+	else
+		fail "the shape's start outlived its job ($_leg)"
+	fi
+	if sudo -n "$_ctl" record "$WORKDIR/jobs.rec" 2>/dev/null |
+	    grep -q " job [0-9]* .* session jb as jb-[0-9]* argc 2\$"; then
+		pass "the record says the shape and its start ($_leg)"
+	else
+		fail "the record has no job of jb ($_leg)"
 	fi
 }
 
@@ -1971,17 +2021,20 @@ else
 	# made passable, not readable: the session reaches its own disk
 	# by name and lists nothing.
 	# The uids are the config's session_uid[vm1] and [vm2], and the
-	# first a disposable is given (SESSION_DISP_UID(0)).
+	# first a disposable is given (SESSION_DISP_UID(0)); the
+	# disposables' disk, read-only to each, readable by any slot's.
 	chmod 0711 "$VOLDIR" &&
 	    sudo -n chown 500001:500001 "$DISK" &&
 	    sudo -n chown 500002:500002 "$DISK2" &&
-	    sudo -n chown "$DISP_UID:$DISP_UID" "$DISK3" ||
+	    sudo -n chown "$DISP_UID:$DISP_UID" "$DISK3" &&
+	    sudo -n chmod 0644 "$DISK3" ||
 	    echo "    cannot give the disks to their sessions; the launch will say so"
 	LOG="$WORKDIR/wm-priv.log"
 	SERIAL="$WORKDIR/serial-priv.log"
 	sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \
 	    XDG_RUNTIME_DIR="$WORKDIR" \
-	    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
+	    "$SWM_WL" -f "$WORKDIR/swm.conf" -j "$WORKDIR/jobs.rec" \
+	    > "$SERIAL" 2> "$LOG" &
 	# $! is the sudo job — a RECORDED pid; sudo forwards signals
 	# to the root compositor.  No pgrep: a name match can hit itself.
 	WM_ROOT=$!
@@ -2116,6 +2169,7 @@ else
 	vm_two privsep
 	vm_clip privsep
 	vm_disposable privsep
+	vm_shape_job privsep
 	vm_load privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)

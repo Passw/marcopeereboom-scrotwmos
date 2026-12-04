@@ -470,8 +470,7 @@ bus_msg_validate_ctl_session(const struct bus_ctl_session *cs)
 {
 	if (cs == NULL || ctl_string(cs->name, sizeof(cs->name)) != 0)
 		return (-1);
-	if (cs->kind != BUS_CTL_KIND_NONE &&
-	    cs->kind != BUS_CTL_KIND_CONTAINER && cs->kind != BUS_CTL_KIND_VM)
+	if (cs->kind > BUS_CTL_KIND_SHAPE)
 		return (-1);
 	if (cs->up > 1)
 		return (-1);

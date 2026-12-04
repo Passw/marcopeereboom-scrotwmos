@@ -2627,7 +2627,10 @@ test_ctl_records(void)
 	cs.up = 1;
 	tally_check(bus_msg_validate_ctl_session(&cs) == 0,
 	    "ctl session: dev-a, a VM, up");
-	cs.kind = 3;
+	cs.kind = BUS_CTL_KIND_SHAPE;
+	tally_check(bus_msg_validate_ctl_session(&cs) == 0,
+	    "ctl session: a shape");
+	cs.kind = BUS_CTL_KIND_SHAPE + 1;
 	tally_check(bus_msg_validate_ctl_session(&cs) == -1,
 	    "ctl session: an unknown kind refused");
 	cs.kind = BUS_CTL_KIND_CONTAINER;
@@ -2762,7 +2765,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(515);
+	tally_plan(516);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

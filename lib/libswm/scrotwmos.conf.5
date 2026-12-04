@@ -1624,6 +1624,13 @@ border color.
 .It Ic session_program Ns Bq Ar s
 A disposable's job: the name of a
 .Ic program .
+A disposable with
+.Ic session_jobs
+set may have none: each
+.Xr scrotwmctl 1
+.Cm spawn
+on it starts one of its own for that job alone, with no owner and no
+window, and it ends with the job.
 .It Ic session_disposable Ns Bq Ar s
 A disposable this session may start, by name.
 Repeat it for more, up to 8.

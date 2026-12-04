@@ -421,6 +421,9 @@ ctl_job_stop(struct ctl_job *job, const char *why)
 static void
 ctl_job_over(struct ctl_job *job, const struct bus_spawn_exit *e)
 {
+	/* A disposable started for it ends with it. */
+	if (job->bs != NULL)
+		session_bus_dispose_end(job->bs, "its job ended");
 	(void)ctl_rec_putf(job->id, JREC_EXIT, "status 0x%llx flags 0x%llx%s%s",
 	    (unsigned long long)e->status, (unsigned long long)e->flags,
 	    e->flags & BUS_SPAWN_REFUSED ? " refused" : "",
@@ -720,7 +723,9 @@ ctl_sessions(struct ctl_client *cl)
 		msg.hdr.len = sizeof(msg.u.ctl_session);
 		strlcpy(msg.u.ctl_session.name, ss->name,
 		    sizeof(msg.u.ctl_session.name));
-		msg.u.ctl_session.kind = ss->isolation == SWM_SESSION_VM ?
+		msg.u.ctl_session.kind =
+		    ss->sclass == SWM_SESSION_CLASS_DISPOSABLE ?
+		    BUS_CTL_KIND_SHAPE : ss->isolation == SWM_SESSION_VM ?
 		    BUS_CTL_KIND_VM : ss->isolation == SWM_SESSION_CONTAINER ?
 		    BUS_CTL_KIND_CONTAINER : BUS_CTL_KIND_NONE;
 		msg.u.ctl_session.up = bus_session_for_name(ss->name) != NULL;
@@ -753,8 +758,10 @@ ctl_arg(struct ctl_client *cl, const struct bus_spawn_data *d)
  * CTL_SPAWN: the job of the words its CTL_ARGs sent, by the keyboard's
  * route (session_spawn_bus); answered CTL_JOB, or DONE and why not.  A
  * session the config names alone, never the host: a job runs where its
- * output is the session's to send.  The job goes to the session as its
- * bus has room (ctl_job_push), once it is up.
+ * output is the session's to send.  A shape (session_class disposable)
+ * is started for the job alone, a disposable of its own with no window
+ * and no owner (session_bus_dispose), and ends with it.  The job goes to
+ * the session as its bus has room (ctl_job_push), once it is up.
  */
 static int
 ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
@@ -790,20 +797,24 @@ ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 		return (ctl_done(cl, BUS_CTL_ENOSESSION, "no session %s",
 		    cs->session));
 	}
-	if ((bs = session_spawn_bus(ss)) == NULL) {
-		free(words);
-		return (ctl_done(cl, BUS_CTL_ENOSESSION, "session %s has no "
-		    "daemon", ss->name));
-	}
 	if ((job = calloc(1, sizeof(*job))) == NULL) {
 		free(words);
 		return (ctl_done(cl, BUS_CTL_EREFUSED, "no memory"));
 	}
+	if ((bs = ss->sclass == SWM_SESSION_CLASS_DISPOSABLE ?
+	    session_bus_dispose(ss, NULL) : session_spawn_bus(ss)) == NULL) {
+		free(job);
+		free(words);
+		return (ctl_done(cl, BUS_CTL_ENOSESSION, "session %s has no "
+		    "daemon, or did not start", ss->name));
+	}
 	job->id = ctl_next_id++;
 	if (ctl_rec_putf(job->id, JREC_JOB, "client %llu pid %d exe %s "
-	    "session %s argc %llu", (unsigned long long)cl->id, (int)cl->pid,
-	    cl->exe, ss->name, (unsigned long long)cs->argc) != 0 ||
+	    "session %s as %s argc %llu", (unsigned long long)cl->id,
+	    (int)cl->pid, cl->exe, ss->name, bus_session_name(bs),
+	    (unsigned long long)cs->argc) != 0 ||
 	    ctl_rec_put(job->id, JREC_WORDS, words, len) != 0) {
+		session_bus_dispose_end(bs, "its job was not recorded");
 		free(job);
 		free(words);
 		return (ctl_done(cl, BUS_CTL_EREFUSED, "the job record cannot "
@@ -816,7 +827,7 @@ ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 	job->argc = cs->argc;
 	job->in_end = cs->in == 0;
 	warnx("ctl: job %llu in session %s: %s, %llu words, %zu bytes",
-	    (unsigned long long)job->id, ss->name, words,
+	    (unsigned long long)job->id, bus_session_name(bs), words,
 	    (unsigned long long)job->argc, len);
 	wl_list_insert(ctl_jobs.prev, &job->link);
 	cl->njobs++;
@@ -1325,14 +1336,19 @@ ctl_session_drain(struct bus_session *bs)
 			ctl_job_push(job);
 }
 
-/* Each job of the session ends (ctl_job_end); its client is told. */
+/*
+ * Each job of the session ends (ctl_job_end), its session let go first;
+ * its client is told.
+ */
 void
 ctl_session_gone(struct bus_session *bs)
 {
 	struct ctl_job	*job, *tmp;
 
 	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
-		if (job->bs == bs)
+		if (job->bs == bs) {
+			job->bs = NULL;
 			ctl_job_end(job);
+		}
 	ctl_shown();
 }

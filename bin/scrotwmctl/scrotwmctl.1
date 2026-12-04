@@ -101,11 +101,14 @@ Print each session that the compositor's configuration names, one to a
 line: its name, its kind
 .Pf ( Cm container ,
 .Cm vm ,
-or
+.Cm shape
+for a disposable, or
 .Cm none
 for a daemon without isolation) and whether it is
 .Cm up
 or
+.Cm down ;
+a shape is always
 .Cm down .
 The host session is not one of them.
 .It Cm spawn Ar session Oo Fl \-stdin\-file Ar file Oc Fl \- Ar command ...
@@ -114,6 +117,11 @@ Run
 with its arguments in
 .Ar session ,
 as the keyboard's spawn does: a session that is down is started again.
+A shape, a session of
+.Ic session_class
+.Li disposable ,
+is started for the job alone, as a session of its own, the shape's name
+and a count; it ends with the job, and what it wrote ends with it.
 Each word reaches the program as it was given, an empty one too; no
 shell reads them.
 The words may take a megabyte, 1048576 bytes, with their NULs: what
