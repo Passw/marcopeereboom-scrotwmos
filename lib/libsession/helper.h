@@ -524,7 +524,7 @@ _Static_assert(sizeof(struct helper_net_status) ==
  * or an nimg past its bound or the two counts apart, and makes each name
  * NUL-terminated.
  */
-#define HELPER_DISK_SESSIONS	32	/* MONITOR_MAX_SESSIONS */
+#define HELPER_DISK_SESSIONS	256	/* MONITOR_MAX_SESSIONS */
 #define HELPER_DISK_IMAGES	2	/* the root or a VM's disk, the home */
 
 #define HELPER_DISK_DAEMON	1
@@ -679,11 +679,15 @@ _Static_assert(sizeof(struct helper_disk_status) ==
  */
 #define HELPER_GPU_ENGINES	16	/* PMU engines read */
 #define HELPER_GPU_ENGINE_NAME	8	/* "vecs0" and a NUL */
-#define HELPER_GPU_OWNERS	40	/* MONITOR_MAX_SESSIONS, dom0, spare */
+#define HELPER_GPU_OWNERS	264	/* MONITOR_MAX_SESSIONS, dom0, spare */
 #define HELPER_GPU_CLASSES	5	/* render, copy, video, enhance, compute */
 #define HELPER_GPU_OWNER_CLIENTS 32	/* clients an owner keeps */
-/* Processes with a client: every one the owners' clients can be. */
-#define HELPER_GPU_PROCS	(HELPER_GPU_OWNERS * HELPER_GPU_OWNER_CLIENTS)
+/*
+ * Processes with a client, F2's list: the busiest, HELPER_GPU_LISTED
+ * owners' worth; the rest counted in more (gpu_top.c).
+ */
+#define HELPER_GPU_LISTED	40
+#define HELPER_GPU_PROCS	(HELPER_GPU_LISTED * HELPER_GPU_OWNER_CLIENTS)
 #define HELPER_GPU_COMM		16	/* /proc/<pid>/comm's, NUL'd */
 
 #define HELPER_GPU_TOP_SAMPLE	0	/* the engines and the clients */
@@ -787,7 +791,7 @@ _Static_assert(sizeof(struct helper_gpu_top) == 64 + 40 * HELPER_GPU_ENGINES +
  * by name, sent when they change.  At each end of the screen the monitor
  * counts them (mon_screen_ended).  The reply is a status alone.
  */
-#define HELPER_SCENE_NAMES	32	/* MONITOR_MAX_SESSIONS */
+#define HELPER_SCENE_NAMES	256	/* MONITOR_MAX_SESSIONS */
 struct helper_screen_scene {
 	uint32_t	n;		/* 0 to HELPER_SCENE_NAMES */
 	uint32_t	pad;

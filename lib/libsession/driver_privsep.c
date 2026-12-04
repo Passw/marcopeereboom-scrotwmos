@@ -46,7 +46,7 @@
 #define PRIVSEP_LOST	(-2)
 
 /* Maximum sessions the compositor tracks. */
-#define MAX_PRIVSEP_SESSIONS	32
+#define MAX_PRIVSEP_SESSIONS	MONITOR_MAX_SESSIONS
 
 struct privsep_entry {
 	char	name[SESSION_NAME_MAX];

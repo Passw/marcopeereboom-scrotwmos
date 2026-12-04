@@ -2969,7 +2969,7 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
 	 * The table sized for every client's cap, its hash widened, before
 	 * any flow; and the memory it may take said, for the record.
 	 */
-	if (net_nat_ct_size(NET_NAT_BUCKETS) != 0)
+	if (net_nat_ct_size(NET_NAT_BUCKETS, NET_SWITCH_PORTS) != 0)
 		return (-1);
 	mem_say();
 	/*

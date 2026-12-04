@@ -3255,14 +3255,19 @@ net_nat_ct_flush_fwd(const struct net_nat_fwd *f, size_t n)
 }
 
 uint32_t
-net_nat_ct_want(uint32_t cur)
+net_nat_ct_want(uint32_t cur, uint32_t clients)
 {
-	return (cur > NET_NAT_CT_NEED ? cur : NET_NAT_CT_NEED);
+	uint64_t	need = NET_NAT_CT_NEED((uint64_t)clients);
+
+	if (need > UINT32_MAX)
+		need = UINT32_MAX;
+	return (cur > need ? cur : (uint32_t)need);
 }
 
 uint32_t
-net_nat_tw_want(uint32_t cur)
+net_nat_tw_want(uint32_t cur, uint32_t clients)
 {
+	(void)clients;
 	return (cur < NET_NAT_TIME_WAIT ? cur : NET_NAT_TIME_WAIT);
 }
 
@@ -3271,7 +3276,8 @@ net_nat_tw_want(uint32_t cur)
  * is: written only when that differs.  0, or -1.
  */
 static int
-ct_bring(const char *leaf, uint32_t (*want)(uint32_t))
+ct_bring(const char *leaf, uint32_t (*want)(uint32_t, uint32_t),
+    uint32_t arg)
 {
 	char		buf[80];
 	ssize_t		n;
@@ -3293,23 +3299,23 @@ ct_bring(const char *leaf, uint32_t (*want)(uint32_t))
 	if (errno != 0 || end == buf || (*end != '\n' && *end != '\0') ||
 	    cur > UINT32_MAX)
 		return (-1);
-	if (want((uint32_t)cur) == cur)
+	if (want((uint32_t)cur, arg) == cur)
 		return (0);
-	r = snprintf(buf, sizeof(buf), "%u\n", want((uint32_t)cur));
+	r = snprintf(buf, sizeof(buf), "%u\n", want((uint32_t)cur, arg));
 	if (r < 0 || (size_t)r >= sizeof(buf))
 		return (-1);
 	return (net_sysctl("netfilter", leaf, buf, 0));
 }
 
 int
-net_nat_ct_size(unsigned int buckets)
+net_nat_ct_size(unsigned int buckets, uint32_t clients)
 {
 	char	buf[24];
 	int	r;
 
-	if (ct_bring("nf_conntrack_max", net_nat_ct_want) != 0 ||
+	if (ct_bring("nf_conntrack_max", net_nat_ct_want, clients) != 0 ||
 	    ct_bring("nf_conntrack_tcp_timeout_time_wait",
-	    net_nat_tw_want) != 0)
+	    net_nat_tw_want, 0) != 0)
 		return (-1);
 	if (buckets == 0)
 		return (0);

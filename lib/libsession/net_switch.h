@@ -156,10 +156,12 @@
 #endif
 
 /*
- * One a session, a tag its slot + 1; and one past them, NET_TAG_BACKUP,
- * ttvm's when its place is NFS or SMB.
+ * One for each of the first 32 sessions' slots, a tag its slot + 1 (a
+ * networked session in a later slot has no port: privsep.c); and one
+ * past them, NET_TAG_BACKUP, ttvm's when its place is NFS or SMB.  The
+ * net VM's NET_STATS has a count for each (BUS_NET_STATS_PORTS).
  */
-#define NET_SWITCH_PORTS	(MONITOR_MAX_SESSIONS + 1)
+#define NET_SWITCH_PORTS	33
 #define NET_TAG_BACKUP		NET_SWITCH_PORTS
 #define NET_SWITCH_SEGS		(UIO_MAXIOV - 1)	/* a chain's segments */
 #define NET_SWITCH_VIDS		4096	/* every 12-bit VLAN ID */

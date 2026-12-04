@@ -313,34 +313,52 @@ static void
 test_named(void)
 {
 	struct mon_screen	s;
-	uint64_t		a = 1ULL << 3, b = 1ULL << 7;
+	struct mon_slots	a, ab, none, got;
+	int			last = MONITOR_MAX_SESSIONS - 1;
 
 	fprintf(stderr, "--- the named ---\n");
+	memset(&a, 0, sizeof(a));
+	memset(&none, 0, sizeof(none));
+	mon_slots_set(&a, 3);
+	ab = a;
+	mon_slots_set(&ab, 7);
+	mon_slots_set(&ab, last);
 	mon_screen_init(&s);
-	tally_check(mon_screen_ended(&s, a | b) == 0 &&
-	    mon_screen_ended(&s, a | b) == 0,
-	    "named: two ends with its sources up: no one yet");
-	tally_check(mon_screen_ended(&s, a | b) == (a | b),
-	    "named: the third in a row names each");
-	tally_check(mon_screen_ended(&s, a) == 0 && mon_screen_ended(&s,
-	    a) == 0 &&
-	    mon_screen_ended(&s, a) == a, "named: named again only after "
-	    "three more");
-	(void)mon_screen_ended(&s, a | b);
-	(void)mon_screen_ended(&s, a | b);
-	tally_check(mon_screen_ended(&s, 0) == 0 && mon_screen_ended(&s,
-	    a | b) == 0,
+	mon_screen_ended(&s, &ab, &got);
+	tally_check(memcmp(&got, &none, sizeof(got)) == 0,
+	    "named: one end with its sources up: no one yet");
+	mon_screen_ended(&s, &ab, &got);
+	tally_check(memcmp(&got, &none, sizeof(got)) == 0,
+	    "named: two: no one yet");
+	mon_screen_ended(&s, &ab, &got);
+	tally_check(memcmp(&got, &ab, sizeof(got)) == 0,
+	    "named: the third in a row names each, the last slot too");
+	mon_screen_ended(&s, &a, &got);
+	mon_screen_ended(&s, &a, &got);
+	tally_check(memcmp(&got, &none, sizeof(got)) == 0,
+	    "named: not again before three more");
+	mon_screen_ended(&s, &a, &got);
+	tally_check(memcmp(&got, &a, sizeof(got)) == 0,
+	    "named: named again after three more");
+	mon_screen_ended(&s, &ab, &got);
+	mon_screen_ended(&s, &ab, &got);
+	mon_screen_ended(&s, &none, &got);
+	mon_screen_ended(&s, &ab, &got);
+	tally_check(memcmp(&got, &none, sizeof(got)) == 0,
 	    "named: an end without its sources starts its count over");
-	(void)mon_screen_ended(&s, a);
+	mon_screen_ended(&s, &a, &got);
 	mon_screen_forget(&s, 3);
-	tally_check(mon_screen_ended(&s, a) == 0,
-	    "named: a session's end forgets "
-	    "its count");
+	mon_screen_ended(&s, &a, &got);
+	tally_check(memcmp(&got, &none, sizeof(got)) == 0,
+	    "named: a session's end forgets its count");
+	mon_screen_ended(&s, &none, &got);
+	mon_screen_ended(&s, &ab, &got);
+	mon_screen_ended(&s, &ab, &got);
 	mon_screen_forget(&s, -1);
 	mon_screen_forget(&s, MONITOR_MAX_SESSIONS);
-	tally_check(mon_screen_ended(&s,
-	    1ULL << (MONITOR_MAX_SESSIONS - 1)) == 0,
-	    "named: the last index counts; out of range forgets nothing");
+	mon_screen_ended(&s, &ab, &got);
+	tally_check(memcmp(&got, &ab, sizeof(got)) == 0,
+	    "named: out of range forgets nothing");
 }
 
 /*
@@ -483,7 +501,7 @@ test_ends(void)
 int
 main(void)
 {
-	tally_plan(63);
+	tally_plan(65);
 	test_config();
 	test_book();
 	test_named();

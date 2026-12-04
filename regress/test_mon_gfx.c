@@ -1079,10 +1079,18 @@ test_config(void)
 	    strstr(err, "overflow memory.max") != NULL,
 	    "config: guest RAM whose sum with the region overflows: refused");
 	vm.vm_ram = 2ULL << 30;
-	tally_check(mon_gfx_config(&g, &vm, 32, &gpu, 7, 0, err,
+	tally_check(mon_gfx_config(&g, &vm, SESSION_GFX_LOW, &gpu, 7, 0, err,
+	    sizeof(err)) == 0 && g.session_uid == SESSION_GFX_UID(SESSION_GFX_LOW)
+	    && SESSION_GFX_UID_HI(g.session_uid) &&
+	    mon_gfx_config(&g, &vm, SESSION_GFX_UIDS - 1, &gpu, 7, 0, err,
+	    sizeof(err)) == 0 && g.session_uid == SESSION_DISP_UID_BASE - 1,
+	    "config: slots past the low 32 take the top's uids, up to the "
+	    "disposables'");
+	tally_check(mon_gfx_config(&g, &vm, SESSION_GFX_UIDS, &gpu, 7, 0, err,
 	    sizeof(err)) == -1 &&
 	    mon_gfx_config(&g, &vm, -1, &gpu, 7, 0, err, sizeof(err)) == -1 &&
-	    strstr(err, "no vmm-gfx uid") != NULL, "config: no slot past 31");
+	    strstr(err, "no vmm-gfx uid") != NULL,
+	    "config: no slot past the last");
 
 	/* A config the validator refuses: the next path down. */
 	bad.node = "dev/dri/renderD128";
@@ -1142,7 +1150,7 @@ test_config(void)
 int
 main(void)
 {
-	tally_plan(69);
+	tally_plan(70);
 	fprintf(stderr, "=== mon_gfx ===\n");
 	(void)signal(SIGUSR1, child_sig);
 	(void)signal(SIGUSR2, child_sig);

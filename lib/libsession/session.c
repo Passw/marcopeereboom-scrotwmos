@@ -1963,6 +1963,13 @@ session_config_validate(const struct session_config *cfg,
 			snprintf(errbuf, errlen, "session_uid %u is a "
 			    "disposable's", (unsigned)cfg->session_uid);
 		return (-1);
+	} else if (SESSION_GFX_UID_HI(cfg->session_uid) &&
+	    cfg->kind != SESSION_KIND_GFX) {
+		/* The monitor gives these, to a vmm-gfx alone. */
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "session_uid %u is a "
+			    "vmm-gfx's", (unsigned)cfg->session_uid);
+		return (-1);
 	} else if (cfg->sclass != SESSION_CLASS_NONE) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "unsupported session class %d",
@@ -2037,8 +2044,7 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->gfx_sys[0] != '/' || cfg->gfx_minor < SYS_RENDER_MIN ||
 	    cfg->gfx_minor >= SYS_RENDER_MAX ||
 	    (!cfg->gfxvm && !cfg->screen &&
-	    (cfg->session_uid < SESSION_GFX_UID_BASE ||
-	    cfg->session_uid >= SESSION_GFX_UID_BASE + SESSION_GFX_UIDS)) ||
+	    !SESSION_GFX_UID_IS(cfg->session_uid)) ||
 	    cfg->run_uid != cfg->session_uid ||
 	    cfg->run_gid != cfg->session_uid || cfg->argv != NULL ||
 	    cfg->nenvp != 0 || cfg->share || cfg->image != NULL ||
@@ -3201,7 +3207,8 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		 * Its reach before its guest runs, so before the tap carries
 		 * a packet.
 		 */
-		if ((getpid() == 1 && net_nat_ct_size(0) != 0) ||
+		if ((getpid() == 1 && net_nat_ct_size(0,
+		    MONITOR_MAX_SESSIONS) != 0) ||
 		    net_nat_ensure(NET_TAP_PREFIX, NULL, cfg->net_peer) != 0 ||
 		    (getpid() != 1 && net_nat_lease(NET_TAP_PREFIX, NULL, 0,
 		    0, 0, 0, NULL) != 0) || net_nat_reach(cfg->session_uid,

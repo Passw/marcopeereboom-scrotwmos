@@ -950,7 +950,7 @@ int	session_rescue_ok(struct session_config *cfg, const char *rescue,
  * its pin names it -- in the share only if its pin is, and never if not --
  * and bad none: -1, said in errbuf (if non-NULL).
  */
-#define SESSION_PINS_MAX	32	/* MONITOR_MAX_SESSIONS */
+#define SESSION_PINS_MAX	256	/* MONITOR_MAX_SESSIONS */
 struct session_pins {
 	int		 armed;
 	int		 bad;

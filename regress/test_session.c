@@ -4180,8 +4180,13 @@ test_template(void)
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
 	    "disposable: the last of its uids refused to a session");
 	cfg.session_uid = SESSION_DISP_UID_BASE - 1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "vmm-gfx's") != NULL,
+	    "the top vmm-gfx uids, below the disposables', refused to a "
+	    "session");
+	cfg.session_uid = SESSION_GFX_HI_BASE - 1;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
-	    "disposable: the uid below its range taken by a session");
+	    "the uid below them taken by a session");
 	cfg.sclass = SESSION_CLASS_DISPOSABLE;
 	cfg.session_uid = SESSION_DISP_UID(0);
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0 &&
@@ -8352,7 +8357,7 @@ test_gfx_config(void)
 	}
 	ASSERT(ok, "gfx config: a uid for each slot, below the floor and the "
 	    "trunk's, gid the same, the node's group, no bus");
-	ASSERT(mon_gfx_config(&g, &vm, 32, &gpu, 7, 0, err,
+	ASSERT(mon_gfx_config(&g, &vm, SESSION_GFX_UIDS, &gpu, 7, 0, err,
 	    sizeof(err)) == -1 &&
 	    mon_gfx_config(&g, &vm, -1, &gpu, 7, 0, err, sizeof(err)) == -1,
 	    "gfx config: no uid past the slots");

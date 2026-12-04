@@ -50,8 +50,6 @@
 
 _Static_assert(SCREEN_VM_RAM <= VCON_MMIO_BASE,
     "the screen VM's RAM ends below its first device window");
-_Static_assert(MONITOR_MAX_SESSIONS <= 64,
-    "a session's bit in mon_screen_ended's mask");
 
 void
 mon_screen_init(struct mon_screen *s)
@@ -231,23 +229,23 @@ mon_screen_capped(struct mon_screen *s)
 	return (session_restart_capped(&s->rs));
 }
 
-uint64_t
-mon_screen_ended(struct mon_screen *s, uint64_t in_scene)
+void
+mon_screen_ended(struct mon_screen *s, const struct mon_slots *in_scene,
+    struct mon_slots *named)
 {
-	uint64_t	named = 0;
-	int		i;
+	int	i;
 
+	memset(named, 0, sizeof(*named));
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if ((in_scene & 1ULL << i) == 0) {
+		if (!mon_slots_has(in_scene, i)) {
 			s->ends[i] = 0;
 			continue;
 		}
 		if (++s->ends[i] >= SCREEN_ENDS_NAMED) {
-			named |= 1ULL << i;
+			mon_slots_set(named, i);
 			s->ends[i] = 0;
 		}
 	}
-	return (named);
 }
 
 void

@@ -84,14 +84,30 @@ session_id_range_check(const char *what, const char *kind, unsigned long id,
 
 /*
  * The uids of the VMs' vmm-gfx processes: one for each of the monitor's
- * slots, below the floor and the trunk's and the DHCP engine's, so no
- * session's config can name one and no VM's vmm-gfx shares one with its
- * VMM or with another VM's.
+ * slots, so no VM's vmm-gfx shares one with its VMM or with another VM's.
+ * The first SESSION_GFX_LOW below the floor and the trunk's and the DHCP
+ * engine's, where they always were: the system's uids below them, and the
+ * subuid ranges an install laid below those, stay put.  The rest at the
+ * top, below the disposables' (SESSION_DISP_UID_BASE): no session's
+ * config can name one (session_config_validate), as below the floor.
  */
+#define SESSION_GFX_UIDS	256U
+#define SESSION_GFX_LOW		32U
 #define SESSION_GFX_UID_BASE	(SESSION_UID_FLOOR - 64U)
-#define SESSION_GFX_UIDS	32U
-#define SESSION_GFX_UID(slot)	(SESSION_GFX_UID_BASE + (unsigned)(slot))
-_Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS < NET_TRUNK_UID - 1U,
+#define SESSION_GFX_HI_BASE	(SESSION_DISP_UID_BASE - \
+				    (SESSION_GFX_UIDS - SESSION_GFX_LOW))
+#define SESSION_GFX_UID(slot)	((unsigned)(slot) < SESSION_GFX_LOW ? \
+				    SESSION_GFX_UID_BASE + (unsigned)(slot) : \
+				    SESSION_GFX_HI_BASE + (unsigned)(slot) - \
+				    SESSION_GFX_LOW)
+/* One of the top's: the monitor's to give a vmm-gfx alone. */
+#define SESSION_GFX_UID_HI(u)	((u) >= SESSION_GFX_HI_BASE && \
+				    (u) < SESSION_DISP_UID_BASE)
+/* A vmm-gfx's, of either place. */
+#define SESSION_GFX_UID_IS(u)	(((u) >= SESSION_GFX_UID_BASE && \
+				    (u) < SESSION_GFX_UID_BASE + \
+				    SESSION_GFX_LOW) || SESSION_GFX_UID_HI(u))
+_Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_LOW < NET_TRUNK_UID - 1U,
     "vmm-gfx's uids are below the trunk's and the DHCP engine's");
 
 /*
@@ -106,7 +122,7 @@ _Static_assert(SESSION_GFX_UID_BASE + SESSION_GFX_UIDS < NET_TRUNK_UID - 1U,
 #define GFXVM_GFX_UID_BASE	(SESSION_GFX_UID_BASE - GFXVM_GFX_UIDS)
 #define GFXVM_GFX_UID(slot)	(GFXVM_GFX_UID_BASE + (unsigned)(slot) - 1U)
 _Static_assert(GFXVM_VMM_UID < NET_TRUNK_UID - 1U &&
-    GFXVM_VMM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    GFXVM_VMM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_LOW,
     "the gfx VM's uid is its own");
 
 /*
@@ -118,7 +134,7 @@ _Static_assert(GFXVM_VMM_UID < NET_TRUNK_UID - 1U &&
 #define SCREEN_UID		(SESSION_UID_FLOOR - 5U)
 #define SCREEN_GFX_UID		(SESSION_UID_FLOOR - 6U)
 _Static_assert(SCREEN_GFX_UID < SCREEN_UID && SCREEN_UID < GFXVM_VMM_UID &&
-    SCREEN_GFX_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    SCREEN_GFX_UID > SESSION_GFX_UID_BASE + SESSION_GFX_LOW,
     "the screen's uids are their own");
 
 /*
@@ -128,7 +144,7 @@ _Static_assert(SCREEN_GFX_UID < SCREEN_UID && SCREEN_UID < GFXVM_VMM_UID &&
  */
 #define TTVM_UID		(SESSION_UID_FLOOR - 7U)
 _Static_assert(TTVM_UID < SCREEN_GFX_UID &&
-    TTVM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    TTVM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_LOW,
     "ttvm's uid is its own");
 
 /*
@@ -138,7 +154,7 @@ _Static_assert(TTVM_UID < SCREEN_GFX_UID &&
  */
 #define SENSE_UID		(SESSION_UID_FLOOR - 8U)
 _Static_assert(SENSE_UID < TTVM_UID &&
-    SENSE_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    SENSE_UID > SESSION_GFX_UID_BASE + SESSION_GFX_LOW,
     "the sensors' reader's uid is its own");
 
 /*
@@ -148,7 +164,7 @@ _Static_assert(SENSE_UID < TTVM_UID &&
  */
 #define DEVVM_UID		(SESSION_UID_FLOOR - 9U)
 _Static_assert(DEVVM_UID < SENSE_UID &&
-    DEVVM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    DEVVM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_LOW,
     "the device VM's uid is its own");
 
 /*
@@ -160,7 +176,7 @@ _Static_assert(DEVVM_UID < SENSE_UID &&
 #define DISKVM_UIDS		16U
 #define DISKVM_UID(slot)	(SESSION_UID_FLOOR - 10U - (unsigned)(slot))
 _Static_assert(DISKVM_UID(0) < DEVVM_UID &&
-    DISKVM_UID(DISKVM_UIDS - 1) > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    DISKVM_UID(DISKVM_UIDS - 1) > SESSION_GFX_UID_BASE + SESSION_GFX_LOW,
     "the disk VMs' uids are their own");
 
 /*
@@ -170,7 +186,7 @@ _Static_assert(DISKVM_UID(0) < DEVVM_UID &&
  * and holds it to the floor.  session_uid_ok refuses one to any other
  * session, so no config names one.
  */
-#define SESSION_DISP_UIDS	32U
+#define SESSION_DISP_UIDS	256U
 #define SESSION_DISP_UID_BASE	((uid_t)-1 - 1U - SESSION_DISP_UIDS)
 #define SESSION_DISP_UID(n)	(SESSION_DISP_UID_BASE + (unsigned)(n))
 #define SESSION_DISP_UID_IS(u)	((u) >= SESSION_DISP_UID_BASE && \

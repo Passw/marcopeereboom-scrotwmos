@@ -204,7 +204,7 @@ struct tt_dev {
 	int			 gate;
 };
 
-#define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */
+#define TT_HOMES	256	/* MONITOR_MAX_SESSIONS */
 /*
  * The world's share, an image libtt owns as a home, in the slot past the
  * sessions' and under the share's group's name, which no session has

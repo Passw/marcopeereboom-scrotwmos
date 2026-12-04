@@ -41,7 +41,9 @@
  */
 
 /* Maximum sessions the monitor tracks concurrently. */
-#define MONITOR_MAX_SESSIONS	32
+#define MONITOR_MAX_SESSIONS	256
+/* The descriptors the monitor and the compositor may hold (privsep_init). */
+#define MONITOR_NOFILE		16384
 
 /*
  * Global monitor fd.  Set by privsep_init() in the child (compositor)

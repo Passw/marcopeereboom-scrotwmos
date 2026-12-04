@@ -112,8 +112,12 @@ struct gpu_top {
 	struct gpu_top_owner	o[HELPER_GPU_OWNERS];
 	int			procs, fds, fdinfos;
 	uint32_t		more;
-	/* The processes' rows, sorted before they are sent. */
-	struct helper_gpu_proc	p[HELPER_GPU_PROCS];
+	/*
+	 * The processes' rows, every one the owners' clients can be,
+	 * sorted before the busiest are sent.
+	 */
+	struct helper_gpu_proc	p[HELPER_GPU_OWNERS *
+				    HELPER_GPU_OWNER_CLIENTS];
 };
 
 /* g empty, its budget GPU_TOP_*'s. */

@@ -38,6 +38,7 @@
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_nl.h"
+#include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_tap.h"
 #include "tally.h"
@@ -954,21 +955,24 @@ test_ct_flush(void)
 static void
 test_ct_want(void)
 {
-	const uint32_t	need = NET_NAT_CT_NEED;
+	const uint32_t	need = NET_NAT_CT_NEED(NET_SWITCH_PORTS);
+	const uint32_t	dom0 = NET_NAT_CT_NEED(MONITOR_MAX_SESSIONS);
 
-	tally_check(need == 57344 && net_nat_ct_want(0) == need &&
-	    net_nat_ct_want(1024) == need,
-	    "ct size: below the need (a small VM's 1024), the need: 32 "
-	    "clients' cap, burst and 30 s of their rate, and 1024");
-	tally_check(net_nat_tw_want(120) == 30 && net_nat_tw_want(30) == 30 &&
-	    net_nat_tw_want(10) == 10,
+	tally_check(need == 59104 && net_nat_ct_want(0, NET_SWITCH_PORTS) ==
+	    need && net_nat_ct_want(1024, NET_SWITCH_PORTS) == need,
+	    "ct size: below the need (a small VM's 1024), the need: each "
+	    "switch port's cap, burst and 30 s of its rate, and 1024");
+	tally_check(dom0 == 451584 && net_nat_ct_want(262144,
+	    MONITOR_MAX_SESSIONS) == dom0,
+	    "ct size: dom0's own, for every session: 256 clients' worth");
+	tally_check(net_nat_tw_want(120, 0) == 30 &&
+	    net_nat_tw_want(30, 0) == 30 && net_nat_tw_want(10, 0) == 10,
 	    "ct size: TIME_WAIT at most 30 s, never raised");
-	tally_check(net_nat_ct_want(need) == need,
+	tally_check(net_nat_ct_want(need, NET_SWITCH_PORTS) == need,
 	    "ct size: at the need, the need");
-	tally_check(net_nat_ct_want(262144) == 262144 &&
-	    net_nat_ct_want(UINT32_MAX) == UINT32_MAX,
-	    "ct size: above it (a Docker host's 262144), kept -- never "
-	    "lowered");
+	tally_check(net_nat_ct_want(1048576, NET_SWITCH_PORTS) == 1048576 &&
+	    net_nat_ct_want(UINT32_MAX, NET_SWITCH_PORTS) == UINT32_MAX,
+	    "ct size: above it, kept -- never lowered");
 }
 
 /*

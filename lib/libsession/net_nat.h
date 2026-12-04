@@ -71,17 +71,18 @@
  * TIME_WAIT or CLOSE, and the rate bounds those: with TIME_WAIT at
  * NET_NAT_TIME_WAIT seconds, a source holds at most NET_NAT_BURST +
  * NET_NAT_RATE * NET_NAT_TIME_WAIT of them.  The table holds both for
- * each of NET_NAT_CLIENTS (MONITOR_MAX_SESSIONS) and NET_NAT_RESERVE
- * of the router's own; the net VM's hash has NET_NAT_BUCKETS buckets.
+ * each of its router's clients -- the net VM's, one for each switch
+ * port; dom0's own, one for each session -- and NET_NAT_RESERVE of the
+ * router's own (NET_NAT_CT_NEED); the net VM's hash has NET_NAT_BUCKETS
+ * buckets.
  */
 #define NET_NAT_CAP		1024
 #define NET_NAT_RATE		16
 #define NET_NAT_BURST		256
 #define NET_NAT_TIME_WAIT	30
-#define NET_NAT_CLIENTS		32
 #define NET_NAT_RESERVE		1024
 #define NET_NAT_BUCKETS		16384
-#define NET_NAT_CT_NEED		(NET_NAT_CLIENTS * (NET_NAT_CAP + \
+#define NET_NAT_CT_NEED(clients) ((clients) * (NET_NAT_CAP + \
 				    NET_NAT_BURST + NET_NAT_RATE * \
 				    NET_NAT_TIME_WAIT) + NET_NAT_RESERVE)
 
@@ -433,21 +434,22 @@ int	net_nat_ct_flush_fwd(const struct net_nat_fwd *f, size_t n);
 int	net_nat_ct_flush_dns(uint32_t net, uint32_t mask, uint32_t gw);
 
 /*
- * The table's size for a current nf_conntrack_max of cur:
- * NET_NAT_CT_NEED, or cur when that is more -- never lowered.  And
- * TIME_WAIT's for a current cur seconds: NET_NAT_TIME_WAIT, or cur when
- * that is less -- never raised.
+ * The table's size for a current nf_conntrack_max of cur and clients
+ * clients: NET_NAT_CT_NEED(clients), or cur when that is more -- never
+ * lowered.  And TIME_WAIT's for a current cur seconds:
+ * NET_NAT_TIME_WAIT, or cur when that is less -- never raised (clients
+ * unused).
  */
-uint32_t	net_nat_ct_want(uint32_t cur);
-uint32_t	net_nat_tw_want(uint32_t cur);
+uint32_t	net_nat_ct_want(uint32_t cur, uint32_t clients);
+uint32_t	net_nat_tw_want(uint32_t cur, uint32_t clients);
 
 /*
- * nf_conntrack_max brought to net_nat_ct_want of what it is,
- * nf_conntrack_tcp_timeout_time_wait to net_nat_tw_want of its, and with
- * buckets non-zero, nf_conntrack_buckets to that.  PID 1 alone, in the
- * first network namespace: byol leaves its host's table alone.  0,
- * or -1.
+ * nf_conntrack_max brought to net_nat_ct_want of what it is for
+ * clients clients, nf_conntrack_tcp_timeout_time_wait to net_nat_tw_want
+ * of its, and with buckets non-zero, nf_conntrack_buckets to that.
+ * PID 1 alone, in the first network namespace: byol leaves its host's
+ * table alone.  0, or -1.
  */
-int	net_nat_ct_size(unsigned int buckets);
+int	net_nat_ct_size(unsigned int buckets, uint32_t clients);
 
 #endif

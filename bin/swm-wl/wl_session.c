@@ -77,7 +77,7 @@
 /* A shape's name, room left for "-N" in a guest's user (SESSION_USER_MAX). */
 #define BUS_DISP_NAME_MAX		20
 #define BUS_MAX_SURFACES_PER_SESSION	256
-#define BUS_MAX_SESSIONS		32
+#define BUS_MAX_SESSIONS		MONITOR_MAX_SESSIONS
 #define BUS_DESTROY_TIMEOUT_MS		19000	/* own end, then TERM → KILL */
 #define BUS_HURRY_TIMEOUT_MS		1000	/* its own end past, or never told */
 #define BUS_SPAWN_OWED			8	/* spawns held for a start */

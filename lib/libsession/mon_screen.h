@@ -156,14 +156,38 @@ int	mon_screen_gfx_reaped(struct mon_screen *s, pid_t pid, uint64_t now);
 /* Whether the backoff came to its longest wait: 1 once, until a reset. */
 int	mon_screen_capped(struct mon_screen *s);
 
+/* A set of the monitor's slots, a bit each. */
+struct mon_slots {
+	uint64_t	w[(MONITOR_MAX_SESSIONS + 63) / 64];
+};
+
+static inline void
+mon_slots_set(struct mon_slots *m, int i)
+{
+	m->w[i / 64] |= 1ULL << (i % 64);
+}
+
+static inline void
+mon_slots_clear(struct mon_slots *m, int i)
+{
+	m->w[i / 64] &= ~(1ULL << (i % 64));
+}
+
+static inline int
+mon_slots_has(const struct mon_slots *m, int i)
+{
+	return ((m->w[i / 64] >> (i % 64)) & 1);
+}
+
 /*
  * An end of the screen, and the sessions whose sources were in its last
- * SCENE, a bit by the monitor's index: each one's count of ends in a row
- * up by one, every other's back to 0.  The sessions whose count came to
- * SCREEN_ENDS_NAMED, a bit each, their counts back to 0: a hostile
+ * SCENE, by the monitor's index: each one's count of ends in a row up by
+ * one, every other's back to 0.  The sessions whose count came to
+ * SCREEN_ENDS_NAMED into named, their counts back to 0: a hostile
  * session can feed the screen pixels that crash it.
  */
-uint64_t	mon_screen_ended(struct mon_screen *s, uint64_t in_scene);
+void	mon_screen_ended(struct mon_screen *s, const struct mon_slots *in_scene,
+	    struct mon_slots *named);
 
 /* The session at index idx ended: its count gone with it. */
 void	mon_screen_forget(struct mon_screen *s, int idx);

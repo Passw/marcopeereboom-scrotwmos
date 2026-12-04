@@ -36,8 +36,9 @@ struct mon_sync_rec;
 struct session_config;
 
 /*
- * The net VM's RAM: its conntrack table at the full count (NET_NAT_CT_NEED)
- * in half its free memory, beside its
+ * The net VM's RAM: its conntrack table (NET_NAT_CT_NEED its most; an
+ * entry is taken as a flow comes, so the clients that run fill it, not
+ * the count), beside its
  * NICs' drivers, rings and firmware; all of it pinned for their DMA
  * (256 MiB with a device).
  *

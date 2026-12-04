@@ -62,7 +62,7 @@ PPM_REGION="$ROOT/build/regress/ppm_region"
 VM_LOAD_EXEC_MS="${VM_LOAD_EXEC_MS:-500}"
 VM_LOAD_BPS="${VM_LOAD_BPS:-20971520}"
 # The first uid the monitor gives a disposable, SESSION_DISP_UID(0).
-DISP_UID=4294967262
+DISP_UID=4294967038
 GRIM="$(command -v grim 2>/dev/null || true)"
 SHOTS="$ROOT/regress/screenshots"
 
