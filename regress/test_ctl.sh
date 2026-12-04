@@ -38,7 +38,7 @@ SCROTWMD="${2:?usage}"
 CTL="${3:?usage}"
 LYING="${4:?usage}"
 
-PLAN=60
+PLAN=61
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 for _b in "$SWM_WL" "$SCROTWMD" "$CTL" "$LYING"; do
@@ -189,7 +189,7 @@ else
 fi
 BG_PID=""
 
-echo "--- the most clients, all waiting ---"
+echo "--- the most not approved, all waiting ---"
 FILL=""
 for _i in 1 2 3 4 5 6 7 8; do
 	XDG_RUNTIME_DIR="$WORK" "$CTL" sessions > /dev/null 2>&1 &
@@ -206,10 +206,10 @@ if [ -n "$cid" ] && ctl refuse "$cid" > /dev/null 2>&1 &&
 else
 	fail "eight waiting: no refusal" "$(tail -5 "$WORK/wm.log")"
 fi
-grep -q "dropped: the oldest not approved, at the most clients" \
+grep -q "dropped: the oldest not approved, at the most not approved" \
     "$WORK/wm.log" &&
-    pass "at the most clients, the oldest not approved makes room" ||
-    fail "no room made at the most clients"
+    pass "at the most not approved, the oldest of them makes room" ||
+    fail "no room made at the most not approved"
 for _p in $FILL; do
 	kill_bounded "$_p" 20
 done
@@ -323,6 +323,27 @@ rc=$?
 ctl stop "$id" > /dev/null 2>&1
 wait "$BG_PID" 2>/dev/null
 BG_PID=""
+
+echo "--- no cap on approved clients ---"
+MANY=""
+# Each started once the one before runs: twelve approved at once, past
+# the eight that may wait.
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- \
+	    sh -c "sleep 15; echo \$\$" > "$WORK/many.$_i" \
+	    2> "$WORK/many.$_i.err" &
+	MANY="$MANY $!"
+	poll 100 grep -q "^job " "$WORK/many.$_i.err"
+done
+_ok=0
+for _p in $MANY; do
+	wait "$_p" && _ok=$((_ok + 1))
+done
+[ "$_ok" = 12 ] &&
+    [ "$(cat "$WORK"/many.[0-9] "$WORK"/many.[0-9][0-9] | sort -u |
+    wc -l)" = 12 ] &&
+    pass "twelve clients approved, their jobs at once, each its own" ||
+    fail "twelve clients: $_ok ended well"
 
 echo "--- a stop ---"
 XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- sleep 60 > /dev/null \

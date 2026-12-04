@@ -79,8 +79,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define CTL_CLIENTS_MAX		8
-#define CTL_JOBS_MAX		16		/* a client's at once */
+#define CTL_WAITING_MAX		8		/* clients not yet approved */
 #define CTL_BURST		64		/* requests a wakeup */
 #define CTL_KILL_MS		5000		/* TERM, then KILL, an orphan */
 #define CTL_READ_BURST		256		/* record entries a wakeup */
@@ -162,7 +161,6 @@ struct ctl_client {
 	size_t			 rd_left;
 	struct wl_event_source	*source;
 	uint32_t		 mask;
-	int			 njobs;
 	struct wl_list		 link;		/* ctl_clients */
 };
 
@@ -173,7 +171,6 @@ static struct wl_event_source	*ctl_source, *ctl_timer;
 /* Empty, not zero, from the start: walked whether ctl_start ran or not. */
 static struct wl_list		 ctl_clients = { &ctl_clients, &ctl_clients };
 static struct wl_list		 ctl_jobs = { &ctl_jobs, &ctl_jobs };
-static int			 ctl_nclients;
 static uint64_t			 ctl_next_id = 1;
 static uint64_t			 ctl_next_client = 1;
 /* What the bar last showed: a change redraws it. */
@@ -275,8 +272,6 @@ ctl_job_out_free(struct ctl_job *job)
 static void
 ctl_job_free(struct ctl_job *job)
 {
-	if (job->cl != NULL)
-		job->cl->njobs--;
 	wl_list_remove(&job->link);
 	free(job->words);
 	free(job->in);
@@ -597,16 +592,13 @@ ctl_client_free(struct ctl_client *cl)
 	struct ctl_job	*job, *tmp;
 
 	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
-		if (job->cl == cl) {
-			cl->njobs--;
+		if (job->cl == cl)
 			ctl_job_orphan(job);
-		}
 	if (cl->source != NULL)
 		wl_event_source_remove(cl->source);
 	bus_conn_close(&cl->conn);
 	close(cl->fd);
 	wl_list_remove(&cl->link);
-	ctl_nclients--;
 	free(cl->words);
 	free(cl);
 }
@@ -981,11 +973,6 @@ ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 		return (ctl_done(cl, BUS_CTL_EREFUSED, "the job record cannot "
 		    "be written"));
 	}
-	if (cl->njobs >= CTL_JOBS_MAX) {
-		free(words);
-		return (ctl_done(cl, BUS_CTL_EREFUSED, "%d jobs run already",
-		    CTL_JOBS_MAX));
-	}
 	if (cs->job != 0) {
 		/* In the session of a job that runs: a get or ls of it. */
 		if ((on = ctl_job_find(cs->job)) == NULL || on->exited ||
@@ -1046,7 +1033,6 @@ ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 	    (unsigned long long)job->id, bus_session_name(bs), words,
 	    (unsigned long long)job->argc, len);
 	wl_list_insert(ctl_jobs.prev, &job->link);
-	cl->njobs++;
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_CTL_JOB;
 	msg.hdr.len = sizeof(msg.u.ctl_job);
@@ -1293,26 +1279,27 @@ ctl_client_ready(int fd, uint32_t mask, void *data)
 
 /*
  * The oldest client not approved -- one that waits, or has asked for
- * nothing yet -- or NULL.
+ * nothing yet -- or NULL; how many there are in *n.
  */
 static struct ctl_client *
-ctl_oldest_unapproved(void)
+ctl_oldest_unapproved(int *n)
 {
-	struct ctl_client	*cl;
+	struct ctl_client	*cl, *oldest = NULL;
 
+	*n = 0;
 	wl_list_for_each_reverse(cl, &ctl_clients, link)
-		if (!cl->approved)
-			return (cl);
-	return (NULL);
+		if (!cl->approved && (*n)++ == 0)
+			oldest = cl;
+	return (oldest);
 }
 
 /*
  * A connection: let in when its peer runs as this compositor's uid
  * (SO_PEERCRED); any other closed, said.  Its requests for jobs wait for
- * the user (ctl_request).  At CTL_CLIENTS_MAX the oldest client not
- * approved makes room, so clients that wait, or never ask, never shut
- * out the one that approves or refuses them; with every client
- * approved, the new one is refused.
+ * the user (ctl_request).  Approved clients are as many as the user
+ * lets in; at CTL_WAITING_MAX not approved, the oldest of them makes
+ * room, so clients that wait, or never ask, are no flood and never shut
+ * out the one that approves or refuses them.
  */
 static int
 ctl_accept(int fd, uint32_t mask, void *data)
@@ -1321,7 +1308,7 @@ ctl_accept(int fd, uint32_t mask, void *data)
 	char			 proc[32];
 	pid_t			 pid;
 	ssize_t			 n;
-	int			 c;
+	int			 c, waiting;
 
 	(void)mask;
 	(void)data;
@@ -1333,16 +1320,10 @@ ctl_accept(int fd, uint32_t mask, void *data)
 			close(c);
 			continue;
 		}
-		if (ctl_nclients >= CTL_CLIENTS_MAX) {
-			if ((cl = ctl_oldest_unapproved()) == NULL) {
-				warnx("ctl: %d clients approved already; one "
-				    "more refused", ctl_nclients);
-				close(c);
-				continue;
-			}
-			ctl_client_drop(cl, "the oldest not approved, at "
-			    "the most clients");
-		}
+		if ((cl = ctl_oldest_unapproved(&waiting)) != NULL &&
+		    waiting >= CTL_WAITING_MAX)
+			ctl_client_drop(cl, "the oldest not approved, at the "
+			    "most not approved");
 		if ((cl = calloc(1, sizeof(*cl))) == NULL) {
 			warnx("ctl: no memory for a client; refused");
 			close(c);
@@ -1368,7 +1349,6 @@ ctl_accept(int fd, uint32_t mask, void *data)
 			continue;
 		}
 		wl_list_insert(&ctl_clients, &cl->link);
-		ctl_nclients++;
 		warnx("ctl: client %llu, pid %d (%s), connected",
 		    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
 		(void)ctl_rec_putf(0, JREC_CLIENT, "client %llu pid %d exe %s",
