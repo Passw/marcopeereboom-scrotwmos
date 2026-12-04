@@ -23,14 +23,18 @@
  * thread touches only memory, the port and the clock: a write to the
  * root would wait for the thaw that only it makes.  A let-go reads sysfs
  * and /dev, neither the root's; a take is refused while frozen
- * (qz_guest_take).
+ * (qz_guest_take).  In a disk VM what a take mounted is served to dom0
+ * on the bus, the port /dev/fuse is relayed to, by the share's FUSE
+ * server as the user, until the let-go.
  */
 
 #include "bin/scrotwmd/guest.h"
 #include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/qz.h"
+#include "lib/libbus/bus_port.h"
 #include "lib/libsession/sysfs.h"
+#include "vmm/fuse_srv.h"
 #include "vmm/hot_wire.h"
 
 #include <linux/fs.h>
@@ -39,12 +43,15 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <linux/fuse.h>
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -54,6 +61,7 @@
 #define QZ_DISK		"/run/disk"	/* PID 1's tmpfs: no name the user's */
 #define QZ_MNT_MAX	16		/* the disk, or its partitions */
 #define QZ_MKFS_FD	3		/* mkfs.xfs, in its child */
+#define QZ_SRV_FDS	16		/* the server's own: the port, stdio */
 
 #ifndef FS_IOC_SHUTDOWN		/* XFS's and ext4's, one number */
 #define FS_IOC_SHUTDOWN	_IOR('X', 125, uint32_t)
@@ -63,8 +71,12 @@
 static int	qz_fd = -1;
 static int	qz_root = -1;
 static int	qz_mkfs = -1;
-static uid_t	qz_uid;
-static gid_t	qz_gid;
+static const struct guest_user	*qz_user;
+static int	qz_serve;		/* a disk VM: the take is served */
+static pid_t	qz_srv = -1;		/* its server */
+static uint8_t	qz_req[VFS_MSG_MAX], qz_rep[VFS_MSG_MAX];
+
+static int	qz_unmount(int);
 /* What a take mounted, the let-go's to unmount, the last first. */
 static char	qz_mnt[QZ_MNT_MAX][sizeof(QZ_DISK) + 8];
 static int	qz_nmnt;
@@ -289,7 +301,7 @@ qz_mount(const char *dev, const char *where, int ours)
 	if (!ours)
 		fl |= MS_NOEXEC;
 	(void)snprintf(own, sizeof(own), "uid=%u,gid=%u,umask=077",
-	    (unsigned)qz_uid, (unsigned)qz_gid);
+	    (unsigned)qz_user->uid, (unsigned)qz_user->gid);
 	if (mkdir(where, 0755) != 0 && errno != EEXIST)
 		return (-1);
 	for (i = 0; i < n; i++) {
@@ -345,12 +357,101 @@ qz_take_ours(const char *dev, int fresh)
 	if ((fd = open(QZ_DISK, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0)
 		return (QZ_TOOK_NONE);
-	ok = fchown(fd, qz_uid, qz_gid) == 0 && fchmod(fd, 0700) == 0 &&
+	ok = fchown(fd, (uid_t)qz_user->uid, (gid_t)qz_user->gid) == 0 &&
+	    fchmod(fd, 0700) == 0 &&
 	    syncfs(fd) == 0;
 	(void)close(fd);
 	if (!ok)
 		guest_say("disk: its top not the user's\n");
 	return (ok ? QZ_TOOK_MOUNTED : QZ_TOOK_NONE);
+}
+
+/*
+ * The disk VM's server, in its child: QZ_DISK as the take left it, as
+ * the user, each FUSE request off the bus to the share's server and its
+ * reply back whole.  dom0's kernel sends them; a length that lies ends
+ * it, and so does the bus's end.
+ */
+static void
+qz_serve_child(void)
+{
+	struct vfs_server	*srv;
+	size_t			 have = 0, len, off;
+	uint32_t		 rl;
+	ssize_t			 n;
+	int			 root, port, rv;
+
+	/* The disk at 3, the bus at 4, nothing else of PID 1's. */
+	if ((root = open(QZ_DISK, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
+	    (port = bus_port_open("/dev", 1, 0)) < 0 ||
+	    (root = fcntl(root, F_DUPFD_CLOEXEC, 10)) < 0 ||
+	    (port = fcntl(port, F_DUPFD_CLOEXEC, 10)) < 0 ||
+	    dup3(root, 3, O_CLOEXEC) != 3 || dup3(port, 4, O_CLOEXEC) != 4) {
+		guest_say("disk: nothing to serve\n");
+		_exit(1);
+	}
+	closefrom(5);
+	if ((srv = vfs_server_new(3)) == NULL)
+		_exit(1);
+	vfs_server_fit_limits(srv, QZ_SRV_FDS);
+	if (guest_user_become(qz_user) != 0)
+		_exit(1);
+	for (;;) {
+		if ((n = read(4, qz_req + have, sizeof(qz_req) - have)) <= 0) {
+			if (n < 0 && errno == EINTR)
+				continue;
+			_exit(0);
+		}
+		have += (size_t)n;
+		while ((rv = vfs_msg_whole(qz_req, have,
+		    sizeof(struct fuse_in_header), sizeof(qz_req), &rl)) == 1) {
+			len = 0;
+			if (vfs_serve(srv, qz_req, rl, qz_rep, sizeof(qz_rep),
+			    &len) != 0)
+				len = 0;
+			for (off = 0; off < len; off += (size_t)n)
+				while ((n = write(4, qz_rep + off,
+				    len - off)) <= 0)
+					if (n == 0 || errno != EINTR)
+						_exit(1);
+			have -= rl;
+			memmove(qz_req, qz_req + rl, have);
+		}
+		if (rv < 0)
+			_exit(1);
+	}
+}
+
+/*
+ * A disk VM's take served, once: its server forked.  0, or -1: none,
+ * and the take unmounted, nothing of it for dom0.
+ */
+static int
+qz_serve_start(void)
+{
+	if (!qz_serve || qz_srv != -1)
+		return (0);
+	if ((qz_srv = fork()) == 0)
+		qz_serve_child();
+	if (qz_srv < 0) {
+		guest_say("disk: no server\n");
+		qz_srv = -1;
+		(void)qz_unmount(0);
+		return (-1);
+	}
+	guest_say("disk: served\n");
+	return (0);
+}
+
+/* Its server ended, before the let-go unmounts what it holds open. */
+static void
+qz_serve_stop(void)
+{
+	if (qz_srv == -1)
+		return;
+	(void)kill(qz_srv, SIGKILL);
+	(void)waitpid(qz_srv, NULL, 0);
+	qz_srv = -1;
 }
 
 /*
@@ -370,7 +471,7 @@ qz_take(void *arg, int kind)
 	struct qz_part	part[QZ_MNT_MAX];
 	char		name[NAME_MAX + 1], dev[sizeof("/dev/") + NAME_MAX];
 	char		where[sizeof(qz_mnt[0])];
-	int		fd, i, n;
+	int		fd, i, n, took;
 
 	(void)arg;
 	if (qz_nmnt != 0 || qz_slot(name) != 0 || !qz_sized(name))
@@ -383,8 +484,11 @@ qz_take(void *arg, int kind)
 	}
 	if (qz_held(name))
 		return (QZ_TOOK_NONE);
-	if (kind != QZ_DISK_FOREIGN)
-		return (qz_take_ours(dev, kind == QZ_DISK_FRESH));
+	if (kind != QZ_DISK_FOREIGN) {
+		took = qz_take_ours(dev, kind == QZ_DISK_FRESH);
+		return (took == QZ_TOOK_MOUNTED && qz_serve_start() != 0 ?
+		    QZ_TOOK_NONE : took);
+	}
 	if ((n = qz_parts(name, part, QZ_MNT_MAX)) == 0)
 		(void)qz_mount(dev, QZ_DISK, 0);
 	else if (mkdir(QZ_DISK, 0755) == 0 || errno == EEXIST)
@@ -396,8 +500,11 @@ qz_take(void *arg, int kind)
 			(void)qz_mount(dev, where, 0);
 		}
 	if (qz_nmnt > 0)
-		return (QZ_TOOK_MOUNTED);
-	qz_nodes(name, qz_uid, qz_gid);
+		return (qz_serve_start() != 0 ? QZ_TOOK_NONE : QZ_TOOK_MOUNTED);
+	/* A disk VM has nothing to serve of a raw disk. */
+	if (qz_serve)
+		return (QZ_TOOK_NONE);
+	qz_nodes(name, (uid_t)qz_user->uid, (gid_t)qz_user->gid);
 	return (QZ_TOOK_RAW);
 }
 
@@ -447,6 +554,7 @@ qz_letgo(void *arg)
 	int	fd, ok, gone;
 
 	(void)arg;
+	qz_serve_stop();
 	if (qz_slot(name) != 0)
 		return (0);
 	(void)snprintf(dir, sizeof(dir), "/sys/block/%s", name);
@@ -470,6 +578,7 @@ qz_letgo(void *arg)
 void
 guest_qz_end(void)
 {
+	qz_serve_stop();
 	/* The users swept: unmounted whole, or shut down if one stays. */
 	if (qz_unmount(0) != 0)
 		(void)qz_unmount(1);
@@ -537,14 +646,16 @@ qz_thread(void *arg)
  * and it is closed, so PID 1 holds only what it uses.
  */
 int
-guest_qz_open(int mkfs, uid_t uid, gid_t gid)
+guest_qz_open(int mkfs, const struct guest_user *u, int serve)
 {
-	qz_uid = uid;
-	qz_gid = gid;
+	qz_user = u;
+	qz_serve = serve;
 	/* Only a VMM given -Q has the port: none, no quiesce, said. */
 	if ((qz_fd = open(QZ_PORT, O_RDWR | O_NOCTTY | O_CLOEXEC)) < 0)
 		goto fail;
-	if ((qz_root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+	/* The slot is found, and its size read, in sysfs. */
+	if (guest_sysfs() != 0 ||
+	    (qz_root = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
 		(void)close(qz_fd);
 		qz_fd = -1;
 		goto fail;

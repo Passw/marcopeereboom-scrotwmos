@@ -52,7 +52,6 @@
 #include "vmm/virtqueue.h"
 #include "vmm/fuse_srv.h"
 
-#include <sys/resource.h>
 #include <sys/stat.h>
 
 #include <err.h>
@@ -250,48 +249,15 @@ viofs_check_fd(int fd)
 	return (share_check(fd));
 }
 
+#define VFS_FD_RESERVE	64		/* bus, kvm, fb, disk, stdio, blob... */
+
 /*
  * Take the share: root the FUSE server on the dirfd and publish the
  * tag.  The server dup's what it needs from root_fd and never closes
  * it; we hold it for the device's life and close it in viofs_stop.
+ * Its ceilings fit the VMM's descriptors before seccomp, which forbids
+ * setrlimit.
  */
-/*
- * Fit the server's ceilings to the descriptor budget.  The server holds
- * one fd per live inode and one per open handle, so raise RLIMIT_NOFILE
- * to cover the built-in caps plus the VMM's own descriptors; where the
- * hard limit will not allow that, clamp the caps to what the soft limit
- * affords, two inodes to one handle as the defaults are.  Runs before
- * seccomp, which forbids setrlimit.
- */
-#define VFS_FD_RESERVE	64		/* bus, kvm, fb, disk, stdio, blob... */
-
-static void
-viofs_fit_limits(struct vfs_server *s)
-{
-	struct rlimit	rl;
-	rlim_t		want = VFS_MAX_INODES + VFS_MAX_HANDLES + VFS_FD_RESERVE;
-	size_t		mi = VFS_MAX_INODES, mh = VFS_MAX_HANDLES, budget;
-
-	if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
-		return;			/* set_limits keeps the built-in caps */
-	if (rl.rlim_cur < want) {
-		rl.rlim_cur = rl.rlim_max < want ? rl.rlim_max : want;
-		(void)setrlimit(RLIMIT_NOFILE, &rl);
-		(void)getrlimit(RLIMIT_NOFILE, &rl);
-	}
-	if (rl.rlim_cur < want) {	/* still short: scale the caps down */
-		budget = rl.rlim_cur > VFS_FD_RESERVE ?
-		    (size_t)rl.rlim_cur - VFS_FD_RESERVE : 0;
-		mi = budget * 2 / 3;
-		mh = budget - mi;
-		if (mi == 0)		/* 0 is set_limits' "keep default"; */
-			mi = 1;		/* floor so the clamp is not defeated */
-		if (mh == 0)
-			mh = 1;
-	}
-	vfs_server_set_limits(s, mi, mh);
-}
-
 int
 viofs_start(struct vm *vm, int root_fd, uint32_t share_gid)
 {
@@ -316,7 +282,7 @@ viofs_start(struct vm *vm, int root_fd, uint32_t share_gid)
 		    root_fd);
 		return (-1);
 	}
-	viofs_fit_limits(vf.srv);
+	vfs_server_fit_limits(vf.srv, VFS_FD_RESERVE);
 	vfs_server_set_share_gid(vf.srv, share_gid, (uint32_t)getegid());
 	memset(vfs_config, 0, sizeof(vfs_config));
 	memcpy(vfs_config, VFS_TAG, sizeof(VFS_TAG) - 1);	/* NUL-padded */

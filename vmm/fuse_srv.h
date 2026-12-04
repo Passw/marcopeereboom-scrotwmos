@@ -84,6 +84,17 @@ void			 vfs_server_set_limits(struct vfs_server *s,
 			    size_t max_inodes, size_t max_handles);
 
 /*
+ * Fit the ceilings to the descriptor budget.  The server holds one fd
+ * per live inode and one per open handle, so raise RLIMIT_NOFILE to
+ * cover the built-in caps plus reserve, the transport's own
+ * descriptors; where the hard limit will not allow that, clamp the caps
+ * to what the soft limit affords, two inodes to one handle as the
+ * defaults are.
+ */
+void			 vfs_server_fit_limits(struct vfs_server *s,
+			    size_t reserve);
+
+/*
  * Tell the server the share's group and the session's own, the VMM's
  * egid -- which it is: a container or VM has a session_uid
  * (session_uid_ok, the monitor's), and its VMM runs as that uid and gid.

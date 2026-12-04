@@ -17,6 +17,8 @@
 #ifndef _GUEST_H_
 #define _GUEST_H_
 
+#include "lib/libsession/session_uid.h"	/* SESSION_USER_MAX */
+
 #include <sys/types.h>
 
 #include <stdint.h>
@@ -46,15 +48,36 @@ struct guest_wire {
 	int		 card;
 };
 
+/* The identity the userland runs as, from the command line. */
+struct guest_user {
+	char		name[SESSION_USER_MAX + 1];
+	uint32_t	uid, gid;
+	uint32_t	share_gid;	/* the shared group to join, 0 = none */
+	char		share_peers[SESSION_SHARE_PEERS_MAX]; /* its sessions */
+	char		home[sizeof("/home/") + SESSION_USER_MAX];
+	char		rundir[sizeof("/run/user/") + 10];
+};
+
 void	guest_init(void) __attribute__((__noreturn__));
+/*
+ * u's identity taken, no way back: its uid and groups, no capability,
+ * not dumpable.  0, or -1 said.
+ */
+int	guest_user_become(const struct guest_user *u);
+/*
+ * /sys, mounted once for whichever reader comes first: the GPU's nodes,
+ * nouveau's, the quiesce's slot.  0, or -1 said.
+ */
+int	guest_sysfs(void);
 /*
  * PID 1's quiesce (guest_qz.c): the port opened before the fork (0, or
  * -1: no port, no quiesce), with the initramfs's mkfs.xfs held (mkfs, -1
- * none) and the user, uid and gid, a hot-plug disk is given to; its
- * thread started after it.
+ * none) and the user a hot-plug disk is given to; its thread started
+ * after it.  serve: a disk VM's, what a take mounts served on the bus
+ * as u until the let-go.
  */
 #define GUEST_MKFS	"mkfs.xfs"	/* in the initramfs, static */
-int	guest_qz_open(int mkfs, uid_t uid, gid_t gid);
+int	guest_qz_open(int mkfs, const struct guest_user *u, int serve);
 void	guest_qz_start(void);
 /* At PID 1's end: the hot-plug disk's mounts gone (guest_qz.c). */
 void	guest_qz_end(void);

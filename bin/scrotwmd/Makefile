@@ -61,7 +61,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_nl.c \
 	../../lib/libsession/net_wifi.c \
 	../../lib/libsession/qz.c \
-	../../lib/libsession/stop_order.c
+	../../lib/libsession/stop_order.c \
+	../../vmm/fuse_srv.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h),
 # the stop's close (wl_close.h), an open menu and the pointer (wl_menu.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c ../swm-wl/wl_close.c \

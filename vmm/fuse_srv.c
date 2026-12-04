@@ -22,11 +22,14 @@
  * bounded before use, and an unknown opcode is ENOSYS.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 
 #include "vmm/fuse_srv.h"
 
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/vfs.h>
@@ -336,6 +339,33 @@ vfs_server_set_limits(struct vfs_server *s, size_t max_inodes,
 	if (max_handles != 0)
 		s->max_fh = max_handles < VFS_MAX_HANDLES ?
 		    max_handles : VFS_MAX_HANDLES;
+}
+
+void
+vfs_server_fit_limits(struct vfs_server *s, size_t reserve)
+{
+	struct rlimit	rl;
+	rlim_t		want = VFS_MAX_INODES + VFS_MAX_HANDLES + reserve;
+	size_t		mi = VFS_MAX_INODES, mh = VFS_MAX_HANDLES, budget;
+
+	if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
+		return;			/* set_limits keeps the built-in caps */
+	if (rl.rlim_cur < want) {
+		rl.rlim_cur = rl.rlim_max < want ? rl.rlim_max : want;
+		(void)setrlimit(RLIMIT_NOFILE, &rl);
+		(void)getrlimit(RLIMIT_NOFILE, &rl);
+	}
+	if (rl.rlim_cur < want) {	/* still short: scale the caps down */
+		budget = rl.rlim_cur > reserve ?
+		    (size_t)rl.rlim_cur - reserve : 0;
+		mi = budget * 2 / 3;
+		mh = budget - mi;
+		if (mi == 0)		/* 0 is set_limits' "keep default"; */
+			mi = 1;		/* floor so the clamp is not defeated */
+		if (mh == 0)
+			mh = 1;
+	}
+	vfs_server_set_limits(s, mi, mh);
 }
 
 void

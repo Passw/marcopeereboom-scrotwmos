@@ -197,14 +197,6 @@ static const struct stop_plan	sweep_plan = {
 #define MAPS_SAY_MS	30000
 #define DROP_TIMEOUT_MS	(4 * VPORT_TRIES * TICK_MS)
 
-struct guest_user {
-	char		name[SESSION_USER_MAX + 1];
-	uint32_t	uid, gid;
-	uint32_t	share_gid;	/* the shared group to join, 0 = none */
-	char		share_peers[SESSION_SHARE_PEERS_MAX]; /* its sessions */
-	char		home[sizeof("/home/") + SESSION_USER_MAX];
-	char		rundir[sizeof("/run/user/") + 10];
-};
 
 /*
  * What every line this process writes begins with.  The name is
@@ -441,8 +433,8 @@ modules_load(const char *list)
  * dumpable, so nothing at the same uid reads this process's memory or
  * descriptors.  0, or -1 said.
  */
-static int
-user_become(const struct guest_user *u)
+int
+guest_user_become(const struct guest_user *u)
 {
 	gid_t	sg = (gid_t)u->share_gid;
 
@@ -500,7 +492,7 @@ probe_run(int probe, const struct guest_user *u)
 		return;
 	}
 	if (pid == 0) {
-		if (user_become(u) != 0)
+		if (guest_user_become(u) != 0)
 			_exit(1);
 		/*
 		 * Its stdio, the proof as PROBE_FD, and nothing else of PID
@@ -868,6 +860,17 @@ mount_one(const char *what, const char *where, const char *fs,
 	return (0);
 }
 
+int
+guest_sysfs(void)
+{
+	static int	done;
+
+	if (!done && mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL, 0555) == 0)
+		done = 1;
+	return (done ? 0 : -1);
+}
+
 /*
  * The two on the volume are the userland's ground: without them there
  * is nothing to run a compositor on, so a refusal ends the guest.  The
@@ -1041,11 +1044,8 @@ gpu_node(const struct guest_user *u)
 			say_err("gpu: /dev/dri", errno);
 		return;
 	}
-	sys = -1;
-	if (mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
-	    MS_NOEXEC, NULL, 0555) == 0)
-		sys = open("/sys/class/drm", O_RDONLY | O_DIRECTORY |
-		    O_CLOEXEC);
+	sys = guest_sysfs() == 0 ? open("/sys/class/drm", O_RDONLY |
+	    O_DIRECTORY | O_CLOEXEC) : -1;
 	(void)ggpu_nodes(dri, sys, u->uid, u->gid);
 	if (sys >= 0)
 		(void)close(sys);
@@ -1166,9 +1166,8 @@ nouveau_ready(int gnv)
 	int	root, sys, ok = -1;
 
 	root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
-	sys = mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
-	    MS_NOEXEC, NULL, 0555) == 0 ? open("/sys", O_RDONLY |
-	    O_DIRECTORY | O_CLOEXEC) : -1;
+	sys = guest_sysfs() == 0 ? open("/sys", O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC) : -1;
 	if (root >= 0 && sys >= 0 && gnv_nvk(root) == 0 &&
 	    gnv_loads(gnv) == 0 && gnv_nouveau(sys) == 0)
 		ok = 0;
@@ -1176,7 +1175,6 @@ nouveau_ready(int gnv)
 		(void)close(root);
 	if (sys >= 0) {
 		(void)close(sys);
-		(void)umount("/sys");	/* gpu_node's, when there is a GPU */
 	}
 	if (ok != 0) {
 		guest_say("gpu: no compositor on nouveau: the agent, with "
@@ -3825,7 +3823,7 @@ guest_init(void)
 	pid_t			pid;
 	int			oldroot, switched, logp[2], fd, mesa, dri, gfx;
 	int			fw, fwkept = 0, newroot, gnv, nv = 1, compute;
-	int			probe = -1, mkfs;
+	int			probe = -1, mkfs, dsk;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -3874,6 +3872,11 @@ guest_init(void)
 		guest_say("dev: a bad swm_dev, or beside another's word\n");
 		guest_halt(RB_POWER_OFF);
 	}
+	/* The disk VM has no root of its own: its disk is the hot-plug one. */
+	if ((dsk = disk_role_cmdline(cmdline)) < 0) {
+		guest_say("disk: a bad swm_disk, or beside another's word\n");
+		guest_halt(RB_POWER_OFF);
+	}
 	oldroot = gfx == GFX_ROLE_NONE ?
 	    open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
 	/*
@@ -3914,7 +3917,8 @@ guest_init(void)
 	/* The hot-plug disk's mkfs, held as the proof: never the volume's. */
 	mkfs = oldroot >= 0 ? guest_take_file(oldroot, GUEST_MKFS,
 	    "disk: no mkfs") : -1;
-	switched = gfx == GFX_ROLE_NONE ? root_switch() : 0;
+	switched = gfx == GFX_ROLE_NONE && dsk == DISK_ROLE_NONE ?
+	    root_switch() : 0;
 	if (switched < 0)
 		guest_halt(RB_POWER_OFF);
 	if (switched > 0 && fw >= 0 && (newroot = open("/", O_PATH |
@@ -4019,8 +4023,14 @@ guest_init(void)
 		say_err("dbus: /run/dbus", errno);
 
 	/* The quiesce's port, PID 1's alone: open before the child is. */
-	if (guest_qz_open(mkfs, (uid_t)u.uid, (gid_t)u.gid) != 0)
+	if (guest_qz_open(mkfs, &u, dsk == DISK_ROLE_FUSE) != 0)
 		guest_say("quiesce: no port, the points crash-consistent\n");
+	/* The disk VM runs nothing but its quiesce, which serves the disk. */
+	if (dsk == DISK_ROLE_FUSE) {
+		guest_qz_start();
+		for (;;)
+			(void)pause();
+	}
 	if (pipe2(logp, O_CLOEXEC) != 0) {
 		say_err("log pipe", errno);
 		guest_halt(RB_POWER_OFF);
@@ -4091,7 +4101,7 @@ guest_compositor(struct guest_wire *gw)
 	 * kernel does that on a uid change already; said here so it
 	 * stays true whatever a distro kernel or a later change does.
 	 */
-	if (user_become(&u) != 0)
+	if (guest_user_become(&u) != 0)
 		_exit(1);
 	/*
 	 * The guest's system bus, the user's: its uid, no capability and
