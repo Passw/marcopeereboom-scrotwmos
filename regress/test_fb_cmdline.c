@@ -102,7 +102,7 @@ main(void)
 	size_t		i;
 	int		ok = 1;
 
-	tally_plan(40);
+	tally_plan(45);
 	printf("--- test_fb_cmdline ---\n");
 
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -329,6 +329,31 @@ main(void)
 	    dev_role_cmdline("swm_dev=usb swm_user=a:500000:500000") == -1 &&
 	    dev_role_cmdline("swm_fb=8192K@0x100000000 swm_dev=usb") == -1,
 	    "the device role beside another machine's word is refused");
+
+	/* The disk VM's role: only -x writes it, with its user's word. */
+	tally_check(disk_role_cmdline("console=hvc0 swm_user=a:500000:500000 "
+	    "swm_disk=fuse") == DISK_ROLE_FUSE &&
+	    disk_role_cmdline("swm_disk=fuse\n") == DISK_ROLE_FUSE,
+	    "swm_disk=fuse is the disk VM, its user beside it");
+	tally_check(disk_role_cmdline("console=hvc0 swm_dev=usb") ==
+	    DISK_ROLE_NONE && disk_role_cmdline("noswm_disk=fuse") ==
+	    DISK_ROLE_NONE && disk_role_cmdline(NULL) == DISK_ROLE_NONE,
+	    "no swm_disk token is no disk role");
+	tally_check(disk_role_cmdline("swm_disk=fuseX") == -1 &&
+	    disk_role_cmdline("swm_disk=") == -1 &&
+	    disk_role_cmdline("swm_disk=fuse swm_disk=fuse") == -1,
+	    "an unknown, tailed, empty or repeated disk role is refused");
+	tally_check(disk_role_cmdline("swm_disk=fuse swm_net=trunk") == -1 &&
+	    disk_role_cmdline("swm_dns=9.9.9.9 swm_disk=fuse") == -1 &&
+	    disk_role_cmdline("swm_disk=fuse swm_ntp=1.1.1.1") == -1 &&
+	    disk_role_cmdline("swm_disk=fuse swm_gfx=trunk") == -1 &&
+	    disk_role_cmdline("swm_disk=fuse swm_dev=usb") == -1 &&
+	    disk_role_cmdline("swm_disk=fuse swm_share=600") == -1 &&
+	    disk_role_cmdline("swm_fb=8192K@0x100000000 swm_disk=fuse") == -1,
+	    "the disk role beside another machine's word is refused");
+	tally_check(gfx_role_cmdline("swm_gfx=trunk swm_disk=fuse") == -1 &&
+	    dev_role_cmdline("swm_dev=usb swm_disk=fuse") == -1,
+	    "the gfx and device roles beside swm_disk are refused");
 
 	/* The clients' resolver the operator named: absent, one, bad. */
 	{

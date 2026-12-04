@@ -68,13 +68,6 @@
 #define VFS_NSEGS	VFS_QUEUE_MAX	/* a chain fills the ring at most */
 #define VFS_TAG		"share"		/* what the guest mounts */
 
-/*
- * The negotiated ceiling is 1 MiB (fuse_srv's FUSE_INIT max_write), so
- * a request is a header plus at most that, and a reply likewise.  One
- * page of slack covers the fixed headers.
- */
-#define VFS_BUF_MAX	((1U << 20) + 4096)
-
 static struct {
 	pthread_mutex_t		mtx;		/* any vcpu's MMIO */
 	int			enabled;
@@ -93,8 +86,8 @@ static struct {
 /* The mount tag and num_request_queues, as the driver reads config. */
 static uint8_t	vfs_config[VFS_CFG_NUM_QUEUES + 4];
 /* One request in, one reply out; single-threaded, so one of each. */
-static uint8_t	vfs_req[VFS_BUF_MAX];
-static uint8_t	vfs_rep[VFS_BUF_MAX];
+static uint8_t	vfs_req[VFS_MSG_MAX];
+static uint8_t	vfs_rep[VFS_MSG_MAX];
 
 /* The ring lied; vq_wedge() halts the guest.  Ours is the share. */
 static void

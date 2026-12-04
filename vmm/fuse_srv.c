@@ -72,7 +72,6 @@ struct fuse_open_how {
 	uint64_t	resolve;
 };
 
-#define FUSE_MAX_WRITE		(1U << 20)	/* 1 MiB, matches init_out */
 #define FUSE_NAME_MAX		255
 #define VFS_OFFSET_MAX		0x7fffffffffffffffLL	/* a lock to EOF */
 
@@ -661,7 +660,7 @@ op_init(struct vfs_server *s, const struct fuse_in_header *h,
 	out.major = FUSE_KERNEL_VERSION;
 	out.minor = s->minor;		/* the negotiated minimum, not ours */
 	out.max_readahead = in->max_readahead;
-	out.max_write = FUSE_MAX_WRITE;
+	out.max_write = VFS_MAX_WRITE;
 	out.time_gran = 1;
 	out.max_background = 16;
 	out.congestion_threshold = 12;
@@ -1080,8 +1079,8 @@ op_read(struct vfs_server *s, const struct fuse_in_header *h,
 	if ((hd = handle_req(s, h, body, blen, sizeof(*in), r)) == NULL)
 		return;
 	size = in->size;
-	if (size > FUSE_MAX_WRITE)
-		size = FUSE_MAX_WRITE;
+	if (size > VFS_MAX_WRITE)
+		size = VFS_MAX_WRITE;
 	if (r->cap < sizeof(struct fuse_out_header) + size) {
 		/* Bound the read to what the reply buffer can hold. */
 		if (r->cap <= sizeof(struct fuse_out_header)) {
@@ -1192,8 +1191,8 @@ op_readdir(struct vfs_server *s, const struct fuse_in_header *h,
 		return;
 	}
 	size = in->size;
-	if (size > FUSE_MAX_WRITE)
-		size = FUSE_MAX_WRITE;
+	if (size > VFS_MAX_WRITE)
+		size = VFS_MAX_WRITE;
 	if (r->cap < sizeof(struct fuse_out_header)) {
 		reply_error(r, h->unique, EOVERFLOW);
 		return;
@@ -1487,6 +1486,18 @@ op_destroy(struct vfs_server *s, const struct fuse_in_header *h,
 }
 
 /* --- dispatch ----------------------------------------------------------- */
+
+int
+vfs_msg_whole(const void *buf, size_t have, size_t hdr, size_t cap,
+    uint32_t *len)
+{
+	if (have < hdr)
+		return (0);
+	memcpy(len, buf, sizeof(*len));
+	if (*len < hdr || *len > cap)
+		return (-1);
+	return (have >= *len);
+}
 
 int
 vfs_serve(struct vfs_server *s, const void *in, size_t inlen,

@@ -1000,9 +1000,10 @@ $(B)/test_virtqueue: $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h \
     ../vmm/virtqueue.h
 
 $(B)/test_vcon: ../vmm/virtio_console.c ../vmm/vgfx_trunk.c \
-    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c \
-    $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
-    ../vmm/vgpu_trunk.h
+    ../vmm/fuse_srv.c ../lib/libsession/net_switch.c \
+    ../lib/libsession/net_rec.c $(RO)/virtqueue.o ../vmm/vmm.h \
+    ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/vgpu_trunk.h \
+    ../vmm/fuse_srv.h
 $(B)/test_vcon: private LDFLAGS += -pthread
 
 $(B)/test_vblk: ../vmm/virtio_blk.c $(RO)/virtqueue.o two_vcpus.h \

@@ -41,6 +41,8 @@
 .Op Fl n Ar fd Op Fl N Ar ip
 .Op Fl Q Ar fd Op Fl H Ar fd
 |
+.Fl x Ar fd Fl u Ar name : Ns Ar uid : Ns Ar gid Fl Q Ar fd Fl H Ar fd
+|
 .Fl T Ar fd Op Fl D Ar resolver
 .Op Fl P Ar servers
 |
@@ -261,10 +263,13 @@ takes no
 or
 .Fl u .
 .It Fl Q Ar fd
-The root monitor's socket to quiesce a session VM's disk: its messages go
-to the guest's PID 1 on a third port of the virtio console, and back.
+The root monitor's socket to quiesce a session VM's disk, or a disk VM's:
+its messages go to the guest's PID 1 on a third port of the virtio
+console, and back.
 Needs
-.Fl b ;
+.Fl b
+or
+.Fl x ;
 takes no
 .Fl p ,
 .Fl T ,
@@ -333,6 +338,32 @@ or
 Its bus takes no descriptor and has no pixel window.
 Standalone, the flavor is
 .Cm gfxvm .
+.It Fl x Ar fd
+Make the guest a disk VM.
+.Ar fd
+is
+.Pa /dev/fuse
+of a FUSE mount the root monitor made; it is the bus, in place of
+.Fl f .
+A request is read whole and given to the guest; the guest's reply is
+written whole when its length is in.
+A reply whose length lies halts the guest.
+The guest serves its one disk, the hot-plug one, as the user of
+.Fl u .
+Needs
+.Fl u ,
+.Fl Q
+and
+.Fl H ;
+takes no
+.Fl f ,
+.Fl b ,
+.Fl r ,
+.Fl p ,
+.Fl T ,
+.Fl W ,
+.Fl O ,
+screen, network, share or device.
 .It Fl Y Ar n : Ns Ar rfd : Ns Ar ffd : Ns Ar efd
 With
 .Fl W

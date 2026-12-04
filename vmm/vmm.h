@@ -582,9 +582,13 @@ void	serial_end(void);
  * the launcher's socketpair end, -1 for a VM with no bus; trunk, the gfx
  * VM's control socket (-W, vmm/vgpu_trunk.h), -1 for any other VM.
  */
-/* Refuses a bus fd that is not a socket; the only check on it. */
-int	vcon_check_fd(int fd);
-int	vcon_start(struct vm *vm, int fd, int trunk, int qz);
+/*
+ * Refuses a bus fd that is not a socket, or with fuse, not a character
+ * device; the only check on it.
+ */
+int	vcon_check_fd(int fd, int fuse);
+/* fuse: fd is a disk VM's /dev/fuse (-x), not a socket. */
+int	vcon_start(struct vm *vm, int fd, int trunk, int qz, int fuse);
 /*
  * -Y's, before vcon_start: the slots' frame channels, ffd[GFXVM_SLOTS],
  * the trunk's, and the slots' devices (vgpu_slot_ops).

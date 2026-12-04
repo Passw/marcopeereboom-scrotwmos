@@ -55,6 +55,14 @@
 #define VFS_MAX_INODES		8192
 #define VFS_MAX_HANDLES		4096
 
+/*
+ * The write ceiling FUSE_INIT gives (max_write), and so a request or a
+ * reply at most: that and a page for the fixed headers.  A transport's
+ * buffers are this size.
+ */
+#define VFS_MAX_WRITE		(1U << 20)
+#define VFS_MSG_MAX		(VFS_MAX_WRITE + 4096)
+
 struct vfs_server;
 
 /*
@@ -103,6 +111,15 @@ void			 vfs_server_set_share_gid(struct vfs_server *s,
  */
 int	vfs_serve(struct vfs_server *s, const void *in, size_t inlen,
 	    void *out, size_t outcap, size_t *outlen);
+
+/*
+ * Is the FUSE message at the head of buf, have bytes of it there, all
+ * there: 1, its length into *len, its header's len, the first field of
+ * a request's header and of a reply's, hdr long.  0: not yet.  -1: a
+ * length shorter than its header, or past cap: the stream lies.
+ */
+int	vfs_msg_whole(const void *buf, size_t have, size_t hdr, size_t cap,
+	    uint32_t *len);
 
 /* A denial line and a little room to grow; strerror and two ids are short. */
 #define VFS_DENY_LINE_MAX	160

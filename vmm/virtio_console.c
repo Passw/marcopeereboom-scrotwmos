@@ -88,6 +88,7 @@
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
 #include "vmm/vgpu_trunk.h"
+#include "vmm/fuse_srv.h"			/* VFS_MSG_MAX */
 #include "lib/libsession/net_switch.h"	/* net_switch_ctl_ok */
 
 #include <sys/socket.h>
@@ -102,6 +103,8 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <linux/fuse.h>
 
 /* Device parameters; the register map is virtio_mmio.h. */
 #define VCON_VENDOR	0x006d7773	/* "swm" */
@@ -128,12 +131,24 @@
 #define VCON_TRK_PASS	256		/* records a pass, at most */
 #define VCON_CTL_PENDING	8	/* control answers not yet taken */
 
-/* Host bytes the guest has not yet given us buffers for, on one port. */
+/*
+ * Host bytes the guest has not yet given us buffers for, on one port: buf
+ * holds cap, read in only while len is 0.
+ */
 struct vrx {
-	uint8_t		buf[VCON_RXBUF];
+	uint8_t		*buf;
+	uint32_t	cap;
 	uint32_t	off;
 	uint32_t	len;
 };
+
+/*
+ * A disk VM's bus (-x) is /dev/fuse: a read is one request, whole, and
+ * a reply must be written whole.  The guest's bytes are kept here until
+ * its reply is.
+ */
+static uint8_t	bus_rx[VCON_RXBUF], qz_rx[VCON_RXBUF];
+static uint8_t	fz_req[VFS_MSG_MAX], fz_rep[VFS_MSG_MAX];
 
 /* A tx chain not all sent yet, one for each port: where we are in it. */
 struct txpend {
@@ -149,6 +164,9 @@ static struct {
 	pthread_t		thread;
 	int			enabled;
 	int			bus;		/* a bus was given: port 0 is */
+	int			fuse;		/* -x: the bus is /dev/fuse */
+	uint32_t		fz_len;		/* of the reply in fz_rep */
+	int			fz_bad;		/* a reply's length lied */
 	int			client_fd;	/* the bus; -1 once the peer left */
 	int			wake[2];	/* vcpu -> io thread: look again */
 	int			stop;
@@ -209,6 +227,8 @@ static struct {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
 	.cons_mtx = PTHREAD_MUTEX_INITIALIZER,
 	.client_fd = -1,
+	.rx = { .buf = bus_rx, .cap = sizeof(bus_rx) },
+	.qz_rx = { .buf = qz_rx, .cap = sizeof(qz_rx) },
 	.trk_ctl = -1,
 	.qz_fd = -1,
 	.wake = { -1, -1 },
@@ -333,6 +353,42 @@ trk_said(int strikes)
 }
 
 /*
+ * A disk VM's guest's bytes on the bus, kept until they make a reply
+ * whole, which is then written to /dev/fuse as one (vfs_msg_whole).  A
+ * length that lies is a hostile guest: from then on its bytes go
+ * nowhere and the drain halts it.  A notice (unique 0) the guest's
+ * server never sends is dropped, as is a write the kernel refuses (a
+ * request it gave up on); a connection gone is seen by the read.
+ */
+static size_t
+fz_put(const uint8_t *p, size_t n)
+{
+	struct fuse_out_header	h;
+	uint32_t		len;
+	size_t			k;
+	int			rv;
+
+	if (vc.fz_bad)
+		return (n);
+	k = sizeof(fz_rep) - vc.fz_len;
+	if (k > n)
+		k = n;
+	memcpy(fz_rep + vc.fz_len, p, k);
+	vc.fz_len += (uint32_t)k;
+	while ((rv = vfs_msg_whole(fz_rep, vc.fz_len, sizeof(h),
+	    sizeof(fz_rep), &len)) == 1) {
+		memcpy(&h, fz_rep, sizeof(h));
+		if (h.unique != 0 && vc.client_fd != -1)
+			(void)write(vc.client_fd, fz_rep, len);
+		vc.fz_len -= len;
+		memmove(fz_rep, fz_rep + len, vc.fz_len);
+	}
+	if (rv < 0)
+		vc.fz_bad = 1;
+	return (rv < 0 ? n : k);
+}
+
+/*
  * Push guest bytes out of a port without blocking.  Returns the count
  * taken; 0 means the peer is full and the chain parks until POLLOUT.
  * The console takes everything: into its buffer while there is room,
@@ -378,6 +434,8 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 			io_wake();
 		return (n);
 	}
+	if (port == VCON_BUS && vc.fuse)
+		return (fz_put(p, n));
 	fd = port == VCON_QZ ? vc.qz_fd : vc.client_fd;
 	if (fd == -1)
 		return (n);
@@ -501,6 +559,8 @@ tx_drain(struct vm *vm, uint32_t port)
 	}
 	if (irq)
 		vmmio_fire(vm, &vc.t, INT_VRING);
+	if (port == VCON_BUS && vc.fz_bad)
+		vm_halt(vm, VMM_HALT_HOSTILE);
 }
 
 /*
@@ -1154,12 +1214,12 @@ io_peer_gone(struct vm *vm)
 static int
 io_client(struct vm *vm, const struct pollfd *pfd)
 {
-	uint8_t	buf[VCON_RXBUF];
 	ssize_t	n;
 	int	gone = 0, got = 0;
 
+	/* Into the pending buffer, which is empty: nothing else reads it. */
 	if (pfd->events & POLLIN) {
-		n = read(pfd->fd, buf, sizeof(buf));
+		n = read(pfd->fd, vc.rx.buf, vc.rx.cap);
 		if (n > 0)
 			got = 1;
 		else if (n == 0 || (errno != EAGAIN && errno != EINTR))
@@ -1169,7 +1229,6 @@ io_client(struct vm *vm, const struct pollfd *pfd)
 
 	pthread_mutex_lock(&vc.mtx);
 	if (got) {
-		memcpy(vc.rx.buf, buf, (size_t)n);
 		vc.rx.off = 0;
 		vc.rx.len = (uint32_t)n;
 		rx_flush(vm, 0);
@@ -1198,7 +1257,7 @@ io_qz(struct vm *vm, const struct pollfd *pfd)
 	pthread_mutex_lock(&vc.mtx);
 	if (pfd->events & POLLIN) {
 		/* read: one message; the filter has no recvfrom. */
-		n = read(pfd->fd, vc.qz_rx.buf, sizeof(vc.qz_rx.buf));
+		n = read(pfd->fd, vc.qz_rx.buf, vc.qz_rx.cap);
 		if (n > 0) {
 			vc.qz_rx.off = 0;
 			vc.qz_rx.len = (uint32_t)n;
@@ -1319,18 +1378,21 @@ io_thread(void *arg)
 }
 
 /*
- * The bus must be a socket: the launcher's end of a socketpair.  Any
- * other descriptor is a launcher bug, and the message names the fd so
- * the bug is findable.  Called before the first byte is sent on it,
- * which is now the pixel-window prologue rather than the wire.
+ * The bus must be a socket: the launcher's end of a socketpair; or,
+ * fuse, a disk VM's /dev/fuse, a character device.  Any other
+ * descriptor is a launcher bug, and the message names the fd so the bug
+ * is findable.  Called before the first byte is sent on it, which is
+ * now the pixel-window prologue rather than the wire.
  */
 int
-vcon_check_fd(int fd)
+vcon_check_fd(int fd, int fuse)
 {
 	struct stat	st;
 
-	if (fd < 0 || fstat(fd, &st) != 0 || !S_ISSOCK(st.st_mode)) {
-		warnx("bus fd %d is not a socket", fd);
+	if (fd < 0 || fstat(fd, &st) != 0 ||
+	    !(fuse ? S_ISCHR(st.st_mode) : S_ISSOCK(st.st_mode))) {
+		warnx(fuse ? "-x %d is not /dev/fuse" : "bus fd %d is not a "
+		    "socket", fd);
 		return (-1);
 	}
 	return (0);
@@ -1350,10 +1412,12 @@ vcon_check_fd(int fd)
  * so the io thread can never swallow the one that has to interrupt
  * KVM_RUN.  With -Q (qz, -1 for none; never with -W) a session VM's
  * quiesce, port 2: the monitor's socket, a SOCK_SEQPACKET, its bytes
- * relayed to the guest's PID 1 and back.
+ * relayed to the guest's PID 1 and back.  With fuse (-x) the bus is a
+ * disk VM's /dev/fuse, not a socket: a request read whole, a reply
+ * written whole (fz_put), its hang-up the mount gone.
  */
 int
-vcon_start(struct vm *vm, int fd, int trunk, int qz)
+vcon_start(struct vm *vm, int fd, int trunk, int qz, int fuse)
 {
 	int		rv, flags;
 	socklen_t	sl = sizeof(rv);
@@ -1371,7 +1435,7 @@ vcon_start(struct vm *vm, int fd, int trunk, int qz)
 		return (-1);
 	}
 	if (fd != -1) {
-		if (vcon_check_fd(fd) != 0)
+		if (vcon_check_fd(fd, fuse) != 0)
 			return (-1);
 		flags = fcntl(fd, F_GETFL);
 		if (flags == -1 ||
@@ -1383,6 +1447,13 @@ vcon_start(struct vm *vm, int fd, int trunk, int qz)
 	}
 	vc.stop = 0;
 	vc.bus = fd != -1;
+	vc.fuse = fuse;
+	vc.fz_len = 0;
+	vc.fz_bad = 0;
+	if (fuse) {
+		vc.rx.buf = fz_req;
+		vc.rx.cap = sizeof(fz_req);
+	}
 	vc.trunk = trunk != -1;
 	vc.qz = qz != -1;
 	vc.trk_halted = 0;

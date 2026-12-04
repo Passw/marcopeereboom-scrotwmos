@@ -296,6 +296,26 @@ net_role_cmdline(const char *line)
 }
 
 /*
+ * A role's token key + word in line, whole and once, and none of the
+ * words in other, which only other machines are given, beside it: 1.
+ * Absent: 0.  Anything else: -1.
+ */
+static int
+role_alone(const char *line, const char *key, const char *word,
+    const char *const *other, size_t nother)
+{
+	size_t	i;
+	int	r;
+
+	if ((r = role_word(line, key, word)) <= 0)
+		return (r);
+	for (i = 0; i < nother; i++)
+		if (cmdline_token(line, other[i]) != NULL)
+			return (-1);
+	return (1);
+}
+
+/*
  * The gfx VM's role: the token "swm_gfx=trunk", whole, once, which only
  * its VMM writes (-W), and none of the words it never writes beside it.
  * Absent is GFX_ROLE_NONE, every other machine; anything else is -1.
@@ -305,17 +325,18 @@ gfx_role_cmdline(const char *line)
 {
 	static const char *const	 other[] = {
 		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, DEV_ROLE_KEY,
-		"swm_share=", "swm_user=", "swm_fb="
+		DISK_ROLE_KEY, "swm_share=", "swm_user=", "swm_fb="
 	};
-	size_t				 i;
-	int				 r;
 
-	if ((r = role_word(line, GFX_ROLE_KEY, GFX_ROLE_TRUNK_WORD)) <= 0)
-		return (r == 0 ? GFX_ROLE_NONE : -1);
-	for (i = 0; i < sizeof(other) / sizeof(other[0]); i++)
-		if (cmdline_token(line, other[i]) != NULL)
-			return (-1);
-	return (GFX_ROLE_TRUNK);
+	switch (role_alone(line, GFX_ROLE_KEY, GFX_ROLE_TRUNK_WORD, other,
+	    sizeof(other) / sizeof(other[0]))) {
+	case 0:
+		return (GFX_ROLE_NONE);
+	case 1:
+		return (GFX_ROLE_TRUNK);
+	default:
+		return (-1);
+	}
 }
 
 /*
@@ -328,17 +349,42 @@ dev_role_cmdline(const char *line)
 {
 	static const char *const	 other[] = {
 		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, GFX_ROLE_KEY,
-		"swm_share=", "swm_user=", "swm_fb="
+		DISK_ROLE_KEY, "swm_share=", "swm_user=", "swm_fb="
 	};
-	size_t				 i;
-	int				 r;
 
-	if ((r = role_word(line, DEV_ROLE_KEY, DEV_ROLE_USB_WORD)) <= 0)
-		return (r == 0 ? DEV_ROLE_NONE : -1);
-	for (i = 0; i < sizeof(other) / sizeof(other[0]); i++)
-		if (cmdline_token(line, other[i]) != NULL)
-			return (-1);
-	return (DEV_ROLE_USB);
+	switch (role_alone(line, DEV_ROLE_KEY, DEV_ROLE_USB_WORD, other,
+	    sizeof(other) / sizeof(other[0]))) {
+	case 0:
+		return (DEV_ROLE_NONE);
+	case 1:
+		return (DEV_ROLE_USB);
+	default:
+		return (-1);
+	}
+}
+
+/*
+ * The disk VM's role: the token "swm_disk=fuse", whole, once, which only
+ * its VMM writes (-x), and none of the words it never writes beside it;
+ * its user's swm_user is.  Absent is DISK_ROLE_NONE; anything else -1.
+ */
+int
+disk_role_cmdline(const char *line)
+{
+	static const char *const	 other[] = {
+		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, GFX_ROLE_KEY,
+		DEV_ROLE_KEY, "swm_share=", "swm_fb="
+	};
+
+	switch (role_alone(line, DISK_ROLE_KEY, DISK_ROLE_FUSE_WORD, other,
+	    sizeof(other) / sizeof(other[0]))) {
+	case 0:
+		return (DISK_ROLE_NONE);
+	case 1:
+		return (DISK_ROLE_FUSE);
+	default:
+		return (-1);
+	}
 }
 
 /*

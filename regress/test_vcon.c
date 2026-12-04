@@ -52,11 +52,14 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <termios.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <linux/fuse.h>
 
 #define RAM_SIZE	(1ULL << 20)
 #define QNUM		VCON_QUEUE_MAX
@@ -480,7 +483,7 @@ dev_start(void)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	if (vcon_start(&vm, sv[1], -1, -1) != 0)
+	if (vcon_start(&vm, sv[1], -1, -1, 0) != 0)
 		errx(1, "vcon_start");
 	vmm_halt = 0;
 	peer_fd = sv[0];
@@ -524,20 +527,20 @@ test_start(void)
 {
 	int	pfd[2], sv[2];
 
-	tally_check(vcon_start(&vm, -2, -1, -1) == -1,
+	tally_check(vcon_start(&vm, -2, -1, -1, 0) == -1,
 	    "start: refuses a negative fd");
-	tally_check(vcon_start(&vm, 999, -1, -1) == -1,
+	tally_check(vcon_start(&vm, 999, -1, -1, 0) == -1,
 	    "start: refuses a closed fd");
 	if (pipe(pfd) != 0)
 		err(1, "pipe");
-	tally_check(vcon_start(&vm, pfd[1], -1, -1) == -1,
+	tally_check(vcon_start(&vm, pfd[1], -1, -1, 0) == -1,
 	    "start: refuses a pipe, the bus must be a socket");
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	tally_check(vcon_start(&vm, sv[1], -1, -1) == 0,
+	tally_check(vcon_start(&vm, sv[1], -1, -1, 0) == 0,
 	    "start: takes a socketpair end");
 	tally_check((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC) != 0,
@@ -546,6 +549,93 @@ test_start(void)
 	tally_check(fcntl(sv[1], F_GETFD) == -1 && errno == EBADF,
 	    "stop: the bus fd is closed");
 	(void)close(sv[0]);
+}
+
+/* --- cases: a disk VM's bus, /dev/fuse ---------------------------------- */
+
+/*
+ * -x: the bus is a character device, a pty here as /dev/fuse's
+ * stand-in.  A reply leaves only whole, in one write, its header's
+ * length saying where it ends; a request reaches the guest as it came;
+ * a length that lies halts the guest.
+ */
+static void
+test_fuse(void)
+{
+	struct fuse_out_header	h;
+	struct termios		t;
+	struct pollfd		pfd;
+	uint8_t			msg[24], got[24];
+	int			m, s, sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	tally_check(vcon_start(&vm, sv[1], -1, -1, 1) == -1,
+	    "fuse: refuses a socket, the bus must be /dev/fuse");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+
+	if ((m = open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC)) < 0 ||
+	    ioctl(m, TIOCSPTLCK, &(int){ 0 }) != 0 ||
+	    (s = ioctl(m, TIOCGPTPEER, O_RDWR | O_NOCTTY)) < 0)
+		err(1, "pty");
+	if (tcgetattr(s, &t) != 0)
+		err(1, "tcgetattr");
+	cfmakeraw(&t);
+	if (tcsetattr(s, TCSANOW, &t) != 0)
+		err(1, "tcsetattr");
+	tally_check(vcon_start(&vm, s, -1, -1, 1) == 0,
+	    "fuse: takes a character device");
+	vmm_halt = 0;
+	peer_fd = m;
+	driver_init();
+
+	memset(&h, 0, sizeof(h));
+	h.len = sizeof(msg);
+	h.unique = 7;
+	memcpy(msg, &h, sizeof(h));
+	memset(msg + sizeof(h), 'x', sizeof(msg) - sizeof(h));
+	memcpy(gpa(TX_BUF), msg, 10);
+	desc_set(1, 0, TX_BUF, 10, 0, 0);
+	avail_push(1, 0);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	pfd.fd = m;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	tally_check(poll(&pfd, 1, 50) == 0,
+	    "fuse: half a reply is kept, nothing written");
+	memcpy(gpa(TX_BUF + 64), msg + 10, sizeof(msg) - 10);
+	desc_set(1, 1, TX_BUF + 64, sizeof(msg) - 10, 0, 0);
+	avail_push(1, 1);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	tally_check(peer_recv(m, got, sizeof(got)) &&
+	    memcmp(got, msg, sizeof(msg)) == 0,
+	    "fuse: the reply goes out whole once its length is in");
+
+	h.len = sizeof(h);
+	h.unique = 0;
+	memcpy(gpa(TX_BUF + 192), &h, sizeof(h));
+	desc_set(1, 3, TX_BUF + 192, sizeof(h), 0, 0);
+	avail_push(1, 3);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	pfd.revents = 0;
+	tally_check(poll(&pfd, 1, 50) == 0,
+	    "fuse: a notice from the guest is dropped");
+
+	rx_post(1);
+	peer_send(m, "a request", 9);
+	tally_check(wait_used(0, 1) &&
+	    memcmp(gpa(RX_BUF(0)), "a request", 9) == 0,
+	    "fuse: a request reaches the guest");
+
+	h.len = sizeof(h) - 1;
+	memcpy(gpa(TX_BUF + 128), &h, sizeof(h));
+	desc_set(1, 4, TX_BUF + 128, sizeof(h), 0, 0);
+	avail_push(1, 4);
+	reg_write(R_QUEUE_NOTIFY, 1);
+	tally_check(wait_halt(VMM_HALT_HOSTILE),
+	    "fuse: a reply shorter than its header halts the guest");
+	dev_stop();
 }
 
 /* --- cases: the register block ------------------------------------------- */
@@ -1157,7 +1247,7 @@ test_console(void)
 	int		peer;
 
 	/* A VM with no bus: the console port alone. */
-	tally_check(vcon_start(&vm, -1, -1, -1) == 0,
+	tally_check(vcon_start(&vm, -1, -1, -1, 0) == 0,
 	    "console: -1 is a VM with no bus");
 	vmm_halt = 0;
 	driver_up();
@@ -1282,7 +1372,7 @@ test_console_bounds(void)
 	uint16_t	i;
 	long		ms;
 
-	tally_check(vcon_start(&vm, -1, -1, -1) == 0,
+	tally_check(vcon_start(&vm, -1, -1, -1, 0) == 0,
 	    "console bounds: a VM with no bus");
 	cons_init();
 	vmm_halt = 0;
@@ -1729,7 +1819,7 @@ trunk_start(int bus)
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	if (vcon_start(&vm, bus, sv[1], -1) != 0)
+	if (vcon_start(&vm, bus, sv[1], -1, 0) != 0)
 		errx(1, "vcon_start -W");
 	vmm_halt = 0;
 	trk_post = trk_used = trk_tx = 0;
@@ -1834,7 +1924,7 @@ test_trunk(void)
 	/* -W must be the monitor's control socket. */
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	tally_check(vcon_start(&vm, -1, sv[1], -1) == -1,
+	tally_check(vcon_start(&vm, -1, sv[1], -1, 0) == -1,
 	    "trunk: a stream socket is no control socket for -W");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -1999,19 +2089,19 @@ test_quiesce(void)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	tally_check(vcon_start(&vm, -1, -1, sv[1]) == -1,
+	tally_check(vcon_start(&vm, -1, -1, sv[1], 0) == -1,
 	    "quiesce: a stream socket is no quiesce socket for -Q");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, tv) != 0)
 		err(1, "socketpair");
-	tally_check(vcon_start(&vm, -1, tv[1], sv[1]) == -1,
+	tally_check(vcon_start(&vm, -1, tv[1], sv[1], 0) == -1,
 	    "quiesce: -Q never beside -W");
 	(void)close(tv[0]);
 	(void)close(tv[1]);
 
-	if (vcon_start(&vm, -1, -1, sv[1]) != 0)
+	if (vcon_start(&vm, -1, -1, sv[1], 0) != 0)
 		errx(1, "vcon_start -Q");
 	mon = sv[0];
 	vmm_halt = 0;
@@ -2064,7 +2154,7 @@ main(void)
 	uint8_t			*base;
 	long			 page;
 
-	tally_plan(216);
+	tally_plan(223);
 	(void)alarm(WATCHDOG_S);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
@@ -2088,6 +2178,7 @@ main(void)
 	vm.ram_size = RAM_SIZE;
 
 	test_start();
+	test_fuse();
 	test_probe();
 	test_negotiate();
 	test_rx();

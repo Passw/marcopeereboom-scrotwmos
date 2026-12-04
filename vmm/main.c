@@ -76,6 +76,12 @@
  * monitor's SOCK_SEQPACKET that gives and empties it (virtio_blk.c,
  * vmm/hot_wire.h), the one socket but -R that takes a descriptor.  It
  * needs -Q: the guest's PID 1 lets a disk go before an empty.
+ * -x makes the guest a disk VM: <fd> is /dev/fuse, its bus in place of
+ * -f, a request read whole and a reply written whole
+ * (virtio_console.c), its hang-up the mount gone.  The guest is told its
+ * role, swm_disk=fuse, and serves its one disk, the hot-plug one, as
+ * -u's user.  It needs -u, -Q and -H, and takes nothing else: no -f,
+ * -b, -r, -p, -T, -W or -O, no screen, network, share or device.
  * -Y n:rfd:ffd:efd, once for each slot n, 1 to VGPU_DEVS, or not at
  * all, only with -W, gives slot n's GPU device: the socket to its dom0
  * vmm-gfx, its frame channel and its end pipe.
@@ -518,8 +524,8 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
     const char *peers, const struct guest_user *user, const char *ipcfg,
-    int trunk, int gfx, int dev, uint32_t dns, const uint32_t *ntp, int nntp,
-    int hvc, int compute)
+    int trunk, int gfx, int dev, int dsk, uint32_t dns,
+    const uint32_t *ntp, int nntp, int hvc, int compute)
 {
 	struct in_addr	in;
 	char		a[INET_ADDRSTRLEN];
@@ -658,17 +664,19 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * arbitrary half.
 	 *
 	 * The gfx VM is told its role the same way, and only -W tells it;
-	 * none of the words above but the console's goes beside it.
+	 * none of the words above but the console's goes beside it.  The
+	 * disk VM is told its role by -x alone, its user's word beside it.
 	 * swm_gpu=compute (-U, with the whole GPU): the guest inserts
 	 * nvidia-uvm and makes its nodes.
 	 */
 	n = snprintf(buf, len,
-	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s%s%s",
+	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s%s%s%s",
 	    hvc ? "hvc0" : "ttyS0", fbarg, usrarg, sharearg, iparg, trunk ?
 	    " quiet clocksource=kvm-clock initramfs_options=size=100% "
 	    NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
 	    "", gfx ? " " GFX_ROLE_KEY GFX_ROLE_TRUNK_WORD : "",
-	    dev ? " " DEV_ROLE_KEY DEV_ROLE_USB_WORD : "", dnsarg,
+	    dev ? " " DEV_ROLE_KEY DEV_ROLE_USB_WORD : "",
+	    dsk ? " " DISK_ROLE_KEY DISK_ROLE_FUSE_WORD : "", dnsarg,
 	    ntparg, compute ? " swm_gpu=compute" : "");
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
@@ -700,6 +708,7 @@ main(int argc, char **argv)
 	int			 wct = -1;	/* -W: the gfx VM's control */
 	int			 qz = -1;	/* -Q: the quiesce's socket */
 	int			 hot = -1;	/* -H: the hot-plug slot's */
+	int			 fuse = -1;	/* -x: the disk VM's /dev/fuse */
 	const char		*netip = NULL;
 	const char		*gpath = NULL;	/* -G: the GPU device's path */
 	int			 gfx = -1;	/* -R: its socket to vmm-gfx */
@@ -768,7 +777,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:H:I:i:K:k:M:m:N:n:OP:pQ:R:r:S:s:T:t:Uu:V:W:Y:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:H:I:i:K:k:M:m:N:n:OP:pQ:R:r:S:s:T:t:Uu:V:W:Y:x:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -897,6 +906,9 @@ main(int argc, char **argv)
 		case 'H':
 			hot = parse_num(optarg, 0, "H");
 			break;
+		case 'x':
+			fuse = parse_num(optarg, 0, "x");
+			break;
 		case 'Y':
 			parse_slotdev(optarg, yrfd, yffd, yefd);
 			ny++;
@@ -919,6 +931,7 @@ main(int argc, char **argv)
 			    " [-C fd -V fd [-V fd ...] -A addr[,addr...] [-U]]"
 			    " [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]]"
 			    " [-Q fd [-H fd]] |"
+			    " -x fd -u name:uid:gid -Q fd -H fd |"
 			    " -T fd [-D resolver] [-P servers] |"
 			    " -W fd [-Y n:fd:fd:fd ...] |"
 			    " -O -C fd -V fd [-V fd ...] -A addr[,addr...]"
@@ -1008,13 +1021,33 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-p takes no -G, -T, -W, -s, -V, -C, -A or -u: the backup "
 		    "VM has no screen, share, GPU or user");
-	if (qz >= 0 && (place || ctl >= 0 || wct >= 0 || disk < 0))
+	if (qz >= 0 && (place || ctl >= 0 || wct >= 0 ||
+	    (disk < 0 && fuse < 0)))
 		errx(VMM_EXIT_FAILURE,
-		    "-Q needs -b and takes no -p, -T or -W: a session VM's "
-		    "disk alone is quiesced");
+		    "-Q needs -b or -x and takes no -p, -T or -W: a session "
+		    "VM's disk, or a disk VM's, alone is quiesced");
 	if (hot >= 0 && qz < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-H needs -Q: a hot-plug disk is let go through PID 1");
+	/*
+	 * A disk VM's: its bus is /dev/fuse, its one disk the hot-plug one,
+	 * served as its user's.  Nothing else.
+	 */
+	if (fuse >= 0 && (bus >= 0 || disk >= 0 || rodisk >= 0 || place ||
+	    ctl >= 0 || wct >= 0 || devvm))
+		errx(VMM_EXIT_FAILURE,
+		    "-x takes no -f, -b, -r, -p, -T, -W or -O: the disk VM's "
+		    "bus is /dev/fuse and its disk the hot-plug one");
+	if (fuse >= 0 && (gpath != NULL || gfx >= 0 || efd >= 0 ||
+	    compute || net >= 0 || netip != NULL || share >= 0 ||
+	    share_gid != 0 || peers != NULL || nvfg > 0 || vfc >= 0 ||
+	    vfa != NULL))
+		errx(VMM_EXIT_FAILURE,
+		    "-x takes no -G, -R, -E, -U, -n, -N, -s, -g, -S, -V, -C or "
+		    "-A: the disk VM has no screen, network, share or device");
+	if (fuse >= 0 && (user == NULL || hot < 0))
+		errx(VMM_EXIT_FAILURE,
+		    "-x needs -u and -H: the disk's user, and the disk");
 	/* The gfx VM's: one refusal a group, each with its line. */
 	if (wct >= 0 && ctl >= 0)
 		errx(VMM_EXIT_FAILURE,
@@ -1098,6 +1131,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], ctl, "T", -1);
 	if (hot >= 0)
 		fd_option(&fds[nfd++], hot, "H", -1);
+	if (fuse >= 0)
+		fd_option(&fds[nfd++], fuse, "x", -1);
 	if (wct >= 0)
 		fd_option(&fds[nfd++], wct, "W", -1);
 	if (gfx >= 0)
@@ -1245,7 +1280,7 @@ main(int argc, char **argv)
 	fb = 0;
 	if (bus >= 0) {
 		/* The first byte on the bus is ours; check it first. */
-		if (vcon_check_fd(bus) != 0)
+		if (vcon_check_fd(bus, 0) != 0)
 			errx(VMM_EXIT_FAILURE, "wire setup failed");
 	}
 	if (bus >= 0 && ctl < 0 && wct < 0 && !place && !devvm) {
@@ -1268,7 +1303,8 @@ main(int argc, char **argv)
 	if (ny > 0 && vgpu_slots_start(&vm, yrfd, yffd, yefd) != 0)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
-	    user, netip, ctl >= 0, wct >= 0, devvm, ntohl(dns.s_addr), ntp,
+	    user, netip, ctl >= 0, wct >= 0, devvm, fuse >= 0,
+	    ntohl(dns.s_addr), ntp,
 	    nntp, !as_is || signed_blob, compute);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
@@ -1314,7 +1350,7 @@ main(int argc, char **argv)
 	/* -Y's frame channels go to the trunk, with the slots' devices. */
 	if (ny > 0)
 		vcon_frames(yffd, vgpu_slot_ops());
-	if (vcon_start(&vm, bus, wct, qz) != 0)
+	if (vcon_start(&vm, fuse >= 0 ? fuse : bus, wct, qz, fuse >= 0) != 0)
 		errx(VMM_EXIT_FAILURE, "wire setup failed");
 	if (tmo > 0)
 		(void)alarm((unsigned)tmo);

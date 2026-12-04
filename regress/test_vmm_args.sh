@@ -34,7 +34,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=37
+PLAN=42
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -101,11 +101,21 @@ refused "-p with -G" "-p takes no -G" -p -f 9 -G none
 refused "-r open read-write" "-r 8: not read-only" -p -f 9 -r 8
 refused "-W with -r" "$RNO" -W 9 -r 8
 # A session VM's quiesce: its disk alone.
-QNO="-Q needs -b and takes no -p, -T or -W"
+QNO="-Q needs -b or -x and takes no -p, -T or -W"
 refused "-Q without -b" "$QNO" -Q 9
 refused "-Q with -W" "$QNO" -Q 9 -W 7 -b 8
 # The hot-plug slot: let go through PID 1, so -Q too.
 refused "-H without -Q" "-H needs -Q" -H 9 -b 8
+# A disk VM: /dev/fuse its bus, its disk the hot-plug one, as its user's.
+U="-u a:500000:500000"
+refused "-x with -f" "-x takes no -f, -b, -r, -p, -T, -W or -O" \
+    -x 7 -f 9 $U -Q 9 -H 8
+refused "-x with -b" "-x takes no -f, -b, -r, -p, -T, -W or -O" \
+    -x 7 -b 8 $U -Q 9 -H 8
+refused "-x with -G" "-x takes no -G, -R, -E, -U, -n, -N, -s, -g, -S" \
+    -x 7 -G none $U -Q 9 -H 8
+refused "-x without -u" "-x needs -u and -H" -x 7 -Q 9 -H 8
+refused "-x without -H" "-x needs -u and -H" -x 7 $U -Q 9
 # The device VM: its groups and a bus, none of another VM's devices, network
 # or share.
 refused "-O without -V" "-O needs -V" -O
