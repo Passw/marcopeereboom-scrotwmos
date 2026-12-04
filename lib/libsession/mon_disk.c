@@ -345,7 +345,13 @@ mon_disk_add(struct mon_disk *md, const struct swmdata *sd, const char *name,
 
 	if (md->pid != -1)
 		return ("an add is under way");
-	if (kind == HELPER_ADD_HOT) {
+	why[0] = '\0';
+	if (kind != HELPER_ADD_HOT) {
+		/* The disk F6 showed, by its diskseq, held and its tag sealed. */
+		if ((fd = swmdata_add_begin(sd, name, seq, model, tag, why,
+		    sizeof(why))) < 0)
+			return (why);
+	} else {
 		if (swmdata_may_add(sd, name, why, sizeof(why)) ==
 		    SWMDATA_DEV_SYSTEM || (e = hot_find(md, name)) == NULL ||
 		    e->seq != seq || e->state != HELPER_HOT_OTHER ||
@@ -354,33 +360,19 @@ mon_disk_add(struct mon_disk *md, const struct swmdata *sd, const char *name,
 		(void)snprintf(dir, sizeof(dir), "/sys/block/%s", name);
 		if (sys_num(dir, "size", 0) < HOT_MIN_SECTORS)
 			return ("smaller than 300 megabytes");
-	} else if (swmdata_may_add(sd, name, why, sizeof(why)) !=
-	    SWMDATA_DEV_NEW)
-		return (why[0] != '\0' ? why : "this machine's own disk");
-	/* The disk F6 showed, by its diskseq, and held from here. */
-	(void)snprintf(dev, sizeof(dev), "/dev/%s", name);
-	if ((fd = disk_claim(dev, seq, DISK_CLAIM_RW)) < 0)
-		return ("it is in use, or not the disk shown");
-	(void)snprintf(dir, sizeof(dir), "/sys/block/%s/device", name);
-	if (sys_text(dir, "model", model, sizeof(model)) != 0 ||
-	    model[0] == '\0')
-		(void)strlcpy(model, name, sizeof(model));
-	(void)sys_text(dir, "serial", serial, sizeof(serial));
-	/* The tag sealed here: the child holds no key. */
-	why[0] = '\0';
-	if (kind == HELPER_ADD_HOT) {
+		/* The disk F6 showed, by its diskseq, and held from here. */
+		(void)snprintf(dev, sizeof(dev), "/dev/%s", name);
+		if ((fd = disk_claim(dev, seq, DISK_CLAIM_RW)) < 0)
+			return ("it is in use, or not the disk shown");
+		swmdata_add_names(name, model, serial);
+		/* The tag sealed here: the child holds no key. */
 		memset(&md->h, 0, sizeof(md->h));
 		if (getrandom(md->h.id, sizeof(md->h.id), 0) !=
 		    (ssize_t)sizeof(md->h.id) ||
-		    monitor_keys_hot_seal(&md->h, tag) != 0)
-			(void)strlcpy(why, "the key is not here",
-			    sizeof(why));
-	} else
-		(void)swmdata_add_seal(sd, fd, model, serial, tag, why,
-		    sizeof(why));
-	if (why[0] != '\0') {
-		(void)close(fd);
-		return (why);
+		    monitor_keys_hot_seal(&md->h, tag) != 0) {
+			(void)close(fd);
+			return ("the key is not here");
+		}
 	}
 	pp[0] = pp[1] = -1;
 	if (pipe2(pp, O_CLOEXEC) != 0 || (pid = fork()) == -1) {

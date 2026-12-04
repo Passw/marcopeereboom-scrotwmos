@@ -313,8 +313,10 @@ all_val(const unsigned char *buf, unsigned char val)
  * [1] without D, a disk is missing (-2); [2] a copy of D's tag beside it
  * is two disks in one place (-3); [3] D's tag under another key is not
  * swmdata's: missing again (-2); [5] a disk C added while it runs and is
- * written to (swmdata_add), then the three opened as one.  -1 no
- * mkfs.xfs or no XFS here.
+ * written to (swmdata_add), then the three opened as one; [6] a disk E
+ * joined before the mount, as a restore's unlock does, the mount growing
+ * XFS into it, then the four opened as one.  -1 no mkfs.xfs or no XFS
+ * here.
  */
 #define JOIN_P_BYTES	(600LL << 20)
 #define JOIN_D_BYTES	(1280LL << 20)	/* past swmdata_add's gigabyte */
@@ -417,7 +419,7 @@ join_open(const char *pdev, char cand[][NAME_MAX + 1], size_t n,
 }
 
 static int
-swmdata_join(int ok[6])
+swmdata_join(int ok[7])
 {
 	static const char	 luks[6] = {
 	    'L', 'U', 'K', 'S', '\xba', '\xbe' };
@@ -426,21 +428,23 @@ swmdata_join(int ok[6])
 	struct dmcrypt		 old;
 	struct dom0_fstab_ent	 e;
 	struct statfs		 st;
-	char			 p[160], d[160], c[160], jn[64];
-	char			 pdev[32], ddev[32], cdev[32];
-	char			 cand[2][NAME_MAX + 1];
+	char			 p[160], d[160], c[160], x[160], jn[64];
+	char			 pdev[32], ddev[32], cdev[32], xdev[32];
+	char			 cand[3][NAME_MAX + 1];
 	char			 mnt[] = "/var/tmp/swmdata-mnt.XXXXXX", f[200];
 	unsigned char		 buf[PAT_LEN], back[PAT_LEN];
 	unsigned long long	 before = 0;
-	int			 lp = -1, ld = -1, lc = -1, fd, rc = 0;
+	int			 lp = -1, ld = -1, lc = -1, lx = -1, fd, rc = 0;
 
-	memset(ok, 0, 6 * sizeof(int));
+	memset(ok, 0, 7 * sizeof(int));
 	(void)snprintf(p, sizeof(p), "%s/join-p", dir);
 	(void)snprintf(d, sizeof(d), "%s/join-d", dir);
 	(void)snprintf(c, sizeof(c), "%s/join-c", dir);
+	(void)snprintf(x, sizeof(x), "%s/join-e", dir);
 	(void)snprintf(jn, sizeof(jn), "/dev/swmdata-test-%d", (int)getpid());
 	if (join_file(p, JOIN_P_BYTES) != 0 || join_file(d, JOIN_D_BYTES) !=
-	    0 || join_file(c, JOIN_D_BYTES) != 0 || mkdtemp(mnt) == NULL)
+	    0 || join_file(c, JOIN_D_BYTES) != 0 ||
+	    join_file(x, JOIN_D_BYTES) != 0 || mkdtemp(mnt) == NULL)
 		goto out;
 	if ((fd = open(p, O_RDWR | O_CLOEXEC)) < 0)
 		goto out;
@@ -451,10 +455,12 @@ swmdata_join(int ok[6])
 	(void)close(fd);
 	if ((lp = test_loop_attach(p, pdev, sizeof(pdev))) < 0 ||
 	    (ld = test_loop_attach(d, ddev, sizeof(ddev))) < 0 ||
-	    (lc = test_loop_attach(c, cdev, sizeof(cdev))) < 0)
+	    (lc = test_loop_attach(c, cdev, sizeof(cdev))) < 0 ||
+	    (lx = test_loop_attach(x, xdev, sizeof(xdev))) < 0)
 		goto out;
 	(void)snprintf(cand[0], sizeof(cand[0]), "%s", ddev + 5);
 	(void)snprintf(cand[1], sizeof(cand[1]), "%s", cdev + 5);
+	(void)snprintf(cand[2], sizeof(cand[2]), "%s", xdev + 5);
 	(void)snprintf(f, sizeof(f), "%s/f", mnt);
 
 	/*
@@ -570,6 +576,42 @@ swmdata_join(int ok[6])
 			ok[5] = 0;
 		(void)swmdata_close(&sd);
 	}
+	/*
+	 * [6] E joined to the three before the mount, the three steps with
+	 * no mount point; the mount grows XFS into it, every file there;
+	 * then opened again, the four as one.
+	 */
+	if (join_open(pdev, cand, 2, jn, &sd) == 0) {
+		char		why[128], xdir[64];
+		uint8_t		tag[KEYS_MEMBER_TAG_LEN];
+		uint64_t	was = sd.sectors;
+		int		xfd = -1, r = -1;
+
+		(void)snprintf(xdir, sizeof(xdir), "/sys/block/%s", xdev + 5);
+		ok[6] = (xfd = disk_claim(xdev, sys_num(xdir, "diskseq", 0),
+		    DISK_CLAIM_RW)) >= 0 && swmdata_add_seal(&sd, xfd,
+		    "TEST THREE", "T3", tag, why, sizeof(why)) == 0 &&
+		    swmdata_add_erase(xfd, tag, 1, why, sizeof(why)) == 0 &&
+		    (r = swmdata_add_join(&sd, NULL, xfd, why,
+		    sizeof(why))) == 0 && sd.ndisks == 4 && sd.sectors > was &&
+		    sd.fs.bytes < sd.sectors * 512;
+		if (r < 0 && xfd >= 0)
+			(void)close(xfd);
+		explicit_bzero(tag, sizeof(tag));
+		if (ok[6] && swmdata_mount(&e, &sd, "test") == 0) {
+			ok[6] = statfs(mnt, &st) == 0 &&
+			    (unsigned long long)st.f_blocks * st.f_bsize >
+			    (unsigned long long)was * 512 &&
+			    read_head(f, back) == 0 && all_val(back, 0x3c);
+			(void)umount(mnt);
+		} else
+			ok[6] = 0;
+		(void)swmdata_close(&sd);
+		ok[6] = ok[6] && join_open(pdev, cand, 3, jn, &sd) == 0 &&
+		    sd.ndisks == 4;
+		if (ok[6])
+			(void)swmdata_close(&sd);
+	}
 	/* [1] D gone: XFS is past P's end. */
 	ok[1] = join_open(pdev, NULL, 0, jn, &sd) == -2;
 	/* [2] D's tag on C too: two disks in place 1. */
@@ -597,10 +639,13 @@ out:
 		(void)ioctl(ld, LOOP_CLR_FD, 0), (void)close(ld);
 	if (lc >= 0)
 		(void)ioctl(lc, LOOP_CLR_FD, 0), (void)close(lc);
+	if (lx >= 0)
+		(void)ioctl(lx, LOOP_CLR_FD, 0), (void)close(lx);
 	(void)rmdir(mnt);
 	(void)unlink(p);
 	(void)unlink(d);
 	(void)unlink(c);
+	(void)unlink(x);
 	return (rc);
 }
 
@@ -1014,19 +1059,21 @@ main(void)
 	}
 
 	{
-		static const char *const	 jname[6] = {
+		static const char *const	 jname[7] = {
 			"swmdata over a join: one, grown, its data kept",
 			"swmdata over a join: a disk missing is refused",
 			"swmdata over a join: two disks in one place refused",
 			"swmdata over a join: another box's tag is no disk",
 			"swmdata over its partition alone: an old box opens",
 			"swmdata: a disk added while it runs, written to",
+			"swmdata: a disk joined before the mount, which "
+			    "grows XFS into it",
 		};
-		int				 j[6], k;
+		int				 j[7], k;
 
 		switch (swmdata_join(j)) {
 		case 1:
-			for (k = 0; k < 6; k++) {
+			for (k = 0; k < 7; k++) {
 				TEST(jname[k]);
 				j[k] ? PASS() : FAILM("not as it should be");
 			}

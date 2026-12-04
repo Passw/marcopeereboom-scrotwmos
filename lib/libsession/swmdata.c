@@ -378,11 +378,12 @@ swmdata_may_add(const struct swmdata *sd, const char *name, char *why,
 	for (i = 0; i < KEYS_MEMBERS_MAX; i++) {
 		if (sd->fd[i] < 0 || swmdata_fd_name(sd->fd[i], bn) != 0)
 			continue;
-		if (i == 0 && sys_disk_of("/sys/class/block", bn, own) == 0 &&
-		    strcmp(own, dir) == 0)
+		if ((i == 0 && sys_disk_of("/sys/class/block", bn, own) ==
+		    0 && strcmp(own, dir) == 0) ||
+		    (i > 0 && strcmp(bn, name) == 0)) {
+			(void)snprintf(why, whylen, "this machine's own disk");
 			return (SWMDATA_DEV_SYSTEM);
-		if (i > 0 && strcmp(bn, name) == 0)
-			return (SWMDATA_DEV_SYSTEM);
+		}
 	}
 	(void)snprintf(q, sizeof(q), "%s/queue", dir);
 	(void)snprintf(p, sizeof(p), "%s/queue", own);
@@ -528,7 +529,7 @@ swmdata_add_join(struct swmdata *sd, const char *mnt, int fd, char *why,
 	sd->join_list.index = 0;
 	explicit_bzero(&m, sizeof(m));
 	/* The commit: XFS grown into it.  Cut off, the next mount grows. */
-	if (swmdata_grow(mnt, sd) != 0) {
+	if (mnt != NULL && swmdata_grow(mnt, sd) != 0) {
 		(void)snprintf(why, whylen, "its space comes at the next "
 		    "start");
 		return (1);
@@ -539,6 +540,69 @@ undo:
 	explicit_bzero(&m, sizeof(m));
 	swmdata_add_undo(fd);
 	return (-1);
+}
+
+void
+swmdata_add_names(const char *name, char model[KEYS_MEMBER_MODEL_LEN],
+    char serial[KEYS_MEMBER_SERIAL_LEN])
+{
+	char	dir[PATH_MAX];
+
+	(void)snprintf(dir, sizeof(dir), "/sys/block/%s/device", name);
+	if (sys_text(dir, "model", model, KEYS_MEMBER_MODEL_LEN) != 0 ||
+	    model[0] == '\0')
+		(void)strlcpy(model, name, KEYS_MEMBER_MODEL_LEN);
+	serial[0] = '\0';
+	(void)sys_text(dir, "serial", serial, KEYS_MEMBER_SERIAL_LEN);
+}
+
+int
+swmdata_add_begin(const struct swmdata *sd, const char *name, uint64_t seq,
+    char model[KEYS_MEMBER_MODEL_LEN], uint8_t tag[KEYS_MEMBER_TAG_LEN],
+    char *why, size_t whylen)
+{
+	char	dev[sizeof("/dev/") + NAME_MAX];
+	char	serial[KEYS_MEMBER_SERIAL_LEN];
+	int	fd;
+
+	if (swmdata_may_add(sd, name, why, whylen) != SWMDATA_DEV_NEW)
+		return (-1);
+	(void)snprintf(dev, sizeof(dev), "/dev/%s", name);
+	if ((fd = disk_claim(dev, seq, DISK_CLAIM_RW)) < 0) {
+		(void)snprintf(why, whylen, "it is in use, or not the disk "
+		    "shown");
+		return (-1);
+	}
+	swmdata_add_names(name, model, serial);
+	if (swmdata_add_seal(sd, fd, model, serial, tag, why, whylen) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+int
+swmdata_add_now(struct swmdata *sd, const char *name, char *why,
+    size_t whylen)
+{
+	char		dev[sizeof("/dev/") + NAME_MAX];
+	char		model[KEYS_MEMBER_MODEL_LEN];
+	uint8_t		tag[KEYS_MEMBER_TAG_LEN];
+	int		fd, rc = -1;
+
+	/* The disk as it is now: none come in under its name since. */
+	(void)snprintf(dev, sizeof(dev), "/dev/%s", name);
+	if ((fd = swmdata_add_begin(sd, name, disk_seq(NULL, dev), model, tag,
+	    why, whylen)) < 0)
+		return (-1);
+	if (swmdata_add_erase(fd, tag, 1, why, whylen) == 0 &&
+	    swmdata_add_join(sd, NULL, fd, why, whylen) == 0)
+		rc = 0;
+	explicit_bzero(tag, sizeof(tag));
+	/* Joined, sd holds it; else its tag wiped by the step that failed. */
+	if (rc != 0)
+		(void)close(fd);
+	return (rc);
 }
 
 int

@@ -76,7 +76,8 @@ int	swmdata_mount(const struct dom0_fstab_ent *e, struct swmdata *sd,
 
 /*
  * Whether the whole disk name (of /sys/block) may be added to sd:
- * SWMDATA_DEV_SYSTEM, swmdata's own (its partition's disk, or added);
+ * SWMDATA_DEV_SYSTEM, swmdata's own (its partition's disk, or added; why
+ * says so);
  * SWMDATA_DEV_NEW, it may; SWMDATA_DEV_NOT, it may not, why says (not a
  * disk, swmdata full, on USB, in use (disk_state), another machine's
  * swmdata, spinning or not as swmdata's disk is, blocks over 4096 bytes,
@@ -90,8 +91,8 @@ int	swmdata_may_add(const struct swmdata *sd, const char *name,
 	    char *why, size_t whylen);
 
 /*
- * A disk added to swmdata sd, mounted at mnt, while it runs
- *, in three steps; fd the
+ * A disk added to swmdata sd, mounted at mnt, while it runs, in three
+ * steps; mnt NULL before its mount, which grows XFS; fd the
  * disk, claimed (disk_claim) by the caller and held through all three, so
  * no disk come in under its name since is taken.  swmdata_add_seal, in
  * sd's owner: its tag sealed into tag, its sectors, model and serial (the
@@ -117,6 +118,26 @@ int	swmdata_add_erase(int fd, const uint8_t tag[KEYS_MEMBER_TAG_LEN],
 int	swmdata_add_join(struct swmdata *sd, const char *mnt, int fd,
 	    char *why, size_t whylen);
 void	swmdata_add_undo(int fd);
+/* The disk name's model (else its name) and serial, as its tag holds. */
+void	swmdata_add_names(const char *name,
+	    char model[KEYS_MEMBER_MODEL_LEN],
+	    char serial[KEYS_MEMBER_SERIAL_LEN]);
+/*
+ * An add's start for the disk name of diskseq seq: refused as
+ * swmdata_may_add refuses it, else claimed and held (disk_claim), its
+ * model into model, its tag sealed into tag.  The fd, or -1 said in why.
+ */
+int	swmdata_add_begin(const struct swmdata *sd, const char *name,
+	    uint64_t seq, char model[KEYS_MEMBER_MODEL_LEN],
+	    uint8_t tag[KEYS_MEMBER_TAG_LEN], char *why, size_t whylen);
+/*
+ * The disk name added to sd at once, the three steps in this process,
+ * before sd is mounted (swmtool unlock, ahead of a restore's copy):
+ * begun as it is now (swmdata_add_begin), discarded and tagged, and
+ * joined; the mount grows XFS.  0, or -1 said in why.
+ */
+int	swmdata_add_now(struct swmdata *sd, const char *name, char *why,
+	    size_t whylen);
 
 /* The crypt, then the join, removed, the fds closed.  0, or -1. */
 int	swmdata_close(struct swmdata *sd);
