@@ -9486,6 +9486,8 @@ setup_screen(void)
 /* --- Config file --------------------------------------------------------- */
 
 static const char	*conf_file;
+/* swm-wl -j: the job record's path, opened before the privileges drop. */
+static const char	*job_record;
 #ifdef SWM_DOM0
 /* Set when swm-wl is the dom0 appliance PID 1: then the privsep monitor IS
  * PID 1, so the compositor child's parent being PID 1 is the healthy state,
@@ -10384,17 +10386,20 @@ main(int argc, char **argv)
 	}
 #endif
 
-	while ((ch = getopt(argc, argv, "f:s:")) != -1) {
+	while ((ch = getopt(argc, argv, "f:j:s:")) != -1) {
 		switch (ch) {
 		case 'f':
 			conf_file = optarg;
+			break;
+		case 'j':
+			job_record = optarg;
 			break;
 		case 's':
 			/* Start-up command — reserved for future use. */
 			break;
 		default:
 			errx(1, "usage: swm-wl [-f config_file]"
-			    " [-s startup_cmd]");
+			    " [-j job_record] [-s startup_cmd]");
 		}
 	}
 
@@ -10488,6 +10493,17 @@ main(int argc, char **argv)
 	warnx("swm-wl: the TEST release's crash key, Ctrl+Alt+Shift+Pause: "
 	    "never ship it");
 #endif
+
+	/*
+	 * The job record (scrotwmctl(1)), opened while this is root, so
+	 * the file stays root's: the compositor keeps the descriptor, and
+	 * a program of its uid can neither write the file nor take the
+	 * descriptor (privsep_init makes it not dumpable).  One that does
+	 * not open, a full disk among the causes, leaves the desktop up
+	 * with no control socket (ctl_start).
+	 */
+	if (job_record != NULL && ctl_record_open(job_record) != 0)
+		warn("ctl: %s: no job record, so no job runs", job_record);
 
 	/*
 	 * Privilege separation — MUST happen before touching wlroots.

@@ -1214,13 +1214,15 @@ static const char	byol_run[] =
     "\n"
     "# VT 2, shown; the compositor's words to its log, line-buffered, a\n"
     "# log a start.  The last start's, its end's lines in it, kept: one\n"
-    "# before.\n"
+    "# before.  The job record (scrotwmctl(1)) grows, root's, and is\n"
+    "# never cut.\n"
     "export SWM_VT=2\n"
     "chvt 2\n"
     "[ -s /var/log/swm-wl.log ] && mv -f /var/log/swm-wl.log "
     "/var/log/swm-wl.log.0\n"
     "exec stdbuf -oL -eL /usr/local/bin/swm-wl -f "
-    "/etc/scrotwmos/swm-wl.conf > /var/log/swm-wl.log 2>&1\n";
+    "/etc/scrotwmos/swm-wl.conf -j " BYOL_JOB_RECORD " > "
+    "/var/log/swm-wl.log 2>&1\n";
 
 /*
  * byol's power off and reboot: runit's stage 3 stops every service with

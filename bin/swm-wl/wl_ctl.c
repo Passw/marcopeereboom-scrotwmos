@@ -52,6 +52,13 @@
  * And a session's SPAWN_OUT, SPAWN_IN_TAKEN and SPAWN_EXIT are its own
  * word, untrusted: an id this compositor did not give that session, more
  * than its window, or a bad one, ends the session (ctl_session_msg).
+ *
+ * Everything is recorded (job_record.h): each client, approval, refusal
+ * and drop; each job, who asked for it and in which session, its words,
+ * every byte of its stdin, stdout and stderr, each stop and its end.  A
+ * byte is recorded before it is passed on.  With no record there is no
+ * socket; a record that cannot be written stops every job, and none
+ * runs again.
  */
 
 #include "bin/swm-wl/wl.h"
@@ -59,6 +66,7 @@
 #include "lib/libbus/bus_ctl.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libcompat/strl.h"
+#include "lib/libsession/job_record.h"
 #include "lib/libsession/session.h"	/* session_now_ms */
 
 #include <sys/socket.h>
@@ -151,6 +159,9 @@ static uint64_t			 ctl_next_id = 1;
 static uint64_t			 ctl_next_client = 1;
 /* What the bar last showed: a change redraws it. */
 static char			 ctl_mark_was[CTL_MARK_MAX];
+/* The job record; broken once a write of it failed. */
+static struct jrec		 ctl_rec = { .fd = -1 };
+static bool			 ctl_rec_broken;
 
 static void	ctl_client_flush(struct ctl_client *);
 static void	ctl_timer_arm(void);
@@ -167,6 +178,54 @@ ctl_job_find(uint64_t id)
 		if (job->id == id)
 			return (job);
 	return (NULL);
+}
+
+int
+ctl_record_open(const char *path)
+{
+	return (jrec_open(&ctl_rec, path, "swm-wl"));
+}
+
+/*
+ * A write of the record's that failed (rv -1): it is broken, said once;
+ * then every job is stopped from the timer (ctl_timer_fired) and none
+ * runs.  rv back.
+ */
+static int
+ctl_rec_done(int rv)
+{
+	if (rv != 0 && !ctl_rec_broken) {
+		ctl_rec_broken = true;
+		warnx("ctl: the job record cannot be written: every job "
+		    "stopped, and none runs");
+		ctl_timer_arm();
+	}
+	return (rv);
+}
+
+/* One entry of the record: 0, or -1 once it is broken. */
+static int
+ctl_rec_put(uint64_t job, const char *kind, const void *data, size_t len)
+{
+	return (ctl_rec_done(ctl_rec_broken ? -1 :
+	    jrec_put(&ctl_rec, job, kind, data, len)));
+}
+
+/* A line of the record (ctl_rec_put). */
+static int
+ctl_rec_putf(uint64_t job, const char *kind, const char *fmt, ...)
+    __attribute__((__format__(__printf__, 3, 4)));
+static int
+ctl_rec_putf(uint64_t job, const char *kind, const char *fmt, ...)
+{
+	va_list	ap;
+	int	rv = -1;
+
+	va_start(ap, fmt);
+	if (!ctl_rec_broken)
+		rv = jrec_vputf(&ctl_rec, job, kind, fmt, ap);
+	va_end(ap);
+	return (ctl_rec_done(rv));
 }
 
 /* The job's output held, stdout and stderr. */
@@ -336,14 +395,15 @@ ctl_job_push(struct ctl_job *job)
 }
 
 /*
- * The job's group signalled: TERM, KILL the next time (scrotwmd).  A job
- * its session was never sent ends here, refused.
+ * The job's group signalled: TERM, KILL the next time (scrotwmd), why
+ * recorded.  A job its session was never sent ends here, refused.
  */
 static void
-ctl_job_stop(struct ctl_job *job)
+ctl_job_stop(struct ctl_job *job, const char *why)
 {
 	if (job->exited || job->stops >= 2)
 		return;
+	(void)ctl_rec_putf(job->id, JREC_STOP, "%s", why);
 	if (!job->started) {
 		ctl_job_end(job);
 		return;
@@ -361,6 +421,10 @@ ctl_job_stop(struct ctl_job *job)
 static void
 ctl_job_over(struct ctl_job *job, const struct bus_spawn_exit *e)
 {
+	(void)ctl_rec_putf(job->id, JREC_EXIT, "status 0x%llx flags 0x%llx%s%s",
+	    (unsigned long long)e->status, (unsigned long long)e->flags,
+	    e->flags & BUS_SPAWN_REFUSED ? " refused" : "",
+	    e->flags & BUS_SPAWN_LOST ? " lost" : "");
 	job->exited = true;
 	job->exit = *e;
 	job->bs = NULL;
@@ -382,7 +446,7 @@ ctl_job_orphan(struct ctl_job *job)
 	}
 	/* Its TERM now, or the one its client asked for stands. */
 	if (job->stops == 0)
-		ctl_job_stop(job);
+		ctl_job_stop(job, "its client left");
 	else
 		(void)ctl_job_push(job);
 	ctl_timer_arm();
@@ -390,7 +454,8 @@ ctl_job_orphan(struct ctl_job *job)
 
 /*
  * The timer at the soonest orphan's KILL: CTL_KILL_MS after its TERM.
- * Each orphan has its own; none is pushed back by another's.
+ * Each orphan has its own; none is pushed back by another's.  Once the
+ * record is broken, every job is timed so: its TERM now, its KILL after.
  */
 static void
 ctl_timer_arm(void)
@@ -401,9 +466,10 @@ ctl_timer_arm(void)
 	if (ctl_timer == NULL)
 		return;
 	wl_list_for_each(job, &ctl_jobs, link) {
-		if (job->cl != NULL || job->exited || job->stops != 1)
+		if ((job->cl != NULL && !ctl_rec_broken) || job->exited ||
+		    job->stops >= 2)
 			continue;
-		at = job->term_ms + CTL_KILL_MS;
+		at = job->stops == 0 ? now : job->term_ms + CTL_KILL_MS;
 		if (due == 0 || at < due)
 			due = at;
 	}
@@ -419,10 +485,14 @@ ctl_timer_fired(void *data)
 	uint64_t	 now = session_now_ms();
 
 	(void)data;
-	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
-		if (job->cl == NULL && !job->exited && job->stops == 1 &&
-		    now - job->term_ms >= CTL_KILL_MS)
-			ctl_job_stop(job);
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link) {
+		if ((job->cl != NULL && !ctl_rec_broken) || job->exited)
+			continue;
+		if (job->stops == 0)
+			ctl_job_stop(job, "the job record cannot be written");
+		else if (job->stops == 1 && now - job->term_ms >= CTL_KILL_MS)
+			ctl_job_stop(job, "its TERM did not end it");
+	}
 	ctl_timer_arm();
 	return (0);
 }
@@ -448,11 +518,13 @@ ctl_client_free(struct ctl_client *cl)
 	free(cl);
 }
 
-/* The client closed, said, and the bar told. */
+/* The client closed, said, recorded, and the bar told. */
 static void
 ctl_client_drop(struct ctl_client *cl, const char *why)
 {
 	warnx("ctl: client %llu, pid %d (%s), dropped: %s",
+	    (unsigned long long)cl->id, (int)cl->pid, cl->exe, why);
+	(void)ctl_rec_putf(0, JREC_DROP, "client %llu pid %d exe %s: %s",
 	    (unsigned long long)cl->id, (int)cl->pid, cl->exe, why);
 	ctl_client_free(cl);
 	ctl_shown();
@@ -702,6 +774,11 @@ ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 		free(words);
 		return (ctl_done(cl, BUS_CTL_EBAD, "a spawn that cannot be"));
 	}
+	if (ctl_rec_broken) {
+		free(words);
+		return (ctl_done(cl, BUS_CTL_EREFUSED, "the job record cannot "
+		    "be written"));
+	}
 	if (cl->njobs >= CTL_JOBS_MAX) {
 		free(words);
 		return (ctl_done(cl, BUS_CTL_EREFUSED, "%d jobs run already",
@@ -723,6 +800,15 @@ ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 		return (ctl_done(cl, BUS_CTL_EREFUSED, "no memory"));
 	}
 	job->id = ctl_next_id++;
+	if (ctl_rec_putf(job->id, JREC_JOB, "client %llu pid %d exe %s "
+	    "session %s argc %llu", (unsigned long long)cl->id, (int)cl->pid,
+	    cl->exe, ss->name, (unsigned long long)cs->argc) != 0 ||
+	    ctl_rec_put(job->id, JREC_WORDS, words, len) != 0) {
+		free(job);
+		free(words);
+		return (ctl_done(cl, BUS_CTL_EREFUSED, "the job record cannot "
+		    "be written"));
+	}
 	job->bs = bs;
 	job->cl = cl;
 	job->words = words;
@@ -762,7 +848,9 @@ ctl_in(struct ctl_client *cl, const struct bus_spawn_data *d)
 	if (job->cl != cl || job->in_end ||
 	    job->in_len - job->in_off + d->n > BUS_SPAWN_WINDOW)
 		return (-1);
-	if (job->exited)
+	/* Recorded as it came, passed on only so. */
+	if (ctl_rec_put(job->id, JREC_STDIN, d->data, d->n) != 0 ||
+	    job->exited)
 		return (0);
 	if (d->n == 0)
 		job->in_end = true;
@@ -788,11 +876,14 @@ static int
 ctl_stop_job(struct ctl_client *cl, uint64_t id)
 {
 	struct ctl_job	*job;
+	char		 why[BUS_CTL_EXE_MAX + 64];
 
 	if ((job = ctl_job_find(id)) == NULL || job->exited)
 		return (ctl_done(cl, BUS_CTL_ENOJOB, "no job %llu",
 		    (unsigned long long)id));
-	ctl_job_stop(job);
+	(void)snprintf(why, sizeof(why), "by client %llu pid %d exe %s",
+	    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
+	ctl_job_stop(job, why);
 	return (ctl_done(cl, BUS_CTL_OK, "job %llu stopped",
 	    (unsigned long long)id));
 }
@@ -849,6 +940,10 @@ ctl_decide(struct ctl_client *cl, uint64_t id, bool yes)
 	warnx("ctl: client %llu, pid %d (%s), %s by pid %d (%s)",
 	    (unsigned long long)w->id, (int)w->pid, w->exe, what, (int)cl->pid,
 	    cl->exe);
+	(void)ctl_rec_putf(0, yes ? JREC_APPROVE : JREC_REFUSE, "client %llu "
+	    "pid %d exe %s %s by client %llu pid %d exe %s",
+	    (unsigned long long)w->id, (int)w->pid, w->exe, what,
+	    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
 	if (in)
 		ctl_client_flush(w);
 	else
@@ -1047,6 +1142,8 @@ ctl_accept(int fd, uint32_t mask, void *data)
 		ctl_nclients++;
 		warnx("ctl: client %llu, pid %d (%s), connected",
 		    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
+		(void)ctl_rec_putf(0, JREC_CLIENT, "client %llu pid %d exe %s",
+		    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
 	}
 	if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
 		warn("ctl: accept");
@@ -1067,6 +1164,10 @@ ctl_start(struct wl_display *dpy)
 	if (ss == NULL)
 		return (0);
 
+	if (ctl_rec.fd < 0) {
+		warnx("ctl: no job record (swm-wl -j); no control socket");
+		return (-1);
+	}
 	ctl_dpy = dpy;
 	if (bus_ctl_path(ctl_path, sizeof(ctl_path)) != 0) {
 		warnx("ctl: no XDG_RUNTIME_DIR to put it in; no control "
@@ -1176,7 +1277,9 @@ ctl_session_msg(struct bus_session *bs, const struct bus_msg *msg)
 		    bus_session_name(bs), (unsigned long long)id);
 		return (-1);
 	}
-	if (job->cl == NULL) {
+	/* Recorded as it came; what is not, or whose client left, dropped. */
+	if (ctl_rec_put(id, d->fd == STDOUT_FILENO ? JREC_STDOUT :
+	    JREC_STDERR, d->data, d->n) != 0 || job->cl == NULL) {
 		job->out_taken += d->n;
 		(void)ctl_job_push(job);
 		return (0);

@@ -31,6 +31,7 @@
 .Sh SYNOPSIS
 .Nm swm-wl
 .Op Fl f Ar file
+.Op Fl j Ar record
 .Op Fl s Ar command
 .Sh DESCRIPTION
 .Nm
@@ -50,6 +51,21 @@ instead of
 .Pa /etc/scrotwmos.conf ,
 and
 .Pa ~/.scrotwmos-wayland.conf .
+.It Fl j Ar record
+Append the record of every job
+.Pq Xr scrotwmctl 1
+to
+.Ar record ,
+made mode 0600 when it is not there; it must be a regular file of the
+user
+.Nm
+starts as.
+It is opened before
+.Nm
+gives up root, so a file of root's stays root's: no program of the
+user can change it.
+Without it, or when it does not open, there is no control socket, and
+the desktop runs.
 .It Fl s Ar command
 Accepted and ignored.
 .El
@@ -215,6 +231,9 @@ the root monitor's seat
 the console's diagnostics
 .It Pa $XDG_RUNTIME_DIR/ctl
 the control socket
+.It Pa /var/log/swm-wl.jobs
+byol's job record
+.Pq Fl j
 .El
 .Sh SIGNALS
 .Bl -tag -width "SIGTERMXX" -compact

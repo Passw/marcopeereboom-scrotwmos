@@ -194,6 +194,11 @@ Each connection waits until the user approves it with
 from another terminal.
 An approved connection runs any command in those sessions, as each
 session's uid.
+Every job is recorded, every byte in and out, in
+.Pa /var/log/swm-wl.jobs ,
+root's;
+.Cm scrotwmctl record
+reads it.
 The appliance has no control socket.
 .Ss The network
 The network is the host's.

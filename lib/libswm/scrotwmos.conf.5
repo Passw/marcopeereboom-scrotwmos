@@ -1534,6 +1534,10 @@ clears it refuses the session's next job.
 Each program that connects waits until the user approves it with
 .Xr scrotwmctl 1
 .Cm approve .
+Every job is recorded, in the file of
+.Xr swm-wl 1
+.Fl j ;
+without one there is no control socket.
 .It Ic session_kernel Ns Bq Ar s
 A VM's kernel.
 Without it, the VM boots the signed guest kernel.

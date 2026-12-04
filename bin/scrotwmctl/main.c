@@ -34,6 +34,11 @@
  *   approve <client>              let a client that waits run jobs
  *   refuse <client>               close a client that waits
  *
+ * The job record (swm-wl -j), read by its owner:
+ *   record <file> [<job> <kind>]  each entry checked against its
+ *                                 chain and listed; or one job's
+ *                                 stdin, stdout, stderr or words
+ *
  * Commands on scrotwmd's socket, BUS_SOCK_PATH unless -s:
  *   ping                          send PING, wait for PONG
  *   shutdown                      tell daemon to exit
@@ -42,6 +47,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_ctl.h"
 #include "lib/libbus/bus_msg.h"
+#include "lib/libsession/job_record.h"
 
 #include <err.h>
 #include <errno.h>
@@ -433,6 +439,123 @@ cmd_spawn(const char *path, int argc, char *argv[])
 	}
 }
 
+/*
+ * A record's line on stdout, each byte not printable as \ooo, so none
+ * of it, a client's program path among it, is read as more lines.
+ */
+static void
+record_print(const uint8_t *s, size_t n)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (s[i] >= 0x20 && s[i] < 0x7f && s[i] != '\\')
+			putchar(s[i]);
+		else
+			printf("\\%03o", s[i]);
+}
+
+/*
+ * The runs of the record in fp: how many open entries it has, whatever
+ * else it holds.
+ */
+static uint64_t
+record_runs(struct jrec_reader *r)
+{
+	struct jrec_entry	e;
+	uint64_t		runs = 0;
+	int			rv;
+
+	for (;;) {
+		if ((rv = jrec_read(r, &e)) == 0 ||
+		    (rv < 0 && jrec_skip(r) == 0))
+			break;
+		if (rv == 1 && strcmp(e.kind, JREC_OPEN) == 0)
+			runs++;
+	}
+	rewind(r->fp);
+	r->seq = 0;
+	r->held = 0;
+	return (runs);
+}
+
+/*
+ * record <file> [<job> <kind>]: each entry of the job record read and
+ * checked against its chain (job_record.h).  With no job, each is
+ * listed, one to a line: its run (the compositor's start it is of, from
+ * 1), seq, time, job, kind and length, then the line it holds, or
+ * nothing for a job's bytes.  With a job, run.job or job of the last
+ * run, the bytes of its entries of kind (words, stdin, stdout, stderr),
+ * whole, on stdout.  Past an entry that does not check, said, the next
+ * run is read.  0 when every entry checks, else 1.
+ */
+static int
+cmd_record(int argc, char *argv[])
+{
+	struct jrec_reader	 r;
+	struct jrec_entry	 e;
+	const char		*kind = NULL, *dot;
+	char			 num[32];
+	uint64_t		 run = 0, want_run = 0, want_job = 0;
+	int			 rv, bad = 0;
+
+	if (argc != 1 && argc != 3)
+		errx(1, "record: need <file> [<job> <kind>]");
+	if (argc == 3) {
+		kind = argv[2];
+		if (!jrec_kind_bytes(kind))
+			errx(1, "record: %s: not words, stdin, stdout or "
+			    "stderr", kind);
+		if ((dot = strchr(argv[1], '.')) != NULL) {
+			if ((size_t)(dot - argv[1]) >= sizeof(num))
+				errx(1, "record: %s: not run.job", argv[1]);
+			memcpy(num, argv[1], (size_t)(dot - argv[1]));
+			num[dot - argv[1]] = '\0';
+			want_run = parse_u64(num, "run");
+		}
+		want_job = parse_u64(dot != NULL ? dot + 1 : argv[1], "job");
+		if (want_job == 0)
+			errx(1, "record: no job 0");
+	}
+	memset(&r, 0, sizeof(r));
+	if ((r.fp = fopen(argv[0], "re")) == NULL)
+		err(1, "%s", argv[0]);
+	if (want_job != 0 && want_run == 0)
+		want_run = record_runs(&r);
+	for (;;) {
+		if ((rv = jrec_read(&r, &e)) == 0)
+			break;
+		if (rv < 0) {
+			warnx("%s: %s at byte %lld, after entry %llu of run "
+			    "%llu", argv[0], rv == -2 ? "the chain breaks" :
+			    "a malformed entry", (long long)r.line_off,
+			    (unsigned long long)r.seq, (unsigned long long)run);
+			bad = 1;
+			if (jrec_skip(&r) == 0)
+				break;
+			continue;
+		}
+		if (strcmp(e.kind, JREC_OPEN) == 0)
+			run++;
+		if (want_job == 0) {
+			printf("%llu %llu %lld.%09ld %llu %s %zu",
+			    (unsigned long long)run, (unsigned long long)e.seq,
+			    (long long)e.when.tv_sec, e.when.tv_nsec,
+			    (unsigned long long)e.job, e.kind, e.len);
+			if (!jrec_kind_bytes(e.kind)) {
+				putchar(' ');
+				record_print(e.data, e.len);
+			}
+			putchar('\n');
+		} else if (run == want_run && e.job == want_job &&
+		    strcmp(e.kind, kind) == 0)
+			write_all(STDOUT_FILENO, e.data, e.len);
+	}
+	jrec_reader_free(&r);
+	fclose(r.fp);
+	return (bad);
+}
+
 /* The usage: asked for (-h, --help, help), on stdout and 0; else 1. */
 static void __attribute__((__noreturn__))
 usage(int asked)
@@ -447,6 +570,8 @@ usage(int asked)
 	    "  waiting\n"
 	    "  approve <client>\n"
 	    "  refuse <client>\n"
+	    "the job record:\n"
+	    "  record <file> [<job> <kind>]\n"
 	    "scrotwmd's socket:\n"
 	    "  ping\n"
 	    "  shutdown\n");
@@ -495,6 +620,8 @@ main(int argc, char *argv[])
 	if (strcmp(cmd, "approve") == 0)
 		return (cmd_id(sock_path, BUS_MSG_CTL_APPROVE, "client", argc,
 		    argv));
+	if (strcmp(cmd, "record") == 0)
+		return (cmd_record(argc, argv));
 	if (strcmp(cmd, "refuse") == 0)
 		return (cmd_id(sock_path, BUS_MSG_CTL_REFUSE, "client", argc,
 		    argv));

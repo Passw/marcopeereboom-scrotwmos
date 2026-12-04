@@ -14,13 +14,15 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# scrotwmctl — test client for bus protocol
+# scrotwmctl — the control socket's client, the job record's reader, and
+# a test client for the bus protocol
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 PROG = scrotwmctl
-SRCS = main.c
+# The job record's format, shared with swm-wl (lib/libsession).
+SRCS = main.c ../../lib/libsession/job_record.c ../../lib/libdigest/sha256.c
 LDADD = -lbus -lcompat
 DPADD = $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
 include ../../mk/bsd.prog.mk

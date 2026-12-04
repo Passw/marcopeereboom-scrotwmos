@@ -682,8 +682,10 @@ struct bus_session *session_spawn_bus(struct swm_session *cs);
 /*
  * The control socket, $XDG_RUNTIME_DIR/ctl (bus_ctl.h, scrotwmctl(1)):
  * its owner's programs list the sessions, spawn a job in one -- its
- * output and its status back -- and stop it.  ctl_start opens it (0, or
- * -1, said), ctl_stop closes it and every client, stopping their jobs.
+ * output and its status back -- and stop it.  ctl_record_open opens the
+ * job record, path, before the privileges drop (swm-wl -j; 0, or -1 with
+ * errno); with none, no socket.  ctl_start opens the socket (0, or -1,
+ * said), ctl_stop closes it and every client, stopping their jobs.
  * wl_session.c hands it a session's SPAWN_OUT, SPAWN_IN_TAKEN and
  * SPAWN_EXIT (ctl_session_msg, -1: the session lied, drop it), asks
  * whether a job waits on a session's bus (ctl_session_owed), lets it send
@@ -692,6 +694,7 @@ struct bus_session *session_spawn_bus(struct swm_session *cs);
  * bar's word on its clients: "jobs?" while one waits for approval, "jobs
  * N" while approved ones are connected, "" with none.
  */
+int	ctl_record_open(const char *path);
 int	ctl_start(struct wl_display *);
 void	ctl_stop(void);
 int	ctl_session_msg(struct bus_session *, const struct bus_msg *);

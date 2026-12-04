@@ -11932,7 +11932,8 @@ byol_fill(struct built *b)
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strncmp((char *)got, BYOL_HEAD,
 		    sizeof(BYOL_HEAD) - 1) == 0 &&
-		    strstr((char *)got, "-f /etc/scrotwmos/swm-wl.conf") &&
+		    strstr((char *)got, "-f /etc/scrotwmos/swm-wl.conf -j "
+		    "/var/log/swm-wl.jobs > /var/log/swm-wl.log") &&
 		    strstr((char *)got, "\nchvt 2\n[ -s /var/log/swm-wl.log ] "
 		    "&& mv -f /var/log/swm-wl.log /var/log/swm-wl.log.0\n"
 		    "exec stdbuf -oL -eL /usr/local/bin/swm-wl ") &&

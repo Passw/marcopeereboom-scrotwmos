@@ -42,6 +42,10 @@
 .Cm approve | refuse
 .Ar client
 .Nm scrotwmctl
+.Cm record
+.Ar file
+.Op Ar job kind
+.Nm scrotwmctl
 .Op Fl s Ar socket
 .Cm ping | shutdown
 .Nm scrotwmctl
@@ -166,7 +170,78 @@ disconnects.
 Close the connection
 .Ar client
 that waits; its request is never answered.
+.It Cm record Ar file Op Ar job kind
+Read the job record,
+.Ar file ,
+and check each entry against its chain.
+With no
+.Ar job ,
+list each entry, one to a line: its run, its number in the run, its
+time, its job (0 for none), its kind, its length, and the line it holds.
+With
+.Ar job
+and
+.Ar kind ,
+write the bytes of that job's entries of that kind on standard output,
+whole:
+.Ar kind
+is
+.Cm stdin ,
+.Cm stdout ,
+.Cm stderr ,
+or
+.Cm words ,
+each word ended by a NUL.
+.Ar job
+is
+.Ar run . Ns Ar id ,
+or
+.Ar id
+of the last run.
+An entry that does not check is said, and reading goes on at the next
+run;
+.Nm
+then exits 1.
+Bytes that are not printable in a listed line are written
+.Sq \e Ns Ar ooo .
 .El
+.Ss The job record
+The compositor records everything a job takes in and gives out, and who
+asked: each connection, approval, refusal and drop; each job, its
+client, its session and its words; every byte of its standard input,
+standard output and standard error, apart; each stop; and its end.
+A byte is recorded before the compositor passes it on.
+The record is the file of
+.Xr swm-wl 1
+.Fl j ,
+opened before the compositor gives up root; on byol,
+.Pa /var/log/swm-wl.jobs ,
+root's, mode 0600, appended to and never cut.
+Without it there is no control socket.
+When it cannot be written, every job is stopped, and none runs until
+the compositor starts again.
+.Pp
+An entry is a line,
+.D1 Ar seq time job kind len hash
+its
+.Ar len
+bytes, and a newline.
+Each start of the compositor begins a run with an
+.Cm open
+entry,
+.Ar seq
+1;
+.Ar hash
+is the SHA-256 of the entry's hash before it, its line up to the hash,
+and its bytes, so an entry changed, taken out or put in breaks the chain
+from there.
+An
+.Cm open
+entry says the byte its line starts at, so a run taken out or put in is
+seen too.
+The end cut off is not: a copy kept off the box shows that.
+A run starts on a line of its own, after an entry a full disk or a
+power cut left short.
 .Pp
 Each approval and refusal is logged by the compositor with the process
 id and program of both connections.
@@ -233,6 +308,8 @@ Where the control socket is.
 .Bl -tag -width "$XDG_RUNTIME_DIR/ctl" -compact
 .It Pa $XDG_RUNTIME_DIR/ctl
 The compositor's control socket.
+.It Pa /var/log/swm-wl.jobs
+byol's job record.
 .It Pa /tmp/scrotwmd.sock
 The bus socket of a test command without
 .Fl s .
@@ -342,3 +419,8 @@ interpreter, such as
 .Pa /usr/bin/python3 .
 It does not take back an approval: the connection keeps it until it
 disconnects.
+.Pp
+The job record is root's: no program of the user can change it, and
+the compositor, which holds it open, cannot be traced by one.
+Root can change it, and the chain does not stop root: a copy kept off
+the box is the check on root.

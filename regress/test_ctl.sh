@@ -25,7 +25,9 @@
 # stdin; eight megabytes of stdin and seventy of output whole; a client
 # that does not read for a while holds its job, loses nothing, and is
 # not dropped; a stop; a client gone stops its jobs; refusals said;
-# sessions that lie about a job dropped, their jobs lost; scrotwmctl's
+# sessions that lie about a job dropped, their jobs lost; the record of
+# it all, each job's words, stdin, stdout, stderr and end whole, its
+# chain checked, a byte changed found; no record, no socket; scrotwmctl's
 # test commands on scrotwmd's own socket.  The peer of another uid takes
 # root to make: test_bus_conn checks the door with a uid not ours.
 #
@@ -36,7 +38,7 @@ SCROTWMD="${2:?usage}"
 CTL="${3:?usage}"
 LYING="${4:?usage}"
 
-PLAN=50
+PLAN=57
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 for _b in "$SWM_WL" "$SCROTWMD" "$CTL" "$LYING"; do
@@ -97,7 +99,8 @@ session_jobs[lie5]	= 1
 EOF2
 
 WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
-    "$SWM_WL" -f "$WORK/swm.conf" > "$WORK/wm.stdout" 2> "$WORK/wm.log" &
+    "$SWM_WL" -f "$WORK/swm.conf" -j "$WORK/jobs" > "$WORK/wm.stdout" \
+    2> "$WORK/wm.log" &
 WM_PID=$!
 wl_socket "$WORK/wm.log" "$WORK" 50 "$WM_PID" > /dev/null || {
 	echo "ERROR: the compositor did not start"
@@ -249,6 +252,7 @@ fi
     fail "status $rc, not 4"
 grep -q "^job [0-9]*$" "$WORK/err" && pass "its id on stderr" ||
     fail "no job id" "$(cat "$WORK/err")"
+hello=$(sed -n 's/^job //p' "$WORK/err")
 ctl spawn test -- sh -c 'kill -TERM $$' > /dev/null 2>&1
 rc=$?
 [ "$rc" = 143 ] && pass "a job killed by TERM: 128 + 15" ||
@@ -270,7 +274,8 @@ ctl spawn test --stdin-file "$WORK/prompt" -- cat > "$WORK/out" 2>/dev/null
 cmp -s "$WORK/prompt" "$WORK/out" && pass "--stdin-file: the job reads it" ||
     fail "stdin" "$(cat "$WORK/out")"
 head -c 8388608 /dev/urandom > "$WORK/big"
-ctl spawn test --stdin-file "$WORK/big" -- cat > "$WORK/out" 2>/dev/null
+ctl spawn test --stdin-file "$WORK/big" -- cat > "$WORK/out" 2> "$WORK/err"
+big=$(sed -n 's/^job //p' "$WORK/err")
 cmp -s "$WORK/big" "$WORK/out" &&
     pass "eight megabytes of stdin, through and back, whole" ||
     fail "the big stdin" "$(wc -c < "$WORK/out") bytes back"
@@ -451,6 +456,43 @@ grep -q "session lie1: SPAWN_OUT of job .*which it was not given" \
     "$WORK/wm.log" && pass "each lie said for what it is" ||
     fail "the lies' words"
 
+echo "--- the record ---"
+R="$WORK/jobs"
+"$CTL" record "$R" > "$WORK/rec" 2> "$WORK/err"
+rc=$?
+if [ "$rc" = 0 ] && head -1 "$WORK/rec" | grep -q "^1 1 .* 0 open " &&
+    grep -q " client [0-9]* pid [0-9]* exe .*approved by client" \
+    "$WORK/rec" && grep -q " $hello job .* session test argc 3$" \
+    "$WORK/rec"; then
+	pass "the record: every entry in its chain; clients, approvals, jobs"
+else
+	fail "record: $rc" "$(cat "$WORK/err"; tail -3 "$WORK/rec")"
+fi
+[ "$("$CTL" record "$R" "$hello" stdout)" = hello ] &&
+    [ "$("$CTL" record "$R" "$hello" stderr)" = there ] &&
+    [ "$("$CTL" record "$R" "$hello" words | tr '\0' '|')" = \
+    "sh|-c|echo hello; echo there >&2; exit 4|" ] &&
+    grep -q " $hello exit [0-9]* status 0x400 flags 0x0$" "$WORK/rec" &&
+    pass "a job's words, stdout, stderr and end, each as it was" ||
+    fail "the record of job $hello" "$(grep " $hello " "$WORK/rec")"
+[ "$("$CTL" record "$R" "1.$hello" stdout)" = hello ] &&
+    ! "$CTL" record "$R" "$hello" bogus > /dev/null 2>&1 &&
+    pass "a job by run.job; a kind not a job's bytes refused" ||
+    fail "record by run.job"
+"$CTL" record "$R" "$big" stdin | cmp -s - "$WORK/big" &&
+    "$CTL" record "$R" "$big" stdout | cmp -s - "$WORK/big" &&
+    pass "eight megabytes of stdin and of stdout, recorded whole" ||
+    fail "the record of job $big"
+cp "$R" "$WORK/jobs.bad"
+n=$(($(wc -c < "$WORK/jobs.bad") / 2))
+printf x | dd of="$WORK/jobs.bad" bs=1 seek="$n" conv=notrunc \
+    2>/dev/null
+"$CTL" record "$WORK/jobs.bad" > /dev/null 2> "$WORK/err"
+rc=$?
+[ "$rc" = 1 ] && grep -q "the chain breaks\|a malformed entry" \
+    "$WORK/err" && pass "a byte changed: found, said" ||
+    fail "a changed record: $rc" "$(cat "$WORK/err")"
+
 echo "--- scrotwmctl's test commands ---"
 "$CTL" > /dev/null 2> "$WORK/usage"
 grep -q "^  ping$" "$WORK/usage" && grep -q "spawn <session>" \
@@ -474,8 +516,11 @@ session_default		= test
 session_isolation[test]	= none
 session_daemon[test]	= $SCROTWMD
 EOF3
+# Its record a copy of the first's with an entry a write cut short.
+cp "$R" "$W2/jobs"
+printf "17 12" >> "$W2/jobs"
 WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$W2" \
-    "$SWM_WL" -f "$W2/swm.conf" > /dev/null 2> "$W2/wm.log" &
+    "$SWM_WL" -f "$W2/swm.conf" -j "$W2/jobs" > /dev/null 2> "$W2/wm.log" &
 BG_PID=$!
 if wl_socket "$W2/wm.log" "$W2" 50 "$BG_PID" > /dev/null &&
     wait_log "session test: launched" "$W2/wm.log" 100 &&
@@ -483,6 +528,36 @@ if wl_socket "$W2/wm.log" "$W2" 50 "$BG_PID" > /dev/null &&
 	pass "no control socket when no session sets session_jobs"
 else
 	fail "a control socket with no session_jobs" "$(ls -l "$W2")"
+fi
+kill_bounded "$BG_PID" 50
+BG_PID=""
+"$CTL" record "$W2/jobs" > "$WORK/rec2" 2> "$WORK/err"
+rc=$?
+[ "$rc" = 1 ] && grep -q "a malformed entry" "$WORK/err" &&
+    grep -q "^2 1 [0-9.]* 0 open [0-9]* at [0-9]* pid " "$WORK/rec2" &&
+    [ "$(grep -c " open " "$WORK/rec2")" = 2 ] &&
+    pass "an entry cut short: said, and the next run read whole" ||
+    fail "a torn record: $rc" "$(cat "$WORK/err"; tail -2 "$WORK/rec2")"
+
+echo "--- no record ---"
+W3=$WORK/norecord
+mkdir -m 0700 "$W3"
+cat > "$W3/swm.conf" <<EOF4
+bar_enabled		= 0
+session_default		= test
+session_isolation[test]	= none
+session_daemon[test]	= $SCROTWMD
+session_jobs[test]	= 1
+EOF4
+WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$W3" \
+    "$SWM_WL" -f "$W3/swm.conf" > /dev/null 2> "$W3/wm.log" &
+BG_PID=$!
+if wl_socket "$W3/wm.log" "$W3" 50 "$BG_PID" > /dev/null &&
+    wait_log "ctl: no job record (swm-wl -j); no control socket" \
+    "$W3/wm.log" 50 && [ ! -e "$W3/ctl" ]; then
+	pass "no record: no control socket, said"
+else
+	fail "a control socket with no record" "$(ls -l "$W3")"
 fi
 kill_bounded "$BG_PID" 50
 BG_PID=""

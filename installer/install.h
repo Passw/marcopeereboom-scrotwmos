@@ -172,6 +172,8 @@ struct install_dev {
  * run script makes Firefox, GTK and Chromium dark at each start.
  */
 #define FILL_DARK		"/etc/scrotwmos/dark"
+/* byol's job record, swm-wl -j (scrotwmctl(1)): root's, never cut. */
+#define BYOL_JOB_RECORD		"/var/log/swm-wl.jobs"
 /* byol's ESP, MiB (plan_compute's), and the least its root takes. */
 #define INSTALL_BYOL_ESP_MIB	512
 #define INSTALL_BYOL_ROOT_MIN	(4ULL << 30)
