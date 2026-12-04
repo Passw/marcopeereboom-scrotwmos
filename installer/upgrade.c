@@ -1419,6 +1419,10 @@ esp_at(const char *verb, const char *esp, const char *part,
 			warnx("--esp %s: no such partition", esp);
 			return (NULL);
 		}
+		/* Its own name, a by-id link's taken: sysfs knows that one. */
+		if (realpath(esp, dir) != NULL &&
+		    strlcpy(dev, dir, UPGRADE_DEV_MAX) < UPGRADE_DEV_MAX)
+			esp = dev;
 	} else if ((rc = esp_pick("/sys/block", "/dev", part != NULL ?
 	    dev_base(disk) : NULL, esp_ask && isatty(STDIN_FILENO) ?
 	    ask_line : NULL, label, stdout, esp_kind, NULL, want, dev,
@@ -5700,6 +5704,13 @@ struct add_in {
 	int		 share;		/* points --share: the share's */
 	int		 root;		/* points --root: the session's root's */
 	int		 place;		/* swmtool place: 'i'nit, 's'how, 'r'estore */
+	/*
+	 * unlock --add's disks, joined to swmdata before its mount: each as
+	 * given, and its own name, resolved as it was read.
+	 */
+	const char	*adds[KEYS_MEMBERS_MAX];
+	char		 addp[KEYS_MEMBERS_MAX][PATH_MAX];
+	size_t		 nadd;
 	const char	*hour;		/* place restore's */
 	int		 remake;	/* restore --remake-homes */
 	int		 phrase;	/* restore --phrase */
@@ -7098,10 +7109,10 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	char			 src[300], dir[PATH_MAX];
 	char			 why[128];
 	char			 cand[SWMDATA_SCAN_MAX][NAME_MAX + 1];
-	size_t			 nd;
+	size_t			 nd, k;
 	char			 part[DOM0_BOOT_PART_LEN];
 	FILE			*ff = NULL;
-	int			 ns, fd, r, got = 0, rc;
+	int			 ns, fd, r, got = 0, rc, unadded = 0;
 
 	if ((in->keys = provision_pages(KEYS_DISK_KEY_LEN, "disk key")) ==
 	    NULL)
@@ -7168,6 +7179,21 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	}
 	provision_pages_free(in->keys, KEYS_DISK_KEY_LEN);
 	in->keys = NULL;
+	/*
+	 * --add's disks, joined before the mount, which grows XFS into them:
+	 * a restore's room.  Each one not added is named; those joined stay,
+	 * found by their tags at every open, and the unlock fails after its
+	 * mount.
+	 */
+	for (k = 0; rc == 0 && k < in->nadd; k++)
+		if (swmdata_add_now(&dc, dev_base(in->addp[k]), why,
+		    sizeof(why)) == 0)
+			printf("swmtool: disk %s: added\n", in->adds[k]);
+		else {
+			warnx("unlock: disk %s: not added: %s", in->adds[k],
+			    why);
+			unadded = 1;
+		}
 	if (rc == 0 && swmdata_mount(&e, &dc, "unlock") != 0)
 		rc = 1;
 	/* update's step said it; unlock's, session's, here. */
@@ -7177,7 +7203,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		step_fail("swmdata not open");
 	if (rc == 0 && in->dc != NULL)
 		*in->dc = dc;
-	return (rc);
+	return (rc != 0 ? rc : unadded);
 }
 
 /*
@@ -11018,7 +11044,8 @@ static const struct usage_line	add_usages[] = {
 	{ "close", "close <user>" },
 	{ "points", "points [--share | --root] [--back <n>] "
 	    "[--passwords <file>] [--esp <dev>] [--session <name>] <user>" },
-	{ "unlock", "unlock [--passwords <file>] [--esp <dev>] <user>" },
+	{ "unlock", "unlock [--passwords <file>] [--esp <dev>] "
+	    "[--add <disk>]... <user>" },
 	{ "share", "share [--passwords <file>] [--esp <dev>] "
 	    "join|part <user> <session>" },
 };
@@ -11096,6 +11123,15 @@ cmd_add(int argc, char **argv)
 			in.sess = argv[++i];
 		else if (in.update && strcmp(argv[i], "--kernels") == 0)
 			kgiven = argv[++i];
+		else if (in.unlock && strcmp(argv[i], "--add") == 0 &&
+		    in.nadd < sizeof(in.adds) / sizeof(in.adds[0])) {
+			/* By any name of it, a by-id link among them. */
+			if (realpath(argv[++i], in.addp[in.nadd]) == NULL) {
+				warn("unlock: --add %s", argv[i]);
+				return (2);
+			}
+			in.adds[in.nadd++] = argv[i];
+		}
 		else
 			break;
 	/* share's words: join U S, part U S -- one session of a world. */

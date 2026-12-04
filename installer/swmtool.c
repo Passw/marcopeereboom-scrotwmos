@@ -1019,6 +1019,8 @@ help(void)
 	    "back from copy\n"
 	    "  place world PLACE PATH USER  dead box's world "
 	    "on this new install\n"
+	    "  unlock --add DISK USER    DISK joined to swmdata first: "
+	    "room for place world\n"
 	    "  esp restore               in rescue: dead ESP made again from "
 	    "twin\n"
 	    "  store make MAP NAME MNT UUID  byol, install's: store on MAP, "

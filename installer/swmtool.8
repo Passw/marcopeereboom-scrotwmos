@@ -346,7 +346,10 @@ the standard error.
 .El
 .Ss Opening a world
 .Bl -tag -width Ds
-.It Cm unlock Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc Ar user
+.It Xo
+.Cm unlock Oo Fl \-passwords Ar file Oc Oo Fl \-esp Ar dev Oc
+.Oo Fl \-add Ar disk Oc Ns ... Ar user
+.Xc
 On the install stick, which has no world open: open swmdata at
 .Pa /swmdata
 with
@@ -369,6 +372,21 @@ and
 .Cm share
 refuse a swmdata from another disk.
 Only a power off closes it.
+.Pp
+Each
+.Fl \-add Ar disk
+joins one whole disk to swmdata before it is mounted, as F6 adds one to
+a running box, and the mount grows it: room for a world that needs more
+than one disk, before
+.Cm place world
+copies it in.
+Give
+.Fl \-add
+once for each disk.
+All on the disk is erased.
+A disk F6 would refuse is refused.
+.Cm unlock
+names each disk it does not add, mounts what it joined, and exits 1.
 .It Xo
 .Cm open Oo Fl \-rw Oc Oo Fl \-point Ar n Oc Oo Fl \-passwords Ar file Oc
 .Oo Fl \-esp Ar dev Oc Oo Fl \-session Ar name Oc Ar user
@@ -4380,6 +4398,12 @@ and the others that need it
 .Pq Cm unlock :
 .Bd -literal -offset indent
 # swmtool unlock alice
+.Ed
+.Pp
+Before a dead box's world comes back on a new box with two disks, join
+the second disk:
+.Bd -literal -offset indent
+# swmtool unlock --add /dev/nvme1n1 alice
 .Ed
 .Pp
 Update to the release on the stick, from a mirror on your own network,
