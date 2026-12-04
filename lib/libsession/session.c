@@ -1395,7 +1395,8 @@ static int
 monitor_vm(const struct session_config *cfg)
 {
 	return (cfg->net == SESSION_NET_TRUNK || cfg->gfxvm || cfg->backup ||
-	    cfg->devvm || (cfg->screen && cfg->kind == SESSION_KIND_VM));
+	    cfg->devvm || cfg->diskvm ||
+	    (cfg->screen && cfg->kind == SESSION_KIND_VM));
 }
 
 /* A file's length from its descriptor, 0 for none. */
@@ -1471,6 +1472,26 @@ gfxvm_role_bad(const struct session_config *cfg)
 	    cfg->gfx_fd != 0 || cfg->gfx_end != 0 || cfg->vfio_group[0] != 0 ||
 	    cfg->vfio_container != 0 || cfg->backup || cfg->rescue ||
 	    cfg->devvm);
+}
+
+/*
+ * A disk VM's name and ids a slot's: DISKVM_NAME and the slot, its uid
+ * and gid DISKVM_UID of it (session_config_validate).
+ */
+static int
+diskvm_name_ok(const struct session_config *cfg)
+{
+	char		name[DISKVM_NAME_MAX];
+	unsigned	slot;
+
+	for (slot = 0; slot < DISKVM_UIDS; slot++) {
+		(void)snprintf(name, sizeof(name), "%s%u", DISKVM_NAME, slot);
+		if (strcmp(cfg->name, name) == 0)
+			return (cfg->session_uid == DISKVM_UID(slot) &&
+			    cfg->run_uid == DISKVM_UID(slot) &&
+			    cfg->run_gid == DISKVM_UID(slot));
+	}
+	return (0);
 }
 
 /* Whether cfg breaks the screen VM role's rules (session_config_validate). */
@@ -2096,6 +2117,35 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
+	 * A disk VM is the monitor's own, as dev.vm is: a VM with a name and
+	 * uid of a slot's, the signed guest-std image, its /dev/fuse, the
+	 * container's user and the hot-plug slot, and nothing else a guest
+	 * could reach -- no network, share, disk, image, kernel or
+	 * initramfs of its own, no GPU, no device.  Its names, uids and
+	 * /dev/fuse, given without it, are refused too.
+	 */
+	if ((cfg->diskvm && (cfg->kind != SESSION_KIND_VM ||
+	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
+	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
+	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
+	    cfg->vfio_group[0] != 0 || cfg->vfio_container != 0 ||
+	    cfg->backup || cfg->rescue || cfg->gfxvm || cfg->screen ||
+	    cfg->devvm || cfg->fuse_fd <= STDERR_FILENO ||
+	    cfg->disk_user == NULL || !session_user_ok(cfg->disk_user) ||
+	    cfg->disk_uid < SESSION_UID_FLOOR || !diskvm_name_ok(cfg))) ||
+	    (!cfg->diskvm && (cfg->fuse_fd != 0 || cfg->disk_user != NULL ||
+	    strncmp(cfg->name, DISKVM_NAME, sizeof(DISKVM_NAME) - 1) == 0 ||
+	    (cfg->session_uid <= DISKVM_UID(0) &&
+	    cfg->session_uid >= DISKVM_UID(DISKVM_UIDS - 1))))) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "a disk VM is the monitor's: a "
+			    "VM with a slot's name and uid, the signed "
+			    "guest-std image, its /dev/fuse, its user, and "
+			    "nothing else");
+		return (-1);
+	}
+
+	/*
 	 * The gfx VM's role is the monitor's own, as the trunk is.  Its VMM:
 	 * a VM with its name and uid, the tree's signed gfxvm image, -W and
 	 * its slots' devices, all four or none, and nothing a guest could
@@ -2621,6 +2671,22 @@ session_devvm_config(struct session_config *cfg, const char *daemon,
 	    "dev.vm", DEVVM_RAM, DEVVM_VMM_MEM, errbuf, errlen) != 0)
 		return (-1);
 	cfg->devvm = 1;
+	return (0);
+}
+
+int
+session_diskvm_config(struct session_config *cfg, char *name,
+    const char *daemon, unsigned slot, int fuse_fd, const char *user,
+    uid_t uid, char *errbuf, size_t errlen)
+{
+	(void)snprintf(name, DISKVM_NAME_MAX, "%s%u", DISKVM_NAME, slot);
+	if (session_monitor_vm_config(cfg, name, daemon, DISKVM_UID(slot),
+	    "disk VM", DISKVM_RAM, DISKVM_VMM_MEM, errbuf, errlen) != 0)
+		return (-1);
+	cfg->diskvm = 1;
+	cfg->fuse_fd = fuse_fd;
+	cfg->disk_user = user;
+	cfg->disk_uid = uid;
 	return (0);
 }
 
@@ -3807,6 +3873,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->qz_fd;		/* -Q, the quiesce */
 	if (cfg->hot_fd > 0)
 		keep[n++] = cfg->hot_fd;	/* -H, the hot-plug slot */
+	if (cfg->diskvm && cfg->fuse_fd > 0)
+		keep[n++] = cfg->fuse_fd;	/* -x, its /dev/fuse */
 	if (cfg->backup && cfg->backup_place > 0)
 		keep[n++] = cfg->backup_place;	/* -b, the place's disk */
 	if (cfg->backup && cfg->backup_point > 0)
@@ -3884,6 +3952,8 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * The trunk's resolver (-D) and its time servers (-P), four, come only
  * where -G, -s, -g, -S, -N and -u, twelve, never do; its NICs (-C, a -V
  * a group, -A) as a whole GPU's, with up to SESSION_VFIO_GROUPS -V.
+ * A disk VM's /dev/fuse and user (-x -u), four, come where -f, -b, -G
+ * and -s never do.
  * -S, -G and -A are the config's own text, not buf's.  The trunk's
  * text, each number at its longest: eleven descriptors (-f -k -i -b -M
  * -T -C and four -V), 12 bytes each with the NUL; the resolver, 16;
@@ -4011,6 +4081,18 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	if (cfg->hot_fd > 0) {
 		argv[ac++] = (char *)"-H";
 		if ((argv[ac++] = argnum(cfg->hot_fd, buf, len, &off)) == NULL)
+			return (-1);
+	}
+	/* A disk VM: its /dev/fuse, and the container's user it serves as. */
+	if (cfg->diskvm) {
+		argv[ac++] = (char *)"-x";
+		if ((argv[ac++] = argnum(cfg->fuse_fd, buf, len, &off)) ==
+		    NULL)
+			return (-1);
+		argv[ac++] = (char *)"-u";
+		if ((argv[ac++] = argfmt(buf, len, &off, "%s:%u:%u",
+		    cfg->disk_user, (unsigned)cfg->disk_uid,
+		    (unsigned)cfg->disk_uid)) == NULL)
 			return (-1);
 	}
 	/* ttvm: headless, its place's disk, its point read-only. */
@@ -6438,7 +6520,7 @@ session_launch(struct session_config *cfg)
 	 * ports and trunk are its own.
 	 */
 	sv[0] = sv[1] = -1;
-	if (cfg->kind != SESSION_KIND_GFX && !cfg->gfxvm &&
+	if (cfg->kind != SESSION_KIND_GFX && !cfg->gfxvm && !cfg->diskvm &&
 	    session_bus_pair(cfg, sv) != 0) {
 		if (root >= 0)
 			(void)close(root);

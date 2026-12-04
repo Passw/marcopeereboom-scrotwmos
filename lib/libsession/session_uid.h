@@ -152,6 +152,18 @@ _Static_assert(DEVVM_UID < SENSE_UID &&
     "the device VM's uid is its own");
 
 /*
+ * The disk VMs', one for each container's hot-plug disk at once: slot 0
+ * to DISKVM_UIDS - 1, each its VMM's uid, the monitor's alone, so no
+ * session's config names one and a VM a hostile disk took over owns
+ * nothing of any world's, nor of another disk's.
+ */
+#define DISKVM_UIDS		16U
+#define DISKVM_UID(slot)	(SESSION_UID_FLOOR - 10U - (unsigned)(slot))
+_Static_assert(DISKVM_UID(0) < DEVVM_UID &&
+    DISKVM_UID(DISKVM_UIDS - 1) > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    "the disk VMs' uids are their own");
+
+/*
  * A session name that can also be a user name and a home directory:
  * one path component of [A-Za-z0-9._-], 1..SESSION_USER_MAX bytes,
  * not starting with '-' (an option to anything) or '.' (hidden, or

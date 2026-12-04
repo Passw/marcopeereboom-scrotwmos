@@ -507,7 +507,6 @@ mon_disk_give(struct mon_disk *md, const char *name, uint64_t seq,
 	char		 dev[sizeof("/dev/") + HELPER_DEV_NAME];
 	char		 node[PATH_MAX];
 	uint8_t		 key[KEYS_DATA_KEY_LEN];
-	size_t		 i;
 	int		 fd, give, rc, kind, took;
 
 	if ((e = hot_find(md, name)) == NULL || e->seq != seq ||
@@ -518,10 +517,8 @@ mon_disk_give(struct mon_disk *md, const char *name, uint64_t seq,
 	if (vmm < 0 || qz < 0)
 		return ("that session takes no disk");
 	/* One slot a session: its disk not let go to ask for another. */
-	for (i = 0; i < HELPER_DEVS; i++)
-		if (md->hot[i].state == HELPER_HOT_GIVEN &&
-		    strcmp(md->hot[i].who, who) == 0)
-			return ("that session has a disk already");
+	if (mon_disk_given(md, who))
+		return ("that session has a disk already");
 	/*
 	 * Its slot free in the guest first: a mount left by a pulled disk
 	 * there would write to the next one.
@@ -637,6 +634,18 @@ mon_disk_gone(struct mon_disk *md, const char *who)
 			    md->hot[i].name, who);
 			hot_let_go(&md->hot[i]);
 		}
+}
+
+int
+mon_disk_given(const struct mon_disk *md, const char *who)
+{
+	size_t	i;
+
+	for (i = 0; i < HELPER_DEVS; i++)
+		if (md->hot[i].state == HELPER_HOT_GIVEN &&
+		    strcmp(md->hot[i].who, who) == 0)
+			return (1);
+	return (0);
 }
 
 int

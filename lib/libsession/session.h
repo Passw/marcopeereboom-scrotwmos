@@ -83,6 +83,16 @@
 #define DEVVM_RAM		(384ULL << 20)
 #define DEVVM_VMM_MEM		(64ULL << 20)
 /*
+ * A disk VM's: its name, DISKVM_NAME and its slot ("disk.vm0" to
+ * "disk.vm15"), refused to any session; its RAM (the kernel, the
+ * initramfs and the disk's file system's cache), and its VMM's own over
+ * it, the relay's two buffers in it.
+ */
+#define DISKVM_NAME		"disk.vm"
+#define DISKVM_NAME_MAX		(sizeof(DISKVM_NAME) + 2)
+#define DISKVM_RAM		(256ULL << 20)
+#define DISKVM_VMM_MEM		(96ULL << 20)
+/*
  * The gfx VM's: its VMM's name, outside the wire's grammar as the
  * trunk's; and its slots' vmm-gfx, "gfxvm-slot1" to "gfxvm-slot4", inside
  * it, as vmm-gfx's -n takes only a session's name, and refused to any
@@ -675,6 +685,16 @@ struct session_config {
 	 */
 	int			 devvm;
 	/*
+	 * A disk VM: the monitor's own, session_diskvm_config's: fuse_fd
+	 * the /dev/fuse of a container's mount (-x), and the container's
+	 * user it serves the disk as (-u).  No file, command line or bus
+	 * message sets them.
+	 */
+	int			 diskvm;
+	int			 fuse_fd;
+	const char		*disk_user;
+	uid_t			 disk_uid;
+	/*
 	 * ttvm: the monitor's own VM, made by session_backup_config alone:
 	 * the signed "ttvm" image, -p, the place's disk (-b; 0 for a
 	 * network place) and the point (-r; 0 for a scrub), both opened by
@@ -1014,6 +1034,18 @@ int	session_backup_config(struct session_config *cfg, const char *daemon,
  */
 int	session_devvm_config(struct session_config *cfg, const char *daemon,
 	    char *errbuf, size_t errlen);
+/*
+ * A disk VM's config, fixed in code as the device VM's: name (cap
+ * DISKVM_NAME_MAX) DISKVM_NAME and slot, a VM, uid and gid
+ * DISKVM_UID(slot), DISKVM_RAM, memory.max DISKVM_RAM + DISKVM_VMM_MEM,
+ * the "guest-std" blob, no network, share, disk or bus; fuse_fd its -x,
+ * and user and uid its -u, the container's.  Its quiesce and hot-plug
+ * sockets are the caller's.  0, or -1 with errbuf: the uid is a real
+ * user's or group's.
+ */
+int	session_diskvm_config(struct session_config *cfg, char *name,
+	    const char *daemon, unsigned slot, int fuse_fd, const char *user,
+	    uid_t uid, char *errbuf, size_t errlen);
 
 /*
  * Bring up a VM's NIC as the monitor, before the launch fork, on the

@@ -466,25 +466,30 @@ test_hot(void)
 	    "erase; on one ready, why not");
 
 	f6_ask_give(&q, f6_dev_of(&ds, "sde"), &ds, "sde");
-	ok = q.ask == F6_ASK_GIVE && q.nwho == 1 && f6_popup(&q, &p) &&
+	ok = q.ask == F6_ASK_GIVE && q.nwho == 2 && f6_popup(&q, &p) &&
 	    strcmp(p.ask, "Give sde to which session?") == 0 &&
 	    strncmp(p.body[0], "1 work", 6) == 0 &&
-	    strstr(p.body[1], "mail") != NULL &&
-	    strstr(p.body[1], "container: not possible") != NULL &&
+	    strstr(p.body[0], "VM") != NULL &&
+	    strncmp(p.body[1], "2 mail", 6) == 0 &&
+	    strstr(p.body[1], "container") != NULL &&
 	    p.body[2] == NULL && strcmp(p.pick[0].key, "1") == 0 &&
-	    p.pick[1].key == NULL && p.key == NULL &&
+	    strcmp(p.pick[1].key, "2") == 0 && p.pick[2].key == NULL &&
+	    p.key == NULL &&
 	    f6_pop_answered(&q, PANEL_PICK, "1", 1) == F6_GIVE &&
 	    strcmp(q.give, "work") == 0;
+	f6_ask_give(&q, f6_dev_of(&ds, "sde"), &ds, "sde");
+	ok = ok && f6_pop_answered(&q, PANEL_PICK, "2", 1) == F6_GIVE &&
+	    strcmp(q.give, "mail") == 0;
 	f6_ask_give(&q, f6_dev_of(&ds, "sdd"), &ds, "sdd");
 	ok = ok && q.ask == F6_ASK_NOT && strcmp(q.pop[F6_POP_ASK],
 	    "sdd cannot be given.") == 0;
-	ds.s[1].kind = HELPER_DISK_CONTAINER;
+	ds.s[0].stopped = ds.s[1].stopped = 1;
 	f6_ask_give(&q, f6_dev_of(&ds, "sde"), &ds, "sde");
 	ok = ok && q.ask == F6_ASK_NOT && strcmp(q.pop[F6_POP_BODY],
-	    "No VM session runs to take it.") == 0;
-	tally_check(ok, "hot: g lists the VM sessions, a container not "
-	    "possible, a VM's number gives; one a session has, or no VM: "
-	    "why not");
+	    "No session runs to take it.") == 0;
+	ds.s[0].stopped = ds.s[1].stopped = 0;
+	tally_check(ok, "hot: g lists the running VMs, then the containers, "
+	    "a number gives; one a session has, or none running: why not");
 
 	memset(&st, 0, sizeof(st));
 	st.state = HELPER_ADD_RUNNING;

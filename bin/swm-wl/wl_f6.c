@@ -359,8 +359,11 @@ void
 f6_ask_give(struct f6_ask *q, const struct helper_disk_dev *d,
     const struct helper_disk_status *ds, const char *name)
 {
+	static const uint32_t			 kinds[2] = {
+		HELPER_DISK_VM, HELPER_DISK_CONTAINER
+	};
 	const struct helper_disk_session	*s;
-	uint32_t				 i;
+	uint32_t				 i, j;
 	int					 k = 0;
 
 	if (d == NULL || (d->hot != HELPER_HOT_OTHER &&
@@ -373,31 +376,23 @@ f6_ask_give(struct f6_ask *q, const struct helper_disk_dev *d,
 		return;
 	}
 	f6_ask_as(q, F6_ASK_GIVE, name, d->seq, 0, "");
-	/* The VMs to pick, then the containers that cannot have it. */
-	for (i = 0; i < ds->n && i < HELPER_DISK_SESSIONS &&
-	    k < F6_GIVE_MAX; i++) {
-		s = &ds->s[i];
-		if (s->stopped || s->kind != HELPER_DISK_VM)
-			continue;
-		(void)strlcpy(q->who[k], s->name, sizeof(q->who[k]));
-		(void)snprintf(q->pop[F6_POP_LIST + k],
-		    sizeof(q->pop[F6_POP_LIST + k]), "%d %-12s VM", k + 1,
-		    s->name);
-		k++;
-	}
+	/* Each running session to pick: the VMs, then the containers. */
+	for (j = 0; j < 2; j++)
+		for (i = 0; i < ds->n && i < HELPER_DISK_SESSIONS &&
+		    k < F6_GIVE_MAX; i++) {
+			s = &ds->s[i];
+			if (s->stopped || s->kind != kinds[j])
+				continue;
+			(void)strlcpy(q->who[k], s->name, sizeof(q->who[k]));
+			(void)snprintf(q->pop[F6_POP_LIST + k],
+			    sizeof(q->pop[F6_POP_LIST + k]), "%d %-12s %s",
+			    k + 1, s->name, kinds[j] == HELPER_DISK_VM ?
+			    "VM" : "container");
+			k++;
+		}
 	q->nwho = k;
-	for (i = 0; i < ds->n && i < HELPER_DISK_SESSIONS &&
-	    k < F6_GIVE_MAX; i++) {
-		s = &ds->s[i];
-		if (s->stopped || s->kind != HELPER_DISK_CONTAINER)
-			continue;
-		(void)snprintf(q->pop[F6_POP_LIST + k],
-		    sizeof(q->pop[F6_POP_LIST + k]), "  %-12s container: "
-		    "not possible", s->name);
-		k++;
-	}
 	if (q->nwho == 0) {
-		f6_not(q, name, "no VM session runs to take it");
+		f6_not(q, name, "no session runs to take it");
 		(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
 		    "%s cannot be given.", name);
 		return;
@@ -753,7 +748,7 @@ static const struct panel_key	f6_list_key[] = {
 	{ "a", "add", "erase selected new disk: more space for this machine, "
 	    "or a disk to plug in and out", F6_S_ADD },
 	{ "a", "why", "say why selected disk cannot be added", F6_S_WHY },
-	{ "g", "give", "give selected disk to a VM session: it is at "
+	{ "g", "give", "give selected disk to a session: it is at "
 	    "/run/disk there, and never backed up", F6_S_GIVE },
 	{ "e", "eject", "take selected disk back from its session: then it "
 	    "is safe to remove", F6_S_EJECT },

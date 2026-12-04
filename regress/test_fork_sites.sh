@@ -48,6 +48,7 @@ lib/libsession/mon_disk.c|mon_disk_add|1|F6's add: the disk's discard and tag|mo
 lib/libsession/mon_warm.c|mon_warm_start|1|the VMs' blobs' warm|mon_warm_start|closefrom|
 lib/libsession/privsep.c|monitor_sense_start|1|the sensors' and batteries' reader|monitor_sense_start|closefrom|
 lib/libsession/privsep.c|monitor_gpu_note|1|a GPU note's writer|monitor_gpu_note|closefrom|
+lib/libsession/privsep.c|diskvm_place|1|a container's /run/disk mounted or unmounted|diskvm_place|closefrom|
 lib/libsession/gfxvm_jail.c|gfxvm_jail_start|1|the jail's outer process|jail_outer|closefrom|
 lib/libsession/gfxvm_jail.c|jail_outer|1|the jail's vmm-gfx|-|-|after jail_outer's sweep
 lib/libsession/driver_container.c|have_cap_sys_admin|1|a probe|-|-|unshare, _exit: no other code, no execve

@@ -40,6 +40,7 @@
 #include "lib/libsession/swmdata.h"
 #include "lib/libsession/blkdisk.h"
 #include "lib/libsession/mon_disk.h"
+#include "lib/libsession/qz.h"
 #include "lib/libsession/sealed.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/kernel_blob.h"
@@ -86,6 +87,7 @@
 #include <poll.h>
 #include <time.h>
 #include <pwd.h>
+#include <sched.h>		/* setns */
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -94,6 +96,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lib/libcompat/closefrom.h"
+#include "lib/libcompat/mount_api.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libcompat/timingsafe.h"
 #include <unistd.h>
@@ -900,6 +903,7 @@ monitor_store_time_put(void)
  */
 static struct mon_log		monitor_place_out;
 static pid_t	monitor_launch(struct session_config *cfg);
+static void	monitor_diskvm_end(struct monitor_session *ms, int placed);
 static int	screen_check(const char *pass, int *throttled, int *noverif);
 static void	monitor_port_release(struct monitor_port *, uint32_t);
 
@@ -1438,6 +1442,9 @@ monitor_session_release(struct monitor_session *ms)
 		(void)dmcrypt_close(&ms->dc);
 		ms->have_dc = 0;
 	}
+	/* A container's disk VM, serving it, stopped: its disk let go. */
+	if (ms->kind == SESSION_KIND_CONTAINER)
+		monitor_diskvm_end(ms, 0);
 	/* Its VMM gone: the disks given to it let go, its slot's socket. */
 	if (ms->hot_fd > 0) {
 		mon_disk_gone(&monitor_disk, ms->name);
@@ -5150,11 +5157,275 @@ handle_disk_add(int ctl_fd)
 	return (send_status(ctl_fd, 0));
 }
 
+#define DISKVM_MNT	"/run/disk"	/* in the container */
+
 /*
- * DISK_GIVE: F6's hot-plug disk given to a running VM session, or
- * ejected (helper.h, mon_disk.h).  The session's by name: a container
- * is refused, and so is
- * a VM with no slot (none made: no quiesce, no -H).
+ * A container's hot-plug disk goes to a disk VM of its own, never to
+ * dom0's kernel: the VM's kernel mounts it, its PID 1 serves it over
+ * FUSE, and the container sees it at /run/disk, the FUSE mount the
+ * monitor made there, whose /dev/fuse the VM's VMM alone holds.  Its
+ * VMM's end is the mount's: a request waiting fails, none hangs.  One
+ * disk a session, so one disk VM a container, each its slot's uid; its
+ * quiesce and hot-plug sockets are the container's slot's, as a VM's.
+ */
+struct monitor_diskvm {
+	struct monitor_session	*ms;		/* the container; NULL free */
+	char			 name[DISKVM_NAME_MAX];
+	pid_t			 pid;
+	struct mon_log		 out;
+};
+static struct monitor_diskvm	monitor_diskvms[DISKVM_UIDS];
+_Static_assert(DISKVM_UIDS >= HELPER_DEVS, "a disk VM for each disk");
+
+static void	qz_pair_make(const char *, int *, int *,
+		    struct session_config *);
+
+/* The disk VM serving the container ms, or NULL. */
+static struct monitor_diskvm *
+diskvm_of(const struct monitor_session *ms)
+{
+	size_t	i;
+
+	for (i = 0; i < DISKVM_UIDS; i++)
+		if (monitor_diskvms[i].ms == ms)
+			return (&monitor_diskvms[i]);
+	return (NULL);
+}
+
+/*
+ * In the container who's mount namespace (a child: the monitor never
+ * enters one): mfd moved onto /run/disk, made; or, mfd -1, /run/disk
+ * unmounted, detached (a shell in it keeps it until it leaves), and
+ * gone.  Only while the container's first process is not reaped: its
+ * pid names its namespace.  0, or -1.
+ */
+static int
+diskvm_place(const char *who, int mfd)
+{
+	pid_t	pid;
+	int	nsfd, st;
+
+	if ((nsfd = tth_session_ns(NULL, who)) < 0)
+		return (-1);
+	if ((pid = fork()) == 0) {
+		/* The namespace at 3, the mount at 4, nothing else of ours. */
+		if ((nsfd = fcntl(nsfd, F_DUPFD, 10)) < 0)
+			_exit(1);
+		if (mfd >= 0 && (mfd = fcntl(mfd, F_DUPFD, 10)) < 0)
+			_exit(1);
+		if (dup2(nsfd, 3) != 3)
+			_exit(1);
+		if (mfd >= 0 && dup2(mfd, 4) != 4)
+			_exit(1);
+		closefrom(mfd >= 0 ? 5 : 4);
+		if (setns(3, CLONE_NEWNS) != 0 || chdir("/") != 0)
+			_exit(1);
+		if (mfd < 0) {
+			(void)umount2(DISKVM_MNT, MNT_DETACH | UMOUNT_NOFOLLOW);
+			(void)rmdir(DISKVM_MNT);
+			_exit(0);
+		}
+		if (mkdir(DISKVM_MNT, 0755) != 0 && errno != EEXIST)
+			_exit(1);
+		if (move_mount(4, "", AT_FDCWD, DISKVM_MNT,
+		    MOVE_MOUNT_F_EMPTY_PATH) != 0)
+			_exit(1);
+		_exit(0);
+	}
+	(void)close(nsfd);
+	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0 ? 0 : -1);
+}
+
+/*
+ * A FUSE mount on fuse (/dev/fuse, open), detached: nosuid, nodev,
+ * noexec, its files the kernel's to check against uid's, others let
+ * in as the container's own may be.  Its fd, or -1.
+ */
+static int
+diskvm_mount(int fuse, uid_t uid)
+{
+	char	fd[16], id[16];
+	int	fsfd, mfd = -1;
+
+	(void)snprintf(fd, sizeof(fd), "%d", fuse);
+	(void)snprintf(id, sizeof(id), "%u", (unsigned)uid);
+	if ((fsfd = fsopen("fuse", FSOPEN_CLOEXEC)) == -1)
+		return (-1);
+	if (fsconfig(fsfd, FSCONFIG_SET_STRING, "source", "disk", 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "fd", fd, 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "rootmode", "40000", 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "user_id", id, 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "group_id", id, 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_SET_FLAG, "default_permissions", NULL,
+	    0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_SET_FLAG, "allow_other", NULL, 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_CMD_CREATE, NULL, NULL, 0) == 0)
+		mfd = fsmount(fsfd, FSMOUNT_CLOEXEC, MOUNT_ATTR_NOSUID |
+		    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC);
+	(void)close(fsfd);
+	return (mfd);
+}
+
+/*
+ * d's end, its VMM gone (status its wait status, or -1: stopped here):
+ * the disk given through it let go, the container's sockets to it
+ * closed, /run/disk unmounted in the container while it runs (placed),
+ * and the slot free.
+ */
+static void
+diskvm_gone(struct monitor_diskvm *d, int status, int placed)
+{
+	struct monitor_session	*ms = d->ms;
+
+	if (status != -1)
+		warnx("monitor: %s for %s ended (status %d)", d->name,
+		    ms->name, status);
+	mon_disk_gone(&monitor_disk, ms->name);
+	if (placed)
+		(void)diskvm_place(ms->name, -1);
+	monitor_out_close(&d->out);
+	if (ms->qz_fd > 0)
+		(void)close(ms->qz_fd);
+	if (ms->hot_fd > 0)
+		(void)close(ms->hot_fd);
+	ms->qz_fd = ms->hot_fd = 0;
+	(void)session_cleanup(d->name);
+	d->ms = NULL;
+	d->pid = -1;
+}
+
+/*
+ * The disk VM serving ms, if one runs, stopped: its PID 1 asked to let
+ * the disk go first, so its last writes reach the disk; then its end
+ * as above.  placed: the container runs, its /run/disk unmounted too.
+ */
+static void
+monitor_diskvm_end(struct monitor_session *ms, int placed)
+{
+	struct monitor_diskvm	*d;
+
+	if ((d = diskvm_of(ms)) == NULL)
+		return;
+	if (ms->qz_fd > 0 && mon_disk_given(&monitor_disk, ms->name))
+		(void)qz_ask(ms->qz_fd, QZ_LETGO, 0, QZ_LET, QZ_WAIT_MS);
+	if (d->pid > 0)
+		(void)session_kill(d->pid, 0, 5000, NULL);
+	diskvm_gone(d, -1, placed);
+}
+
+/* who's disk pulled: the disk VM serving the container who stopped. */
+static void
+monitor_diskvm_pulled(const char *who)
+{
+	size_t	i;
+
+	for (i = 0; i < DISKVM_UIDS; i++)
+		if (monitor_diskvms[i].ms != NULL &&
+		    strcmp(monitor_diskvms[i].ms->name, who) == 0) {
+			monitor_diskvm_end(monitor_diskvms[i].ms, 1);
+			return;
+		}
+}
+
+/* The reaper's: 1 when pid was a disk VM's, its end taken; 0 else. */
+static int
+monitor_diskvm_reaped(pid_t pid, int status)
+{
+	size_t	i;
+
+	for (i = 0; i < DISKVM_UIDS; i++)
+		if (monitor_diskvms[i].ms != NULL &&
+		    monitor_diskvms[i].pid == pid) {
+			diskvm_gone(&monitor_diskvms[i], status, 1);
+			return (1);
+		}
+	return (0);
+}
+
+/*
+ * A disk VM started for the container s: its /dev/fuse the mount placed
+ * at /run/disk in the container, its sockets s's.  NULL, or why; the VM
+ * not started, nothing of it is left.
+ */
+static const char *
+monitor_diskvm_start(struct monitor_session *s)
+{
+	struct session_config	 cfg;
+	struct monitor_diskvm	*d = NULL;
+	char			 errbuf[256];
+	size_t			 i;
+	int			 fuse, mfd;
+
+	for (i = 0; i < DISKVM_UIDS && d == NULL; i++)
+		if (monitor_diskvms[i].ms == NULL)
+			d = &monitor_diskvms[i];
+	if (d == NULL)
+		return ("no disk VM is free");
+	if (!monitor_tree_bin_ok(monitor_trunk_vmm, errbuf, sizeof(errbuf)))
+		return ("no swm-vmm to run its disk VM");
+	if ((fuse = open("/dev/fuse", O_RDWR | O_CLOEXEC)) < 0)
+		return ("no /dev/fuse for its mount");
+	if ((mfd = diskvm_mount(fuse, s->uid)) < 0 ||
+	    diskvm_place(s->name, mfd) != 0) {
+		if (mfd >= 0)
+			(void)close(mfd);
+		(void)close(fuse);
+		return ("its /run/disk could not be made");
+	}
+	(void)close(mfd);
+	d->ms = s;
+	if (session_diskvm_config(&cfg, d->name, monitor_trunk_vmm,
+	    (unsigned)(d - monitor_diskvms), fuse, s->name, s->uid, errbuf,
+	    sizeof(errbuf)) != 0 ||
+	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("monitor: disk VM for %s: %s", s->name, errbuf);
+		(void)close(fuse);
+		diskvm_gone(d, -1, 1);
+		return ("its disk VM did not start");
+	}
+	qz_pair_make(d->name, &s->qz_fd, &s->hot_fd, &cfg);
+	d->pid = monitor_launch(&cfg);
+	session_vm_files_close(&cfg);
+	/* The VMM has its own: the mount ends with it alone. */
+	(void)close(fuse);
+	if (cfg.qz_fd > 0)
+		(void)close(cfg.qz_fd);
+	if (cfg.hot_fd > 0)
+		(void)close(cfg.hot_fd);
+	if (d->pid < 0 || s->qz_fd <= 0 || s->hot_fd <= 0) {
+		monitor_diskvm_end(s, 1);
+		return ("its disk VM did not start");
+	}
+	monitor_out_take(&d->out, &monitor_out_main, d->name);
+	warnx("monitor: %s for %s started (pid %d)", d->name, s->name,
+	    (int)d->pid);
+	return (NULL);
+}
+
+/*
+ * F6's disk name of diskseq seq to the session s, through its slot
+ * (mon_disk_give): a container's the disk VM's, started first.  NULL, or
+ * why.
+ */
+static const char *
+monitor_disk_give(struct monitor_session *s, const char *name,
+    uint64_t seq)
+{
+	const char	*why;
+
+	if (s->kind == SESSION_KIND_CONTAINER && diskvm_of(s) == NULL &&
+	    (why = monitor_diskvm_start(s)) != NULL)
+		return (why);
+	return (mon_disk_give(&monitor_disk, name, seq, s->name,
+	    s->hot_fd > 0 ? s->hot_fd : -1, s->qz_fd > 0 ? s->qz_fd : -1));
+}
+
+/*
+ * DISK_GIVE: F6's hot-plug disk given to a running session, or ejected
+ * (helper.h, mon_disk.h).  The session's by name: a container's through
+ * a disk VM of its own (monitor_diskvm_give); a VM with no slot (none
+ * made: no quiesce, no -H) refused.
  */
 static int
 handle_disk_give(int ctl_fd)
@@ -5186,13 +5457,14 @@ handle_disk_give(int ctl_fd)
 		why = "no place for its crypt";
 	else if (b.op == HELPER_GIVE)
 		why = s == NULL ? "no such session runs" :
-		    s->kind != SESSION_KIND_VM ? "a container takes no disk" :
-		    mon_disk_give(&monitor_disk, b.name, b.seq, s->name,
-		    s->hot_fd > 0 ? s->hot_fd : -1,
-		    s->qz_fd > 0 ? s->qz_fd : -1);
+		    monitor_disk_give(s, b.name, b.seq);
 	else
 		why = mon_disk_eject(&monitor_disk, b.name, b.seq, b.session,
 		    s != NULL && s->qz_fd > 0 ? s->qz_fd : -1);
+	/* A container with no disk given: its disk VM stopped, its mount. */
+	if (s != NULL && s->kind == SESSION_KIND_CONTAINER &&
+	    !mon_disk_given(&monitor_disk, s->name))
+		monitor_diskvm_end(s, 1);
 	if (why != NULL) {
 		warnx("monitor: disk %s: %s: %s", b.name, b.op == HELPER_GIVE ?
 		    "not given" : "not ejected", why);
@@ -5656,6 +5928,8 @@ reap_sessions(void)
 			monitor_devvm_gone(status);
 			continue;
 		}
+		if (monitor_diskvm_reaped(pid, status))
+			continue;
 		/* The gfx VM's VMM or a slot's vmm-gfx (monitor_gfxvm_reaped). */
 		if (monitor_gfxvm_reaped(pid, status))
 			continue;
@@ -5735,6 +6009,10 @@ kill_all_sessions(void)
 		(void)session_kill(monitor_devvm_pid, 0, 5000, NULL);
 		monitor_devvm_gone(-1);
 	}
+	/* The disk VMs, their disks let go. */
+	for (i = 0; i < (int)DISKVM_UIDS; i++)
+		if (monitor_diskvms[i].ms != NULL)
+			monitor_diskvm_end(monitor_diskvms[i].ms, 0);
 	monitor_held_free_all();
 	/* A NIC's measurement's scratch VM, for good. */
 	if (monitor_nicm.pid != -1) {
@@ -7848,6 +8126,30 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 }
 
 /*
+ * The quiesce and hot-plug sockets of VM name: the monitor's ends into
+ * *qz and *hot, the VMM's into cfg (-Q -H); the hot-plug slot, let go
+ * through PID 1, with the quiesce alone.
+ */
+static void
+qz_pair_make(const char *name, int *qz, int *hot, struct session_config *cfg)
+{
+	int	sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("monitor: session %s: no quiesce socket", name);
+		return;
+	}
+	*qz = sv[0];
+	cfg->qz_fd = sv[1];
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("monitor: session %s: no hot-plug slot", name);
+		return;
+	}
+	*hot = sv[0];
+	cfg->hot_fd = sv[1];
+}
+
+/*
  * A session VM's quiesce: its disk the encrypted image the monitor
  * mapped, not ttvm, the net VM or the gfx VM.  A SOCK_SEQPACKET pair:
  * the VMM's end -Q, cfg's until the launch; the monitor's on ms,
@@ -7858,24 +8160,10 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 static void
 monitor_qz_pair(struct monitor_session *ms, struct session_config *cfg)
 {
-	int	sv[2];
-
 	if (cfg->kind != SESSION_KIND_VM || !ms->have_dc || cfg->disk_fd <= 0 ||
 	    cfg->gfxvm || cfg->backup || cfg->net == SESSION_NET_TRUNK)
 		return;
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
-		warn("monitor: session %s: no quiesce socket", ms->name);
-		return;
-	}
-	ms->qz_fd = sv[0];
-	cfg->qz_fd = sv[1];
-	/* The hot-plug slot, let go through PID 1: with the quiesce alone. */
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
-		warn("monitor: session %s: no hot-plug slot", ms->name);
-		return;
-	}
-	ms->hot_fd = sv[0];
-	cfg->hot_fd = sv[1];
+	qz_pair_make(ms->name, &ms->qz_fd, &ms->hot_fd, cfg);
 }
 
 /*
@@ -8727,9 +9015,12 @@ uevent_relay_pump(void)
 		tt_uevent(monitor_tt, buf, (size_t)n);
 		/* A hot-plug disk pulled while a session had it. */
 		if (mon_disk_uevent(&monitor_disk, buf, (size_t)n, pname,
-		    pwho))
+		    pwho)) {
 			mon_async_raise(&monitor_alerts, ALERT_HOTPLUG_PULLED,
 			    ALERT_OBJ_NONE, pwho, (uint64_t)monitor_now_ms());
+			/* A container's: its disk VM and mount gone too. */
+			monitor_diskvm_pulled(pwho);
+		}
 		/* A started boot: a USB device's add holds it open. */
 		if (monitor_boot_until != 0 &&
 		    monitor_boot_until != MONITOR_BOOT_WAIT &&
@@ -10445,7 +10736,8 @@ monitor_hang_pass(void)
 #define MONITOR_PFD_PLACE	(MONITOR_PFD_SCREEN + 3)	/* its VMM's */
 #define MONITOR_PFD_NICM	(MONITOR_PFD_PLACE + 1)	/* a measure's VMM's */
 #define MONITOR_PFD_DEVVM	(MONITOR_PFD_NICM + 1)	/* dev.vm's VMM's */
-#define MONITOR_PFD_N		(MONITOR_PFD_DEVVM + 1)
+#define MONITOR_PFD_DISKVM	(MONITOR_PFD_DEVVM + 1)	/* each disk VM's */
+#define MONITOR_PFD_N		(MONITOR_PFD_DISKVM + DISKVM_UIDS)
 
 /*
  * One pass of the sessions' output (mon_log.h): each pipe the poll found
@@ -10493,6 +10785,11 @@ monitor_out_pass(const struct pollfd *pfd)
 	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
 		(void)mon_log_read(&monitor_devvm_out, now, &pass,
 		    monitor_out_line, NULL);
+	for (i = 0; i < (int)DISKVM_UIDS; i++)
+		if (pfd[MONITOR_PFD_DISKVM + i].fd >= 0 &&
+		    pfd[MONITOR_PFD_DISKVM + i].revents != 0)
+			(void)mon_log_read(&monitor_diskvms[i].out, now, &pass,
+			    monitor_out_line, NULL);
 	for (j = 0; j < MONITOR_MAX_SESSIONS; j++) {
 		i = (next + j) % MONITOR_MAX_SESSIONS;
 		k = MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS + 2 * i;
@@ -10690,6 +10987,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	mon_log_init(&monitor_nicm_out);
 	mon_log_init(&monitor_place_out);
 	mon_log_init(&monitor_devvm_out);
+	for (i = 0; i < (int)DISKVM_UIDS; i++) {
+		mon_log_init(&monitor_diskvms[i].out);
+		monitor_diskvms[i].pid = -1;
+	}
 	/* Its mappings' tag, before a child that maps one is forked. */
 	if (dmcrypt_tag() == NULL)
 		warnx("monitor: no tag for its mappings");
@@ -10971,6 +11272,14 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		    monitor_devvm_out.fd : -1;
 		pfd[k].events = POLLIN;
 		pfd[k].revents = 0;
+		/* Each disk VM's VMM's stderr. */
+		for (i = 0; i < (int)DISKVM_UIDS; i++) {
+			k = MONITOR_PFD_DISKVM + i;
+			pfd[k].fd = mon_log_wants(&monitor_diskvms[i].out,
+			    lnow) ? monitor_diskvms[i].out.fd : -1;
+			pfd[k].events = POLLIN;
+			pfd[k].revents = 0;
+		}
 
 		/* 1 s for SIGCHLD; sooner when a trunk is due to start. */
 		nfds = poll(pfd, MONITOR_PFD_N,

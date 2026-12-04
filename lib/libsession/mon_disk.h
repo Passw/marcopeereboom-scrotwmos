@@ -129,6 +129,8 @@ const char	*mon_disk_eject(struct mon_disk *md, const char *name,
 		    uint64_t seq, const char *who, int qz);
 /* The session who ended: every disk given to it let go, as an eject's. */
 void	mon_disk_gone(struct mon_disk *md, const char *who);
+/* 1 when a disk is given to the session who, else 0. */
+int	mon_disk_given(const struct mon_disk *md, const char *who);
 /*
  * A kernel uevent: a disk the monitor gave pulled: its VMM's slot
  * emptied, its crypt gone, no count up; 1 then, its name and the
