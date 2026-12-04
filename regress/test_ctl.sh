@@ -38,7 +38,7 @@ SCROTWMD="${2:?usage}"
 CTL="${3:?usage}"
 LYING="${4:?usage}"
 
-PLAN=57
+PLAN=60
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 for _b in "$SWM_WL" "$SCROTWMD" "$CTL" "$LYING"; do
@@ -303,6 +303,27 @@ n=$(ctl spawn test -- head -c 70000000 /dev/zero 2>/dev/null | wc -c)
 [ "$n" = 70000000 ] && pass "seventy megabytes of output, whole" ||
     fail "the chatty job: $n bytes"
 
+echo "--- get and ls ---"
+# What a job that runs wrote, read where it runs: a job of its own.
+XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- \
+    sh -c "echo made > $WORK/art; exec sleep 60" > /dev/null \
+    2> "$WORK/err" &
+BG_PID=$!
+poll 50 grep -q "^job " "$WORK/err"
+poll 50 test -s "$WORK/art"
+id=$(sed -n 's/^job //p' "$WORK/err")
+[ "$(ctl get "$id" "$WORK/art" 2>/dev/null)" = made ] &&
+    ctl ls "$id" "$WORK" 2>/dev/null | grep -q " art$" &&
+    pass "get and ls: what a job wrote, where it runs" ||
+    fail "get $id" "$(ctl get "$id" "$WORK/art" 2>&1)"
+ctl get 99999 /etc/hostname > /dev/null 2> "$WORK/err2"
+rc=$?
+[ "$rc" = 125 ] && grep -q "no job 99999 runs" "$WORK/err2" &&
+    pass "get of no job: refused, said" || fail "get 99999: $rc"
+ctl stop "$id" > /dev/null 2>&1
+wait "$BG_PID" 2>/dev/null
+BG_PID=""
+
 echo "--- a stop ---"
 XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- sleep 60 > /dev/null \
     2> "$WORK/err" &
@@ -475,6 +496,10 @@ fi
     grep -q " $hello exit [0-9]* status 0x400 flags 0x0$" "$WORK/rec" &&
     pass "a job's words, stdout, stderr and end, each as it was" ||
     fail "the record of job $hello" "$(grep " $hello " "$WORK/rec")"
+[ "$(ctl output "$hello" stdout 2>/dev/null)" = hello ] &&
+    [ "$(ctl output "$hello" stderr 2>/dev/null)" = there ] &&
+    pass "output: a job's streams read back from the record, its owner's" ||
+    fail "output $hello" "$(ctl output "$hello" stdout 2>&1)"
 [ "$("$CTL" record "$R" "1.$hello" stdout)" = hello ] &&
     ! "$CTL" record "$R" "$hello" bogus > /dev/null 2>&1 &&
     pass "a job by run.job; a kind not a job's bytes refused" ||

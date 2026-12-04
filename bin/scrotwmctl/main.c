@@ -28,6 +28,11 @@
  *                                 run argv in the session: its stdout
  *                                 and stderr here, its status this
  *                                 program's
+ *   get <job> <path>              a file the job wrote, read where it
+ *                                 runs (cat there, a job of its own)
+ *   ls <job> [<path>]             the same for ls -la
+ *   output <job> <kind>           a job's bytes of kind, read back from
+ *                                 the record: files, a shape's writes
  *   stop <id>                     stop a job
  *   waiting                       each client that waits for approval:
  *                                 its id, pid and program
@@ -304,9 +309,10 @@ spawn_status(const struct bus_spawn_exit *e)
 }
 
 /*
- * spawn <session> [--stdin-file F] -- argv...: the words sent in
- * CTL_ARGs, then the CTL_SPAWN; once the job is given, its id on stderr,
- * its stdin from F ("-": ours) streamed to it as the compositor takes
+ * A job of argc words of argv in session, or, session NULL, in the
+ * session of job on: the words sent in CTL_ARGs, then the CTL_SPAWN;
+ * once the job is given, its id on stderr,
+ * its stdin from file ("-": ours) streamed to it as the compositor takes
  * it, and its stdout and stderr written to ours, until its end, whose
  * status is ours.  One poll for all of it: the socket is nonblocking, so
  * this program never waits to send while what the compositor sends
@@ -314,35 +320,18 @@ spawn_status(const struct bus_spawn_exit *e)
  * job.
  */
 static int
-cmd_spawn(const char *path, int argc, char *argv[])
+job_run(const char *path, const char *session, uint64_t on,
+    const char *file, int argc, char *argv[])
 {
 	struct bus_conn		 conn;
 	struct bus_msg		 msg;
 	struct pollfd		 pfd[2];
-	const char		*session, *file = NULL;
 	char			*words;
 	size_t			 len = 0, off = 0, w;
 	uint64_t		 id = 0;
 	ssize_t			 n;
 	int			 i, in = -1, rv, asked = 0;
 
-	if (argc < 1)
-		errx(1, "spawn: need <session> -- argv...");
-	session = argv[0];
-	argc--;
-	argv++;
-	if (argc >= 2 && strcmp(argv[0], "--stdin-file") == 0) {
-		file = argv[1];
-		argc -= 2;
-		argv += 2;
-	}
-	if (argc < 2 || strcmp(argv[0], "--") != 0)
-		errx(1, "spawn: need <session> [--stdin-file F] -- argv...");
-	argc--;
-	argv++;
-	if (strlen(session) == 0 || strlen(session) >= BUS_CTL_NAME_MAX)
-		errx(1, "spawn: a session name of 1 to %d bytes",
-		    BUS_CTL_NAME_MAX - 1);
 	for (i = 0; i < argc; i++)
 		if ((len += strlen(argv[i]) + 1) > BUS_SPAWN_ARGV_MAX)
 			errx(1, "spawn: the words pass %d bytes; give the "
@@ -375,8 +364,10 @@ cmd_spawn(const char *path, int argc, char *argv[])
 			} else {
 				msg.hdr.type = BUS_MSG_CTL_SPAWN;
 				msg.hdr.len = sizeof(msg.u.ctl_spawn);
-				memcpy(msg.u.ctl_spawn.session, session,
-				    strlen(session));
+				if (session != NULL)
+					memcpy(msg.u.ctl_spawn.session,
+					    session, strlen(session));
+				msg.u.ctl_spawn.job = on;
 				msg.u.ctl_spawn.argc = (uint64_t)argc;
 				msg.u.ctl_spawn.len = len;
 				msg.u.ctl_spawn.in = in >= 0;
@@ -446,6 +437,60 @@ cmd_spawn(const char *path, int argc, char *argv[])
 		if (rv == -1)
 			errx(1, "the compositor hung up, or broke its stream");
 	}
+}
+
+/* spawn <session> [--stdin-file F] -- argv...: job_run in session. */
+static int
+cmd_spawn(const char *path, int argc, char *argv[])
+{
+	const char	*session, *file = NULL;
+
+	if (argc < 1)
+		errx(1, "spawn: need <session> -- argv...");
+	session = argv[0];
+	argc--;
+	argv++;
+	if (argc >= 2 && strcmp(argv[0], "--stdin-file") == 0) {
+		file = argv[1];
+		argc -= 2;
+		argv += 2;
+	}
+	if (argc < 2 || strcmp(argv[0], "--") != 0)
+		errx(1, "spawn: need <session> [--stdin-file F] -- argv...");
+	argc--;
+	argv++;
+	if (strlen(session) == 0 || strlen(session) >= BUS_CTL_NAME_MAX)
+		errx(1, "spawn: a session name of 1 to %d bytes",
+		    BUS_CTL_NAME_MAX - 1);
+	return (job_run(path, session, 0, file, argc, argv));
+}
+
+/*
+ * get <job> <path>, ls <job> [<path>]: what job wrote, read where it
+ * runs, its shape's start too: cat or ls -la of path there, a job of its
+ * own (job_run), recorded as any.
+ */
+static int
+cmd_read(const char *path, const char *what, int argc, char *argv[])
+{
+	char		 cat[] = "cat", ls[] = "ls", la[] = "-la", dd[] = "--";
+	char		 dot[] = ".";
+	char		*get_words[] = { cat, dd, NULL, NULL };
+	char		*ls_words[] = { ls, la, dd, dot, NULL };
+	uint64_t	 on;
+
+	if (strcmp(what, "ls") == 0 ? argc < 1 || argc > 2 : argc != 2)
+		errx(1, "%s: need <job> %s", what,
+		    strcmp(what, "ls") == 0 ? "[<path>]" : "<path>");
+	if ((on = parse_u64(argv[0], "job")) == 0)
+		errx(1, "%s: no job 0", what);
+	if (strcmp(what, "ls") != 0) {
+		get_words[2] = argv[1];
+		return (job_run(path, NULL, on, NULL, 3, get_words));
+	}
+	if (argc == 2)
+		ls_words[3] = argv[1];
+	return (job_run(path, NULL, on, NULL, 4, ls_words));
 }
 
 /*
@@ -565,6 +610,48 @@ cmd_record(int argc, char *argv[])
 	return (bad);
 }
 
+/*
+ * output <job> <kind>: job's bytes of kind (words, stdin, stdout,
+ * stderr, files) from this run's record, read back by the compositor
+ * (CTL_READ), on stdout.  files is the tar of what a shape's start
+ * wrote, packed at its job's end.
+ */
+static int
+cmd_output(const char *path, int argc, char *argv[])
+{
+	struct bus_conn	conn;
+	struct bus_msg	msg;
+	uint64_t	job;
+
+	if (argc != 2)
+		errx(1, "output: need <job> <kind>");
+	if ((job = parse_u64(argv[0], "job")) == 0)
+		errx(1, "output: no job 0");
+	if (!jrec_kind_bytes(argv[1]))
+		errx(1, "output: %s: not words, stdin, stdout, stderr or files",
+		    argv[1]);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_CTL_READ;
+	msg.hdr.len = sizeof(msg.u.ctl_read);
+	msg.u.ctl_read.job = job;
+	(void)strlcpy(msg.u.ctl_read.kind, argv[1],
+	    sizeof(msg.u.ctl_read.kind));
+	ctl_connect(&conn, path);
+	if (bus_conn_send(&conn, &msg) != 0)
+		err(1, "send CTL_READ");
+	for (;;) {
+		ctl_recv(&conn, &msg);
+		if (msg.hdr.type == BUS_MSG_CTL_DONE)
+			return (ctl_done(&msg));
+		if (msg.hdr.type != BUS_MSG_CTL_OUT ||
+		    bus_msg_validate_spawn_out(&msg.u.ctl_out) != 0 ||
+		    msg.u.ctl_out.id != job)
+			errx(1, "a bad answer: %s",
+			    bus_msg_type_name(msg.hdr.type));
+		write_all(STDOUT_FILENO, msg.u.ctl_out.data, msg.u.ctl_out.n);
+	}
+}
+
 /* The usage: asked for (-h, --help, help), on stdout and 0; else 1. */
 static void __attribute__((__noreturn__))
 usage(int asked)
@@ -575,6 +662,9 @@ usage(int asked)
 	    "the compositor's control socket:\n"
 	    "  sessions\n"
 	    "  spawn <session> [--stdin-file F] -- argv...\n"
+	    "  get <job> <path>\n"
+	    "  ls <job> [<path>]\n"
+	    "  output <job> <kind>\n"
 	    "  stop <id>\n"
 	    "  waiting\n"
 	    "  approve <client>\n"
@@ -622,6 +712,10 @@ main(int argc, char *argv[])
 		return (cmd_sessions(sock_path));
 	if (strcmp(cmd, "spawn") == 0)
 		return (cmd_spawn(sock_path, argc, argv));
+	if (strcmp(cmd, "get") == 0 || strcmp(cmd, "ls") == 0)
+		return (cmd_read(sock_path, cmd, argc, argv));
+	if (strcmp(cmd, "output") == 0)
+		return (cmd_output(sock_path, argc, argv));
 	if (strcmp(cmd, "stop") == 0)
 		return (cmd_id(sock_path, BUS_MSG_CTL_STOP, "id", argc, argv));
 	if (strcmp(cmd, "waiting") == 0 && argc == 0)

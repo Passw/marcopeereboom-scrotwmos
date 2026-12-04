@@ -149,6 +149,8 @@ static const struct msg_info msg_table[] = {
 	    "CTL_REFUSE",	BUS_DIR_CTL_TO_SERVER },
 	{ BUS_MSG_CTL_ARG,		sizeof(struct bus_spawn_data),
 	    "CTL_ARG",		BUS_DIR_CTL_TO_SERVER },
+	{ BUS_MSG_CTL_READ,		sizeof(struct bus_ctl_read),
+	    "CTL_READ",		BUS_DIR_CTL_TO_SERVER },
 	{ BUS_MSG_NET_PORT_ADD,		sizeof(struct bus_net_port_add),
 	    "NET_PORT_ADD",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_PORT_DEL,		sizeof(struct bus_net_port_del),
@@ -480,10 +482,26 @@ bus_msg_validate_ctl_session(const struct bus_ctl_session *cs)
 int
 bus_msg_validate_ctl_spawn(const struct bus_ctl_spawn *cs)
 {
-	if (cs == NULL || ctl_string(cs->session, sizeof(cs->session)) != 0)
+	size_t	i;
+
+	if (cs == NULL)
 		return (-1);
+	if (cs->job == 0 && ctl_string(cs->session, sizeof(cs->session)) != 0)
+		return (-1);
+	for (i = 0; cs->job != 0 && i < sizeof(cs->session); i++)
+		if (cs->session[i] != '\0')
+			return (-1);
 	if (cs->len < 1 || cs->len > BUS_SPAWN_ARGV_MAX || cs->argc < 1 ||
 	    cs->argc > cs->len || cs->in > 1)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_ctl_read(const struct bus_ctl_read *cr)
+{
+	if (cr == NULL || cr->job == 0 ||
+	    ctl_string(cr->kind, sizeof(cr->kind)) != 0)
 		return (-1);
 	return (0);
 }

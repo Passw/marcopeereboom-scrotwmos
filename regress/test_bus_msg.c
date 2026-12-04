@@ -2610,6 +2610,7 @@ test_ctl_records(void)
 {
 	struct bus_ctl_session	cs;
 	struct bus_ctl_spawn	sp;
+	struct bus_ctl_read	cr;
 	struct bus_ctl_done	cd;
 	struct bus_ctl_wait	cw;
 	char			 cmd[BUS_SPAWN_CMD_MAX], big[300];
@@ -2678,6 +2679,25 @@ test_ctl_records(void)
 	    "ctl spawn: no session refused");
 	tally_check(bus_msg_validate_ctl_spawn(NULL) == -1,
 	    "ctl spawn: NULL");
+	sp.job = 4;
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == 0,
+	    "ctl spawn: in job 4's session, no session named");
+	strlcpy(sp.session, "dev-a", sizeof(sp.session));
+	tally_check(bus_msg_validate_ctl_spawn(&sp) == -1,
+	    "ctl spawn: a job and a session refused");
+	sp.job = 0;
+
+	memset(&cr, 0, sizeof(cr));
+	tally_check(bus_msg_validate_ctl_read(NULL) == -1, "ctl read: NULL");
+	cr.job = 3;
+	tally_check(bus_msg_validate_ctl_read(&cr) == -1,
+	    "ctl read: no kind refused");
+	strlcpy(cr.kind, "files", sizeof(cr.kind));
+	tally_check(bus_msg_validate_ctl_read(&cr) == 0,
+	    "ctl read: job 3's files");
+	cr.job = 0;
+	tally_check(bus_msg_validate_ctl_read(&cr) == -1,
+	    "ctl read: job 0 refused");
 
 	tally_check(bus_spawn_words("agent\0-p\0it's\0", 14, 3) == 0,
 	    "spawn words: three");
@@ -2771,7 +2791,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(517);
+	tally_plan(523);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

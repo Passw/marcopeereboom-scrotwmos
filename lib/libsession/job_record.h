@@ -61,9 +61,14 @@
 #define JREC_STDERR	"stderr"
 #define JREC_STOP	"stop"		/* a stop, and who asked */
 #define JREC_EXIT	"exit"		/* its end: status and flags */
+#define JREC_FILES	"files"		/* its shape's start's writes, tar */
+#define JREC_READ	"read"		/* a client read the record back */
 #define JREC_KIND_MAX	8		/* the longest, and its NUL */
+/* A header line's longest: seq, time, job, kind, len, hash, spaces. */
+#define JREC_LINE_MAX	(20 + 1 + 20 + 1 + 9 + 1 + 20 + 1 + JREC_KIND_MAX + \
+			    20 + 1 + SHA256_HEX + 1)
 
-/* Whether kind's data is a job's bytes (words, stdin, out, err): 1, 0. */
+/* Whether kind's data is a job's bytes (words, stdin, out, err, files). */
 int	jrec_kind_bytes(const char *kind);
 
 /* The writer: its file, the run's next seq, the last entry's hash. */
@@ -71,6 +76,7 @@ struct jrec {
 	int		fd;
 	uint64_t	seq;
 	uint8_t		prev[SHA256_LEN];
+	off_t		run;		/* where this run's open starts */
 };
 
 /*
@@ -110,7 +116,7 @@ struct jrec_reader {
 	uint8_t		prev[SHA256_LEN];
 	uint8_t		*buf;
 	size_t		bufsz;
-	char		line[256];
+	char		line[JREC_LINE_MAX];
 	off_t		line_off;
 	int		held;
 };
@@ -124,6 +130,12 @@ struct jrec_reader {
  * jrec_reader_free frees it.
  */
 int	jrec_read(struct jrec_reader *r, struct jrec_entry *e);
+/*
+ * The header line at the start of buf's n bytes parsed into e (not its
+ * data): the line's length, its newline in, or -1 when buf holds no
+ * whole header line.  For a reader of its own, at its own offsets.
+ */
+ssize_t	jrec_head(const char *buf, size_t n, struct jrec_entry *e);
 int	jrec_skip(struct jrec_reader *r);
 void	jrec_reader_free(struct jrec_reader *r);
 

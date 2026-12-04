@@ -44,9 +44,10 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
 # throttled write; vm_clip 5, the VM's clipboard; vm_disposable 6, a
-# disposable of vm1; vm_shape_job 5, a shape started for a job, and one
-# its session_timeout ends.
-PLAN=147
+# disposable of vm1; vm_shape_job 8, a shape started for a job, what it
+# wrote read while it runs and packed at its end, its network the
+# host's cap of its own, and one its session_timeout ends.
+PLAN=150
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -287,6 +288,15 @@ session_kernel[jbt]	= $BLOBFILE
 session_disk[jbt]	= $DISK3
 session_jobs[jbt]	= 1
 session_timeout[jbt]	= 5
+# The same with session_net guest (vm_shape_job): a job's, the host's
+# cap, so its own: a NIC.
+session_class[jbn]	= disposable
+session_isolation[jbn]	= vm
+session_daemon[jbn]	= $VMM
+session_kernel[jbn]	= $BLOBFILE
+session_disk[jbn]	= $DISK3
+session_jobs[jbn]	= 1
+session_net[jbn]	= guest
 workspace_session[6]	= vm2
 workspace_session[2]	= vm1
 workspace_session[3]	= vm1
@@ -781,7 +791,7 @@ vm_disposable() {
 	    "$SERIAL"; then
 		pass "the disposable's root is read-only, its writes in memory ($_leg)"
 	else
-		grep -E 'dsp-1' "$SERIAL" | tail -4 | sed 's/^/    /'
+		grep -E 'guest-std dsp-1' "$SERIAL" | tail -8 | sed 's/^/    /'
 		fail "the disposable's root not read-only ($_leg)"
 	fi
 	_pid=$(sed -n 's/^.*session dsp-1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
@@ -852,6 +862,63 @@ vm_shape_job() {
 	else
 		fail "the record has no job of jb ($_leg)"
 	fi
+	# What a job in a shape wrote: read with get while it runs; at its
+	# end, packed, a tar, read back with output.
+	( while :; do
+		XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" waiting 2>/dev/null |
+		    while read -r _id _; do
+			XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" approve "$_id" \
+			    > /dev/null 2>&1
+		done
+		sleep 0.2
+	done ) &
+	_ap=$!
+	XDG_RUNTIME_DIR="$WORKDIR" timeout 300 "$_ctl" spawn jb -- \
+	    sh -c 'echo made > art; sleep 20' > /dev/null \
+	    2> "$WORKDIR/jba.err" &
+	_bg=$!
+	_n=0
+	while [ $_n -lt 600 ] && ! grep -q "^job " "$WORKDIR/jba.err"; do
+		sleep 0.2
+		_n=$((_n + 1))
+	done
+	_id=$(sed -n 's/^job //p' "$WORKDIR/jba.err")
+	_got=""
+	_n=0
+	while [ $_n -lt 100 ] && [ "$_got" != made ]; do
+		_got=$(XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" get "$_id" art \
+		    2>/dev/null)
+		sleep 0.2
+		_n=$((_n + 1))
+	done
+	if [ "$_got" = made ]; then
+		pass "get: what a job in a shape wrote, while it runs ($_leg)"
+	else
+		fail "get of job $_id in its shape: '$_got' ($_leg)"
+	fi
+	wait "$_bg"
+	if XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" output "$_id" files \
+	    2>/dev/null | tar tf - 2>/dev/null | grep -q "/art\$"; then
+		pass "its shape's writes packed at its end, read back ($_leg)"
+	else
+		fail "no pack of job $_id's writes ($_leg)"
+	fi
+	# A job's shape gets its own session_net, the host's cap being
+	# all: the compositor asks the monitor guest for jbn's start, none
+	# for jb's.  (Whether a NIC follows is the monitor's.)
+	XDG_RUNTIME_DIR="$WORKDIR" timeout 300 "$_ctl" spawn jbn -- true \
+	    > /dev/null 2>&1
+	if grep -qE "session jbn-[0-9]+: launching \(driver=[a-z]+\), reach guest\$" \
+	    "$LOG" && grep -qE "session jb-[0-9]+: launching \(driver=[a-z]+\), reach none\$" \
+	    "$LOG"; then
+		pass "a job's shape: its session_net, the host's cap ($_leg)"
+	else
+		grep -E "session jbn?-[0-9]+: launching" "$LOG" | tail -3 |
+		    sed 's/^/    /'
+		fail "a job's shape's reach not its own ($_leg)"
+	fi
+	kill "$_ap" 2>/dev/null
+	wait "$_ap" 2>/dev/null
 	# A job past its shape's session_timeout: TERM, its end TIMEOUT,
 	# scrotwmctl's 124, the start gone.  The boot counts in the 5 s.
 	( while :; do

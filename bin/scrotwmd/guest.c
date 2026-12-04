@@ -126,6 +126,7 @@
 #define DISK_MNT	"/mnt"
 #define DISK_LOWER	"/lower"	/* a read-only disk, under the overlay */
 #define DISK_UPPER	"/upper"	/* the tmpfs over it */
+#define DISK_WRITES	"/.writes"	/* the tmpfs's writes, read-only */
 #define DISK_COUNT	"/swm-boot"	/* on the root, once the disk is it */
 #define ROOT_OSRELEASE	"/etc/os-release"
 #define DISK_TRIES	50	/* x 100ms */
@@ -603,6 +604,22 @@ root_mount(void)
 		(void)umount(DISK_LOWER);
 		return (-1);
 	}
+	/*
+	 * What the userland wrote, read-only in the root it gets: the job
+	 * at a disposable's end packs it (scrotwmctl(1)).  Without it the
+	 * guest runs all the same; the pack then says it found nothing.
+	 */
+	if ((mkdir(DISK_MNT DISK_WRITES, 0755) != 0 && errno != EEXIST) ||
+	    mount(DISK_UPPER "/u", DISK_MNT DISK_WRITES, NULL, MS_BIND,
+	    NULL) != 0)
+		say_err("root: the writes not shown at " DISK_WRITES, errno);
+	else if (mount(NULL, DISK_MNT DISK_WRITES, NULL, MS_REMOUNT |
+	    MS_BIND | MS_RDONLY | MS_NODEV | MS_NOSUID, NULL) != 0) {
+		/* Never a writable way into the upper layer. */
+		say_err("root: the writes not read-only at " DISK_WRITES,
+		    errno);
+		(void)umount(DISK_MNT DISK_WRITES);
+	}
 	guest_say("root read-only, writes in memory\n");
 	return (0);
 }
@@ -611,6 +628,7 @@ root_mount(void)
 static void
 root_unmount(void)
 {
+	(void)umount(DISK_MNT DISK_WRITES);
 	(void)umount(DISK_MNT);
 	(void)umount(DISK_UPPER);
 	(void)umount(DISK_LOWER);

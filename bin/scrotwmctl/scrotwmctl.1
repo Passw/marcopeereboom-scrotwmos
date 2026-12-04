@@ -32,6 +32,19 @@
 .Op Ar argument ...
 .Nm scrotwmctl
 .Op Fl s Ar socket
+.Cm get
+.Ar job path
+.Nm scrotwmctl
+.Op Fl s Ar socket
+.Cm ls
+.Ar job
+.Op Ar path
+.Nm scrotwmctl
+.Op Fl s Ar socket
+.Cm output
+.Ar job kind
+.Nm scrotwmctl
+.Op Fl s Ar socket
 .Cm stop
 .Ar id
 .Nm scrotwmctl
@@ -153,6 +166,41 @@ When
 .Nm
 ends before the job does, interrupted or killed, the compositor stops
 the job.
+.It Cm get Ar job path
+Write the file
+.Ar path ,
+as
+.Ar job
+sees it, on standard output: a job of its own,
+.Ic cat ,
+in the session
+.Ar job
+runs in, a shape's start too, while it runs.
+Its own end ends nothing else.
+.It Cm ls Ar job Op Ar path
+The same with
+.Ic ls Fl la ,
+of
+.Ar path ,
+or of the directory a new job starts in, its home.
+.It Cm output Ar job kind
+Write
+.Ar job Ns 's
+bytes of
+.Ar kind ,
+.Cm words ,
+.Cm stdin ,
+.Cm stdout ,
+.Cm stderr
+or
+.Cm files ,
+from the job record of the compositor's run, on standard output: the
+compositor reads them back, so the record, root's, needs no reader of
+the user's.
+The read is recorded.
+.Cm files
+is a tar of what a shape's start wrote, packed when its job ended, by a
+job of its own in the start, which then ends.
 .It Cm stop Ar id
 Stop job
 .Ar id :

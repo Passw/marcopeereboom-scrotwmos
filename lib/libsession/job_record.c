@@ -30,10 +30,6 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The header line's longest: seq, time, job, kind, len, hash, spaces. */
-#define JREC_LINE_MAX	(20 + 1 + 20 + 1 + 9 + 1 + 20 + 1 + JREC_KIND_MAX + \
-			    20 + 1 + SHA256_HEX + 1)
-
 /* An entry's hash: the one before, its line up to the hash, its data. */
 static void
 jrec_hash(const uint8_t prev[SHA256_LEN], const char *line, size_t n,
@@ -53,7 +49,7 @@ jrec_kind_bytes(const char *kind)
 {
 	return (strcmp(kind, JREC_WORDS) == 0 ||
 	    strcmp(kind, JREC_STDIN) == 0 || strcmp(kind, JREC_STDOUT) == 0 ||
-	    strcmp(kind, JREC_STDERR) == 0);
+	    strcmp(kind, JREC_STDERR) == 0 || strcmp(kind, JREC_FILES) == 0);
 }
 
 /* jrec_vputf's, for the open entry. */
@@ -113,6 +109,7 @@ jrec_open(struct jrec *r, const char *path, const char *what)
 	}
 	if (end > 0 && c != '\n')
 		end++;
+	r->run = end;
 	return (jrec_putf(r, 0, JREC_OPEN, "at %lld pid %d %s",
 	    (long long)end, (int)getpid(), what));
 }
@@ -301,6 +298,21 @@ jrec_read(struct jrec_reader *r, struct jrec_entry *e)
 	memcpy(r->prev, h, sizeof(r->prev));
 	r->seq = e->seq;
 	return (1);
+}
+
+ssize_t
+jrec_head(const char *buf, size_t n, struct jrec_entry *e)
+{
+	char	 line[JREC_LINE_MAX];
+	char	*nl;
+	size_t	 len;
+
+	if ((nl = memchr(buf, '\n', n)) == NULL ||
+	    (len = (size_t)(nl - buf) + 1) >= sizeof(line))
+		return (-1);
+	memcpy(line, buf, len);
+	line[len] = '\0';
+	return (jrec_header(line, e) == 0 ? -1 : (ssize_t)len);
 }
 
 int

@@ -83,6 +83,16 @@
 #define CTL_JOBS_MAX		16		/* a client's at once */
 #define CTL_BURST		64		/* requests a wakeup */
 #define CTL_KILL_MS		5000		/* TERM, then KILL, an orphan */
+#define CTL_READ_BURST		256		/* record entries a wakeup */
+/*
+ * A shape's start's end: what it wrote, packed (bin/scrotwmd/guest.c),
+ * sparse files as such (-S): what it holds is the start's memory's.
+ */
+#define CTL_PACK_ARGC		6
+static const char		 ctl_pack_words[] =
+    "tar\0-C\0/.writes\0-Scf\0-\0.";
+_Static_assert(BUS_CTL_READ_KIND_MAX == JREC_KIND_MAX,
+    "a CTL_READ's kind is a record's");
 #define CTL_MARK_MAX		24		/* the bar's "jobs N" */
 
 struct ctl_client;
@@ -91,6 +101,8 @@ struct ctl_job {
 	uint64_t		 id;
 	struct bus_session	*bs;		/* NULL: its session gone */
 	struct ctl_client	*cl;		/* NULL: its client gone */
+	bool			 owns_bs;	/* bs was started for it */
+	uint64_t		 files_of;	/* packs that job's start */
 
 	/*
 	 * Its words, argc of them, sent to the session from words_off on,
@@ -142,6 +154,12 @@ struct ctl_client {
 	struct bus_msg		 held;		/* the request that waits */
 	char			*words;		/* CTL_ARGs, for its SPAWN */
 	size_t			 words_len;
+	/* A CTL_READ of the record: at rd_off, rd_left of a match's data. */
+	bool			 rd;
+	uint64_t		 rd_job;
+	char			 rd_kind[BUS_CTL_READ_KIND_MAX];
+	off_t			 rd_off;
+	size_t			 rd_left;
 	struct wl_event_source	*source;
 	uint32_t		 mask;
 	int			 njobs;
@@ -167,6 +185,9 @@ static bool			 ctl_rec_broken;
 static void	ctl_client_flush(struct ctl_client *);
 static void	ctl_timer_arm(void);
 static void	ctl_client_watch(struct ctl_client *);
+static void	ctl_read_pump(struct ctl_client *);
+static void	ctl_job_pack(struct ctl_job *);
+static bool	ctl_job_timed(const struct ctl_job *);
 static void	ctl_shown(void);
 static int	ctl_job_request(struct ctl_client *, const struct bus_msg *);
 
@@ -416,19 +437,71 @@ ctl_job_stop(struct ctl_job *job, const char *why)
 }
 
 /*
+ * The pack of job of's start, at its end: what the VM wrote (the
+ * guest's /.writes, read-only) as a tar on stdout, a job of no client's
+ * in the same start.  Its stdout is recorded as of's JREC_FILES; it owns
+ * the start now, and ends it at its own end.  One that cannot be made
+ * ends the start at once.
+ */
+static void
+ctl_job_pack(struct ctl_job *of)
+{
+	struct ctl_job		*job;
+	struct bus_session	*bs = of->bs;
+
+	of->owns_bs = false;
+	if ((job = calloc(1, sizeof(*job))) == NULL ||
+	    (job->words = malloc(sizeof(ctl_pack_words))) == NULL) {
+		free(job);
+		session_bus_dispose_end(bs, "its job ended, no pack");
+		return;
+	}
+	job->id = ctl_next_id++;
+	if (ctl_rec_putf(job->id, JREC_JOB, "pack of job %llu as %s argc %d",
+	    (unsigned long long)of->id, bus_session_name(bs),
+	    CTL_PACK_ARGC) != 0 || ctl_rec_put(job->id, JREC_WORDS,
+	    ctl_pack_words, sizeof(ctl_pack_words)) != 0) {
+		free(job->words);
+		free(job);
+		session_bus_dispose_end(bs, "its job ended, no pack");
+		return;
+	}
+	memcpy(job->words, ctl_pack_words, sizeof(ctl_pack_words));
+	job->words_len = sizeof(ctl_pack_words);
+	job->argc = CTL_PACK_ARGC;
+	job->bs = bs;
+	job->owns_bs = true;
+	job->files_of = of->id;
+	job->in_end = true;
+	warnx("ctl: job %llu packs what job %llu's %s wrote",
+	    (unsigned long long)job->id, (unsigned long long)of->id,
+	    bus_session_name(bs));
+	wl_list_insert(ctl_jobs.prev, &job->link);
+	(void)ctl_job_push(job);
+}
+
+/*
  * The job is over: freed, or its client told once its output is sent,
  * when its socket is writable (ctl_client_flush).
  */
 static void
 ctl_job_over(struct ctl_job *job, const struct bus_spawn_exit *e)
 {
-	/* A disposable started for it ends with it. */
-	if (job->bs != NULL)
-		session_bus_dispose_end(job->bs, "its job ended");
 	job->exited = true;
 	job->exit = *e;
 	if (job->timed_out)
 		job->exit.flags |= BUS_SPAWN_TIMEOUT;
+	/*
+	 * A disposable started for it ends with it, not with a get of it:
+	 * once its writes are packed, when it ran; else now.
+	 */
+	if (job->owns_bs && job->bs != NULL) {
+		if (job->files_of == 0 && !(job->exit.flags &
+		    (BUS_SPAWN_REFUSED | BUS_SPAWN_LOST)))
+			ctl_job_pack(job);
+		else
+			session_bus_dispose_end(job->bs, "its job ended");
+	}
 	(void)ctl_rec_putf(job->id, JREC_EXIT, "status 0x%llx flags "
 	    "0x%llx%s%s%s", (unsigned long long)job->exit.status,
 	    (unsigned long long)job->exit.flags,
@@ -461,6 +534,18 @@ ctl_job_orphan(struct ctl_job *job)
 }
 
 /*
+ * Whether the timer times job's stop: an orphan (its client left), or a
+ * pack, which has none, once stopped; any job once the record is
+ * broken; one its shape's session_timeout ended.
+ */
+static bool
+ctl_job_timed(const struct ctl_job *job)
+{
+	return ((job->cl == NULL && (job->files_of == 0 || job->stops > 0)) ||
+	    ctl_rec_broken || job->timed_out);
+}
+
+/*
  * The timer at the soonest orphan's KILL: CTL_KILL_MS after its TERM.
  * Each orphan has its own; none is pushed back by another's.  Once the
  * record is broken, every job is timed so: its TERM now, its KILL after;
@@ -475,8 +560,7 @@ ctl_timer_arm(void)
 	if (ctl_timer == NULL)
 		return;
 	wl_list_for_each(job, &ctl_jobs, link) {
-		if ((job->cl != NULL && !ctl_rec_broken && !job->timed_out) ||
-		    job->exited || job->stops >= 2)
+		if (!ctl_job_timed(job) || job->exited || job->stops >= 2)
 			continue;
 		at = job->stops == 0 ? now : job->term_ms + CTL_KILL_MS;
 		if (due == 0 || at < due)
@@ -495,8 +579,7 @@ ctl_timer_fired(void *data)
 
 	(void)data;
 	wl_list_for_each_safe(job, tmp, &ctl_jobs, link) {
-		if ((job->cl != NULL && !ctl_rec_broken && !job->timed_out) ||
-		    job->exited)
+		if (!ctl_job_timed(job) || job->exited)
 			continue;
 		if (job->stops == 0)
 			ctl_job_stop(job, "the job record cannot be written");
@@ -641,6 +724,8 @@ ctl_client_watch(struct ctl_client *cl)
 
 	if (!cl->waits && !ctl_client_full(cl))
 		mask |= WL_EVENT_READABLE;
+	if (cl->rd)
+		mask |= WL_EVENT_WRITABLE;
 	if (bus_conn_queued(&cl->conn) > 0)
 		mask |= WL_EVENT_WRITABLE;
 	wl_list_for_each(job, &ctl_jobs, link) {
@@ -705,7 +790,107 @@ ctl_client_flush(struct ctl_client *cl)
 		if (ctl_send(cl, &msg) == 0)
 			ctl_job_free(job);
 	}
+	ctl_read_pump(cl);
 	ctl_client_watch(cl);
+}
+
+/* A CTL_READ's end: its DONE, when there is room for it. */
+static void
+ctl_read_end(struct ctl_client *cl, uint64_t code, const char *why)
+{
+	if (!bus_conn_room(&cl->conn, sizeof(struct bus_ctl_done)))
+		return;
+	cl->rd = false;
+	(void)ctl_done(cl, code, "%s", why);
+}
+
+/*
+ * A CTL_READ's bytes, while the client's queue has room: the record at
+ * the client's offset, an entry at a time, CTL_READ_BURST of them a call
+ * so the loop stays the screen's; the job's entries of the kind sent as
+ * CTL_OUTs, the rest skipped.  At the record's end, as far as it is
+ * written now, DONE.
+ */
+static void
+ctl_read_pump(struct ctl_client *cl)
+{
+	struct jrec_entry	 e;
+	struct bus_msg		 msg;
+	char			 head[JREC_LINE_MAX];
+	ssize_t			 n, hl;
+	int			 k;
+
+	for (k = 0; cl->rd && k < CTL_READ_BURST; k++) {
+		if (cl->rd_left > 0) {
+			if (!bus_conn_room(&cl->conn, sizeof(msg.u.ctl_out)))
+				return;
+			memset(&msg, 0, sizeof(msg));
+			msg.hdr.type = BUS_MSG_CTL_OUT;
+			msg.hdr.len = sizeof(msg.u.ctl_out);
+			msg.u.ctl_out.id = cl->rd_job;
+			msg.u.ctl_out.fd = STDOUT_FILENO;
+			n = pread(ctl_rec.fd, msg.u.ctl_out.data,
+			    cl->rd_left < BUS_SPAWN_CHUNK ? cl->rd_left :
+			    BUS_SPAWN_CHUNK, cl->rd_off);
+			if (n <= 0) {
+				ctl_read_end(cl, BUS_CTL_EREFUSED, "the record "
+				    "would not read");
+				return;
+			}
+			msg.u.ctl_out.n = (uint64_t)n;
+			if (ctl_send(cl, &msg) != 0)
+				return;
+			cl->rd_off += n;
+			if ((cl->rd_left -= (size_t)n) == 0)
+				cl->rd_off++;	/* the entry's newline */
+			continue;
+		}
+		if ((n = pread(ctl_rec.fd, head, sizeof(head),
+		    cl->rd_off)) <= 0) {
+			if (n == 0)
+				ctl_read_end(cl, BUS_CTL_OK, "ok");
+			else
+				ctl_read_end(cl, BUS_CTL_EREFUSED, "the "
+				    "record would not read");
+			return;
+		}
+		if ((hl = jrec_head(head, (size_t)n, &e)) < 0) {
+			ctl_read_end(cl, BUS_CTL_EREFUSED, "the record is "
+			    "malformed");
+			return;
+		}
+		cl->rd_off += hl;
+		if (e.job == cl->rd_job && strcmp(e.kind, cl->rd_kind) == 0 &&
+		    e.len > 0)
+			cl->rd_left = e.len;
+		else
+			cl->rd_off += (off_t)e.len + 1;
+	}
+}
+
+/*
+ * CTL_READ: the bytes of a job's entries of a kind in this run's record,
+ * read back (ctl_read_pump), the read recorded.
+ */
+static int
+ctl_read(struct ctl_client *cl, const struct bus_ctl_read *cr)
+{
+	if (bus_msg_validate_ctl_read(cr) != 0 || !jrec_kind_bytes(cr->kind))
+		return (ctl_done(cl, BUS_CTL_EBAD, "a read that cannot be"));
+	if (cl->rd)
+		return (ctl_done(cl, BUS_CTL_EREFUSED, "one read at a time"));
+	if (ctl_rec_putf(0, JREC_READ, "client %llu pid %d exe %s job %llu "
+	    "%s", (unsigned long long)cl->id, (int)cl->pid, cl->exe,
+	    (unsigned long long)cr->job, cr->kind) != 0)
+		return (ctl_done(cl, BUS_CTL_EREFUSED, "the job record cannot "
+		    "be written"));
+	cl->rd = true;
+	cl->rd_job = cr->job;
+	(void)strlcpy(cl->rd_kind, cr->kind, sizeof(cl->rd_kind));
+	cl->rd_off = ctl_rec.run;
+	cl->rd_left = 0;
+	ctl_client_watch(cl);
+	return (0);
 }
 
 /* Whether session ss takes jobs: one the config names, never the host. */
@@ -767,16 +952,19 @@ ctl_arg(struct ctl_client *cl, const struct bus_spawn_data *d)
  * session the config names alone, never the host: a job runs where its
  * output is the session's to send.  A shape (session_class disposable)
  * is started for the job alone, a disposable of its own with no window
- * and no owner (session_bus_dispose), and ends with it.  The job goes to
+ * and no owner (session_bus_dispose), and ends with it.  A spawn that
+ * names a job runs in that job's session, a shape's start too, and
+ * ends nothing but itself: scrotwmctl get and ls.  The job goes to
  * the session as its bus has room (ctl_job_push), once it is up.
  */
 static int
 ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 {
-	struct swm_session	*ss;
+	struct swm_session	*ss = NULL;
 	struct bus_session	*bs;
-	struct ctl_job		*job;
+	struct ctl_job		*job, *on = NULL;
 	struct bus_msg		 msg;
+	char			 where[BUS_CTL_NAME_MAX + 16];
 	char			*words = cl->words;
 	size_t			 len = cl->words_len;
 
@@ -798,30 +986,51 @@ ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 		return (ctl_done(cl, BUS_CTL_EREFUSED, "%d jobs run already",
 		    CTL_JOBS_MAX));
 	}
-	ss = session_lookup(&wscr.base, cs->session);
-	if (ss == NULL || !ctl_takes(ss)) {
-		free(words);
-		return (ctl_done(cl, BUS_CTL_ENOSESSION, "no session %s",
-		    cs->session));
+	if (cs->job != 0) {
+		/* In the session of a job that runs: a get or ls of it. */
+		if ((on = ctl_job_find(cs->job)) == NULL || on->exited ||
+		    on->bs == NULL) {
+			free(words);
+			return (ctl_done(cl, BUS_CTL_ENOJOB, "no job %llu runs",
+			    (unsigned long long)cs->job));
+		}
+		(void)snprintf(where, sizeof(where), "job %llu",
+		    (unsigned long long)cs->job);
+	} else {
+		ss = session_lookup(&wscr.base, cs->session);
+		if (ss == NULL || !ctl_takes(ss)) {
+			free(words);
+			return (ctl_done(cl, BUS_CTL_ENOSESSION, "no session "
+			    "%s", cs->session));
+		}
+		(void)snprintf(where, sizeof(where), "session %s", ss->name);
 	}
 	if ((job = calloc(1, sizeof(*job))) == NULL) {
 		free(words);
 		return (ctl_done(cl, BUS_CTL_EREFUSED, "no memory"));
 	}
-	if ((bs = ss->sclass == SWM_SESSION_CLASS_DISPOSABLE ?
-	    session_bus_dispose(ss, NULL) : session_spawn_bus(ss)) == NULL) {
+	if (on != NULL)
+		bs = on->bs;
+	else if (ss->sclass == SWM_SESSION_CLASS_DISPOSABLE) {
+		bs = session_bus_dispose(ss, NULL);
+		job->owns_bs = true;
+	} else
+		bs = session_spawn_bus(ss);
+	if (bs == NULL) {
 		free(job);
 		free(words);
-		return (ctl_done(cl, BUS_CTL_ENOSESSION, "session %s has no "
-		    "daemon, or did not start", ss->name));
+		return (ctl_done(cl, BUS_CTL_ENOSESSION, "%s has no daemon, or "
+		    "did not start", where));
 	}
 	job->id = ctl_next_id++;
 	if (ctl_rec_putf(job->id, JREC_JOB, "client %llu pid %d exe %s "
-	    "session %s as %s argc %llu", (unsigned long long)cl->id,
-	    (int)cl->pid, cl->exe, ss->name, bus_session_name(bs),
+	    "%s as %s argc %llu", (unsigned long long)cl->id, (int)cl->pid,
+	    cl->exe, where, bus_session_name(bs),
 	    (unsigned long long)cs->argc) != 0 ||
 	    ctl_rec_put(job->id, JREC_WORDS, words, len) != 0) {
-		session_bus_dispose_end(bs, "its job was not recorded");
+		if (job->owns_bs)
+			session_bus_dispose_end(bs, "its job was not "
+			    "recorded");
 		free(job);
 		free(words);
 		return (ctl_done(cl, BUS_CTL_EREFUSED, "the job record cannot "
@@ -1021,6 +1230,8 @@ ctl_job_request(struct ctl_client *cl, const struct bus_msg *msg)
 		return (ctl_spawn(cl, &msg->u.ctl_spawn));
 	case BUS_MSG_CTL_ARG:
 		return (ctl_arg(cl, &msg->u.ctl_arg));
+	case BUS_MSG_CTL_READ:
+		return (ctl_read(cl, &msg->u.ctl_read));
 	case BUS_MSG_CTL_IN:
 		return (ctl_in(cl, &msg->u.ctl_in));
 	case BUS_MSG_CTL_STOP:
@@ -1295,9 +1506,14 @@ ctl_session_msg(struct bus_session *bs, const struct bus_msg *msg)
 		    bus_session_name(bs), (unsigned long long)id);
 		return (-1);
 	}
-	/* Recorded as it came; what is not, or whose client left, dropped. */
-	if (ctl_rec_put(id, d->fd == STDOUT_FILENO ? JREC_STDOUT :
-	    JREC_STDERR, d->data, d->n) != 0 || job->cl == NULL) {
+	/*
+	 * Recorded as it came, a pack's stdout as its job's files; what is
+	 * not, or whose client left, or a pack's, dropped.
+	 */
+	if ((job->files_of != 0 && d->fd == STDOUT_FILENO ?
+	    ctl_rec_put(job->files_of, JREC_FILES, d->data, d->n) :
+	    ctl_rec_put(id, d->fd == STDOUT_FILENO ? JREC_STDOUT :
+	    JREC_STDERR, d->data, d->n)) != 0 || job->cl == NULL) {
 		job->out_taken += d->n;
 		(void)ctl_job_push(job);
 		return (0);

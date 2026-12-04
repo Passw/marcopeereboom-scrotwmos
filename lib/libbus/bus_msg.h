@@ -285,6 +285,7 @@
 #define BUS_MSG_CTL_APPROVE	0x090b	/* client -> compositor */
 #define BUS_MSG_CTL_REFUSE	0x090c	/* client -> compositor */
 #define BUS_MSG_CTL_ARG		0x090d	/* client -> compositor */
+#define BUS_MSG_CTL_READ	0x090e	/* client -> compositor */
 
 /*
  * The net VM's ports -- between the compositor and the net VM's agent
@@ -907,13 +908,29 @@ struct bus_ctl_session {
 /*
  * BUS_MSG_CTL_SPAWN -- a program for a session: argc words, len bytes,
  * in the CTL_ARGs before it (as SPAWN_JOB); in 1 when CTL_IN follows the
- * CTL_JOB, 0 for none.
+ * CTL_JOB, 0 for none.  With job not 0, the session is that job's, one
+ * started for it too (a shape's), and session is all zeros: scrotwmctl
+ * get and ls read what a job wrote, from where it runs.
  */
 struct bus_ctl_spawn {
 	char		session[BUS_CTL_NAME_MAX];
 	uint64_t	argc;
 	uint64_t	len;
 	uint64_t	in;	/* 1: CTL_IN follows */
+	uint64_t	job;	/* 0: by session */
+};
+
+/*
+ * BUS_MSG_CTL_READ -- the bytes of job's entries of kind in the job
+ * record, this run's (job_record.h: words, stdin, stdout, stderr,
+ * files), read back by the compositor: answered by CTL_OUTs of id job,
+ * fd 1, then CTL_DONE.  The record is root's; this is how its owner's
+ * programs read it.
+ */
+#define BUS_CTL_READ_KIND_MAX	8	/* job_record.h's JREC_KIND_MAX */
+struct bus_ctl_read {
+	uint64_t	job;
+	char		kind[BUS_CTL_READ_KIND_MAX];
 };
 
 /*
@@ -1279,6 +1296,7 @@ struct bus_msg {
 		struct bus_ctl_session		ctl_session;
 		struct bus_ctl_spawn		ctl_spawn;
 		struct bus_spawn_data		ctl_arg;
+		struct bus_ctl_read		ctl_read;
 		struct bus_spawn_data		ctl_in;
 		struct bus_spawn_data		ctl_out;
 		struct bus_spawn_id		ctl_stop;
@@ -1320,7 +1338,8 @@ _Static_assert(sizeof(struct bus_spawn) == 8 + BUS_SPAWN_CMD_MAX &&
     sizeof(struct bus_spawn_taken) == 2 * 8 &&
     sizeof(struct bus_spawn_exit) == 3 * 8 &&
     sizeof(struct bus_ctl_session) == BUS_CTL_NAME_MAX + 2 * 8 &&
-    sizeof(struct bus_ctl_spawn) == BUS_CTL_NAME_MAX + 3 * 8 &&
+    sizeof(struct bus_ctl_spawn) == BUS_CTL_NAME_MAX + 4 * 8 &&
+    sizeof(struct bus_ctl_read) == 8 + BUS_CTL_READ_KIND_MAX &&
     sizeof(struct bus_ctl_done) == 8 + BUS_CTL_WHY_MAX &&
     sizeof(struct bus_ctl_wait) == 2 * 8 + BUS_CTL_EXE_MAX,
     "the spawn's and the control socket's messages are packed");
@@ -1598,14 +1617,17 @@ int		bus_msg_validate_spawn_exit(const struct bus_spawn_exit *e,
 
 /*
  * Validate the control socket's messages.  CTL_SESSION: the name
- * NUL-terminated and not empty, the rest zeros; kind one of the three;
- * up 0 or 1.  CTL_SPAWN: the session as CTL_SESSION's name; argc
- * and len as SPAWN_JOB's; in 0 or 1.  CTL_DONE: code 0..BUS_CTL_CODE_MAX, why
- * NUL-terminated.  CTL_WAIT: id not 0, pid 1..INT_MAX, exe as
- * CTL_SESSION's name.  Each 0 if valid, -1 otherwise.
+ * NUL-terminated and not empty, the rest zeros; kind 0 to
+ * BUS_CTL_KIND_SHAPE; up 0 or 1.  CTL_SPAWN: the session as CTL_SESSION's
+ * name, or all zeros with a job; argc and len as SPAWN_JOB's; in 0 or 1.
+ * CTL_DONE: code 0..BUS_CTL_CODE_MAX, why NUL-terminated.  CTL_WAIT: id
+ * not 0, pid 1..INT_MAX, exe as CTL_SESSION's name.  Each 0 if valid, -1
+ * otherwise.
  */
 int		bus_msg_validate_ctl_session(const struct bus_ctl_session *cs);
 int		bus_msg_validate_ctl_spawn(const struct bus_ctl_spawn *cs);
+/* CTL_READ: job not 0, kind as CTL_SESSION's name. */
+int		bus_msg_validate_ctl_read(const struct bus_ctl_read *cr);
 int		bus_msg_validate_ctl_done(const struct bus_ctl_done *cd);
 int		bus_msg_validate_ctl_wait(const struct bus_ctl_wait *cw);
 
