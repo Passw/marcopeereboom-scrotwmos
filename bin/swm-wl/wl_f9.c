@@ -1029,6 +1029,54 @@ f9_dusb(struct f9_detail *d, const struct helper_gpu *h,
 		f9_dadd(d, "", "and others not read");
 }
 
+/*
+ * What Enter asks of dev.vm's uplink (up, NULL: not read): its consent
+ * taken back while it stands; given, while one device is let in.
+ */
+static int
+f9_uplink_act(const struct f9_uplink *up)
+{
+	if (up == NULL || !up->read)
+		return (F9_ACT_NONE);
+	if (up->m.consent)
+		return (F9_ACT_UPLINK_OFF);
+	return (up->let_in == 1 ? F9_ACT_UPLINK : F9_ACT_NONE);
+}
+
+/*
+ * dev.vm's uplink's lines: off, and the adapter a consent would name;
+ * on, its port the switch's; or waits, and why.  Ids only: a device's
+ * strings are dev.vm's to make up.
+ */
+static void
+f9_duplink(struct f9_detail *d, const struct f9_uplink *up)
+{
+	if (up == NULL || !up->read) {
+		f9_dadd(d, "uplink", "not read");
+		return;
+	}
+	if (!up->m.consent) {
+		f9_dadd(d, "uplink", "off");
+		if (up->let_in == 1)
+			f9_dadd(d, "adapter", "%s:%s",
+			    up->one.attr[BUS_DEV_VENDOR],
+			    up->one.attr[BUS_DEV_PRODUCT]);
+		else if (up->let_in == 0)
+			f9_dadd(d, "adapter", "not let in");
+		else
+			f9_dadd(d, "adapter", "%zu devices let in",
+			    up->let_in);
+		return;
+	}
+	if (up->m.open)
+		f9_dadd(d, "uplink", "on");
+	else
+		f9_dadd(d, "uplink", "waits: %s", up->let_in == 0 ?
+		    "adapter not let in" : "other devices let in");
+	f9_dadd(d, "adapter", "%s:%s", up->m.dev.attr[BUS_DEV_VENDOR],
+	    up->m.dev.attr[BUS_DEV_PRODUCT]);
+}
+
 /* A digest in hex, whole. */
 static void
 f9_hex(const uint8_t *b, size_t n, char *buf, size_t len)
@@ -1107,6 +1155,13 @@ f9_has_display(const struct helper_gpu_status *gs)
 	return (false);
 }
 
+/* Whether act asks the screen's password: a ROM's, the uplink's consent. */
+static bool
+f9_pass_act(int act)
+{
+	return (act == F9_ACT_ROM || act == F9_ACT_UPLINK);
+}
+
 /* d's question gone, the password typed for it wiped. */
 static void
 f9_unask(struct f9_detail *d)
@@ -1118,7 +1173,8 @@ f9_unask(struct f9_detail *d)
 void
 f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
     const struct helper_gpu_status *gs, const struct helper_gpu_roms *roms,
-    const struct f9_usbs *usb, const char *preempt, const char *answer)
+    const struct f9_usbs *usb, const struct f9_uplink *up,
+    const char *preempt, const char *answer)
 {
 	const struct f9_dev	*v = NULL;
 	const struct helper_gpu	*h;
@@ -1145,9 +1201,18 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 	d->device = v->device;
 	h = f9_status(gs, v->addr);
 	d->act = f9_act_of(h, v);
-	/* A question of a card no longer asked so, or not this one, goes. */
-	if (d->act == F9_ACT_NONE || d->act != d->ask_act ||
-	    d->vendor != d->ask_vendor || d->device != d->ask_device)
+	memset(&d->up_dev, 0, sizeof(d->up_dev));
+	if (d->act == F9_ACT_NONE && h != NULL && h->where == GPU_USB &&
+	    h->usb == HELPER_USB_DEVVM) {
+		d->act = f9_uplink_act(up);
+		if (d->act == F9_ACT_UPLINK)
+			d->up_dev = up->one;
+	}
+	/*
+	 * A question of a card no longer asked so, or not this one, goes; of
+	 * the uplink, of another adapter than the one asked about.
+	 */
+	if (!f9_detail_confirm(d))
 		f9_unask(d);
 	if (d->act == F9_ACT_ROM)
 		f9_dadd(d, "waits", "ROM approval");
@@ -1166,6 +1231,8 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 		f9_dadd(d, "measure", "%s", v->meas_w);
 	if (h != NULL && h->where == GPU_USB)
 		f9_dusb(d, h, usb);
+	if (h != NULL && h->where == GPU_USB && h->usb == HELPER_USB_DEVVM)
+		f9_duplink(d, up);
 	if (h != NULL)
 		f9_dgpu(d, h);
 	f9_drecord(d, v, h, roms);
@@ -1248,8 +1315,8 @@ int
 f9_detail_press(struct f9_detail *d, int key, const char *utf8,
     size_t utf8_len, bool real, int w, int rows)
 {
-	/* A ROM's approval: its password box takes every key. */
-	if (d->ask && d->ask_act == F9_ACT_ROM) {
+	/* A password's act: its box takes every key. */
+	if (d->ask && f9_pass_act(d->ask_act)) {
 		if (!real) {
 			f9_unask(d);
 			return (F9_DK_REFUSED);
@@ -1280,6 +1347,7 @@ f9_detail_press(struct f9_detail *d, int key, const char *utf8,
 		d->ask_act = d->act;
 		d->ask_vendor = d->vendor;
 		d->ask_device = d->device;
+		d->ask_dev = d->up_dev;
 		ans_pass_clear(&d->pw);
 		return (F9_DK_DRAW);
 	}
@@ -1294,7 +1362,8 @@ f9_detail_confirm(const struct f9_detail *d)
 {
 	return (d->act != F9_ACT_NONE && d->act == d->ask_act &&
 	    d->vendor == d->ask_vendor &&
-	    d->device == d->ask_device);
+	    d->device == d->ask_device &&
+	    memcmp(&d->up_dev, &d->ask_dev, sizeof(d->ask_dev)) == 0);
 }
 
 static const struct panel_key	f9_list_key[] = {
@@ -1309,6 +1378,10 @@ static const struct panel_key	f9_open_key[] = {
 	    F9_S_APPROVE },
 	{ "Enter", "measure", "measure this network card, asks first",
 	    F9_S_MEASURE },
+	{ "Enter", "uplink on", "use dev.vm's adapter as the uplink, asks "
+	    "first", F9_S_UPLINK },
+	{ "Enter", "uplink off", "stop the uplink through dev.vm, asks first",
+	    F9_S_UPLINK_OFF },
 };
 static const char *const	f9_note[] = {
 	"lazy: the IOMMU frees a mapping late; a device can reach memory just",
@@ -1319,7 +1392,7 @@ static const char *const	f9_note[] = {
 
 const struct panel_keys	f9_keys_list = { f9_list_key, 3, f9_note, 4,
 			    PANEL_S_ROWS | PANEL_S_SCROLLS };
-const struct panel_keys	f9_keys_open = { f9_open_key, 2, f9_note, 4,
+const struct panel_keys	f9_keys_open = { f9_open_key, 4, f9_note, 4,
 			    PANEL_S_BACK | PANEL_S_SCROLLS };
 
 /* A card's word in a question, by its class: GPU, network card, card. */
@@ -1363,13 +1436,24 @@ f9_pop_start(struct f9_pop *p, const char *key, const char *label)
 	p->p.label = label;
 }
 
+/* p's field: the world's password as typed in d; the monitor checks it. */
+static void
+f9_pop_pass(struct f9_pop *p, const struct f9_detail *d)
+{
+	char	line[ANS_PASS_LINE];
+
+	ans_pass_line(&d->pw, line, sizeof(line));
+	(void)snprintf(p->field, sizeof(p->field), "World password:%s",
+	    line + strlen("Password:"));
+	p->p.field = p->field;
+}
+
 void
 f9_pop_ask(struct f9_pop *p, const struct f9_detail *d,
     const struct f9_table *t, const struct helper_gpu_status *gs)
 {
 	const struct helper_gpu	*h = f9_status(gs, d->addr);
 	const char		*card = f9_card(t, d->addr);
-	char			 line[ANS_PASS_LINE];
 	uint32_t		 ends = 0;
 	int			 i, k = 0;
 
@@ -1383,11 +1467,21 @@ f9_pop_ask(struct f9_pop *p, const struct f9_detail *d,
 		if (h != NULL && h->rom_src != GPU_ROM_SRC_NONE)
 			f9_pop_line(p, k++, "ROM record: %u KiB, from %s",
 			    h->rom_kib, gpu_rom_src_words(h->rom_src));
-		/* The world's screen password: the monitor checks it. */
-		ans_pass_line(&d->pw, line, sizeof(line));
-		(void)snprintf(p->field, sizeof(p->field), "World password:%s",
-		    line + strlen("Password:"));
-		p->p.field = p->field;
+		f9_pop_pass(p, d);
+	} else if (d->ask_act == F9_ACT_UPLINK) {
+		f9_pop_start(p, "Enter", "uplink on");
+		(void)snprintf(p->ask, sizeof(p->ask), "Use adapter %s:%s in "
+		    "dev.vm as the uplink?", d->ask_dev.attr[BUS_DEV_VENDOR],
+		    d->ask_dev.attr[BUS_DEV_PRODUCT]);
+		f9_pop_line(p, k++, "dev.vm: hostile");
+		f9_pop_line(p, k++, "Traffic: all seen by dev.vm");
+		f9_pop_line(p, k++, "Paused: while another device is let in");
+		f9_pop_line(p, k++, "Kept: through reboots");
+		f9_pop_pass(p, d);
+	} else if (d->ask_act == F9_ACT_UPLINK_OFF) {
+		f9_pop_start(p, "y", "uplink off");
+		(void)snprintf(p->ask, sizeof(p->ask), "Stop the uplink "
+		    "through dev.vm?");
 	} else if (d->ask_act == F9_ACT_MEASURE) {
 		f9_pop_start(p, "y", "measure");
 		(void)snprintf(p->ask, sizeof(p->ask), "Measure %s %s?", card,
@@ -1438,6 +1532,8 @@ f9_detail_state(const struct f9_detail *d, int w, int rows)
 {
 	return (PANEL_S_BACK | (f9_detail_lines(d, w) > rows ?
 	    PANEL_S_SCROLLS : 0) | (d->act == F9_ACT_MEASURE ? F9_S_MEASURE :
+	    d->act == F9_ACT_UPLINK ? F9_S_UPLINK :
+	    d->act == F9_ACT_UPLINK_OFF ? F9_S_UPLINK_OFF :
 	    d->act != F9_ACT_NONE ? F9_S_APPROVE : 0));
 }
 
@@ -1571,12 +1667,12 @@ f9_ask_key(struct f9_detail *d, enum panel_answer a, const char *utf8,
     size_t len, bool may, int w, int rows)
 {
 	/* Esc on the password box: closed, nothing sent. */
-	if (a == PANEL_CANCEL && d->ask_act == F9_ACT_ROM) {
+	if (a == PANEL_CANCEL && f9_pass_act(d->ask_act)) {
 		f9_unask(d);
 		return (F9_DK_NO);
 	}
 	return (f9_detail_press(d, a == PANEL_ERASE ? F9_BACK :
 	    a == PANEL_TYPED || a == PANEL_CANCEL ? F9_OTHER :
-	    d->ask_act == F9_ACT_ROM ? F9_ENTER : F9_YES, utf8, len, may, w,
+	    f9_pass_act(d->ask_act) ? F9_ENTER : F9_YES, utf8, len, may, w,
 	    rows));
 }

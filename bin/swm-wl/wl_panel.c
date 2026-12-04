@@ -3665,7 +3665,24 @@ f9_roms_done(int rc, const char *err, void *arg)
 		memset(&f9_roms, 0, sizeof(f9_roms));
 }
 
-/* NET_STATUS's, the last of the three: the table on all three. */
+/* DEVVM_UPLINK GET's: dev.vm's uplink, for a dev.vm xHCI's lines. */
+static struct helper_devvm_uplink	f9_up_in, f9_up;
+static bool				f9_up_ok;
+
+static void
+f9_up_get_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	f9_up_ok = rc == 0;
+	if (f9_up_ok) {
+		f9_up = f9_up_in;
+		devvm_uplink_heard(&f9_up);
+	} else
+		memset(&f9_up, 0, sizeof(f9_up));
+}
+
+/* NET_STATUS's, the last of the four: the table on all four. */
 static void
 f9_ns_done(int rc, const char *err, void *arg)
 {
@@ -3685,9 +3702,10 @@ f9_ns_done(int rc, const char *err, void *arg)
 }
 
 /*
- * GPU_STATUS, GPU_ROMS and NET_STATUS asked, never waited on; their
- * replies in order (f9_gs_done, f9_roms_done, f9_ns_done), the table
- * filled on the last.  Three still out: asked again once they are in.
+ * GPU_STATUS, GPU_ROMS, DEVVM_UPLINK and NET_STATUS asked, never waited
+ * on; their replies in order (f9_gs_done, f9_roms_done, f9_up_get_done,
+ * f9_ns_done), the table filled on the last.  Four still out: asked
+ * again once they are in.
  */
 static void
 f9_gpu_sample(void)
@@ -3698,6 +3716,9 @@ f9_gpu_sample(void)
 	}
 	privsep_async_gpu_status(&f9_gs_in, f9_gs_done, NULL);
 	privsep_async_gpu_roms(&f9_roms_in, f9_roms_done, NULL);
+	memset(&f9_up_in, 0, sizeof(f9_up_in));
+	f9_up_in.mode = HELPER_UPLINK_GET;
+	privsep_async_devvm_uplink(&f9_up_in, NULL, f9_up_get_done, NULL);
 	privsep_async_net_status(&f9_ns_in, f9_ns_done,
 	    (void *)(uintptr_t)ans_f9_sample(&f9_ans));
 }
@@ -3717,13 +3738,19 @@ static void
 f9_detail_sample(void)
 {
 	static struct f9_usbs	usb;
+	struct f9_uplink	up;
 
 	if (f9d.addr[0] == '\0')
 		return;
 	/* The open row's USB devices, when it is an xHCI the dom0 keeps. */
 	f9_usb_read(&usb, "/sys", f9d.addr, f9_gs_ok ? &f9_gs : NULL);
+	/* dev.vm's uplink, the monitor's word and what dev.vm let in. */
+	memset(&up, 0, sizeof(up));
+	up.read = f9_up_ok;
+	up.m = f9_up;
+	up.let_in = devvm_let_in(devvm_devices(), &up.one);
 	f9_detail_fill(&f9d, &f9t, f9_gs_ok ? &f9_gs : NULL, f9_roms_ok ?
-	    &f9_roms : NULL, &usb, f9_preempt, strcmp(f9_answer_at,
+	    &f9_roms : NULL, &usb, &up, f9_preempt, strcmp(f9_answer_at,
 	    f9d.addr) == 0 ? f9_answer : NULL);
 }
 
@@ -3868,7 +3895,8 @@ f9_sample_rest(unsigned seq)
 	 */
 	if (!ans_f9_ready(&f9_ans, seq, f9d.addr, f9d.ask_act,
 	    f9d.ask_vendor, f9d.ask_device, f9d.ask_act == F9_ACT_MEASURE ?
-	    "MEASURE" : "APPROVE"))
+	    "MEASURE" : f9d.ask_act == F9_ACT_UPLINK ||
+	    f9d.ask_act == F9_ACT_UPLINK_OFF ? "UPLINK" : "APPROVE"))
 		return;
 	if (f9_detail_confirm(&f9d))
 		f9_act(&f9d);
@@ -4092,12 +4120,37 @@ f9_act_done(int rc, const char *err, void *arg)
 	f9_acted();
 }
 
+/* DEVVM_UPLINK's CONSENT or REVOKE (f9_act), its answer. */
+static struct helper_devvm_uplink	f9_up_act;
+
+static void
+f9_up_done(int rc, const char *err, void *arg)
+{
+	(void)arg;
+	if (rc == 0)
+		devvm_uplink_heard(&f9_up_act);
+	(void)strlcpy(f9_answer, rc != 0 ? err : f9_up_act.mode ==
+	    HELPER_UPLINK_CONSENT ? "uplink on: consent recorded" :
+	    "uplink off: record deleted", sizeof(f9_answer));
+	f9_acted();
+}
+
 /* The act asked, never waited on; its answer to f9_act_done. */
 static void
 f9_act(const struct f9_detail *d)
 {
 	static int	rom;
 
+	if (d->ask_act == F9_ACT_UPLINK || d->ask_act == F9_ACT_UPLINK_OFF) {
+		memset(&f9_up_act, 0, sizeof(f9_up_act));
+		f9_up_act.mode = d->ask_act == F9_ACT_UPLINK ?
+		    HELPER_UPLINK_CONSENT : HELPER_UPLINK_REVOKE;
+		/* The adapter asked about: the monitor checks it is the one. */
+		f9_up_act.dev = d->ask_dev;
+		privsep_async_devvm_uplink(&f9_up_act, d->ask_act ==
+		    F9_ACT_UPLINK ? f9_ans.pass : NULL, f9_up_done, NULL);
+		return;
+	}
 	if (d->ask_act == F9_ACT_ROM) {
 		privsep_async_gpu_approve(d->addr, d->ask_vendor,
 		    d->ask_device, f9_ans.pass, f9_act_done, &rom);
@@ -4124,7 +4177,9 @@ f9_detail_done(int rc)
 		break;
 	case F9_DK_NO:
 		warnx("panel 9: %s: %s cancelled", f9d.addr,
-		    f9d.ask_act == F9_ACT_MEASURE ? "measure" : "approval");
+		    f9d.ask_act == F9_ACT_MEASURE ? "measure" :
+		    f9d.ask_act == F9_ACT_UPLINK ? "uplink on" :
+		    f9d.ask_act == F9_ACT_UPLINK_OFF ? "uplink off" : "approval");
 		f9_sample();
 		panel_draw();
 		break;

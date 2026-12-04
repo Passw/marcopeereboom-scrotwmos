@@ -107,6 +107,8 @@ struct f9_detail {
 	bool		ask;		/* asked: y or pw does it */
 	int		ask_act;	/* the act asked */
 	uint16_t	ask_vendor, ask_device;	/* the card asked */
+	struct bus_dev_usb up_dev;	/* the uplink's adapter shown */
+	struct bus_dev_usb ask_dev;	/* and asked about */
 	struct ans_pass	pw;		/* a ROM approval's */
 };
 
@@ -115,6 +117,8 @@ struct f9_detail {
 #define F9_ACT_ROM	1	/* its ROM waits: GPU_APPROVE */
 #define F9_ACT_MEASURE	2	/* not measured: NIC_MEASURE START */
 #define F9_ACT_NIC	3	/* measured: NIC_MEASURE APPROVE */
+#define F9_ACT_UPLINK	4	/* dev.vm's adapter alone: the consent */
+#define F9_ACT_UPLINK_OFF 5	/* the consent stands: taken back */
 
 #define F9_UP		1
 #define F9_DOWN		2
@@ -232,19 +236,34 @@ void	f9_usb_read(struct f9_usbs *, const char *, const char *,
 	    const struct helper_gpu_status *);
 
 /*
+ * dev.vm's uplink: the monitor's word, m (DEVVM_UPLINK GET), read or not,
+ * whether the owner's consent stands and for which adapter, and whether
+ * its port is the switch's; and the devices dev.vm has let in, with the
+ * one when it is the one (devvm_let_in), the adapter a consent names.
+ */
+struct f9_uplink {
+	bool				read;
+	struct helper_devvm_uplink	m;
+	size_t				let_in;
+	struct bus_dev_usb		one;
+};
+
+/*
  * d's lines for its row in t: what it is, its group's functions, who has
  * it; a network function's state and measure, any's in GPU_STATUS gs its
  * role, ATS, row, paths, gate and cycle (F9's GPU part's, moved), its
  * record in roms (NULL: not read); an xHCI's place, and when the dom0's,
  * each device on it in usb (NULL: not read) with what dom0 does with it;
- * the display GPU's preempt (the panel's, "" none) and gs's hangs.
+ * when dev.vm's, its uplink up (NULL: not read), Enter its consent or its
+ * end; the display GPU's preempt (the panel's, "" none) and gs's hangs.
  * answer: the last answer of this row, or NULL.  "<addr> gone" for a row
  * no longer in t.  A record's: each of its fields, its state and the
  * device it binds in t.
  */
 void	f9_detail_fill(struct f9_detail *, const struct f9_table *,
 	    const struct helper_gpu_status *, const struct helper_gpu_roms *,
-	    const struct f9_usbs *, const char *, const char *);
+	    const struct f9_usbs *, const struct f9_uplink *, const char *,
+	    const char *);
 /* d's lines wrapped at the body's w columns. */
 int	f9_detail_lines(const struct f9_detail *, int);
 /* d's screen line i of rows at w columns. */
@@ -265,8 +284,8 @@ int	f9_detail_press(struct f9_detail *, int, const char *, size_t, bool,
 	    int, int);
 /*
  * After F9_DK_APPROVE and a sample of now: whether d's row still has the
- * act asked, the card asked about at its address.  Only then does F9 do
- * it.
+ * act asked, the card asked about at its address, and of the uplink the
+ * adapter asked about.  Only then does F9 do it.
  */
 bool	f9_detail_confirm(const struct f9_detail *);
 /*
@@ -295,6 +314,8 @@ extern const struct panel_keys	f9_keys_list, f9_keys_open;
 #define F9_S_MEASURE	PANEL_S_OWN(0)	/* the row's act: measure it */
 #define F9_S_RECORD	PANEL_S_OWN(1)	/* a record's row: d deletes it */
 #define F9_S_APPROVE	PANEL_S_OWN(2)	/* the device's act: approve it */
+#define F9_S_UPLINK	PANEL_S_OWN(3)	/* dev.vm's uplink: consent */
+#define F9_S_UPLINK_OFF	PANEL_S_OWN(4)	/* and its consent taken back */
 /*
  * The keys' state (PANEL_*) of v on t, rows of its lines shown, part
  * lines above the table; of row d opened, rows of its lines at w.

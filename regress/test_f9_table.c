@@ -276,7 +276,7 @@ open_at(const char *addr, const char *preempt, const char *answer)
 		;
 	if (f9_detail_open(&d, &t, i) != 0)
 		return (false);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, preempt, answer);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, preempt, answer);
 	n = f9_detail_lines(&d, WIDTH);
 	tally_detail("%s, %d lines:", addr, n);
 	for (i = -1; i < n; i++) {
@@ -298,7 +298,7 @@ rec_open(int k)
 
 	if (f9_detail_rec(&d, &roms, k) != 0)
 		return (false);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	n = f9_detail_lines(&d, WIDTH);
 	tally_detail("record %d, %d lines:", k, n);
 	for (i = -1; i < n; i++) {
@@ -456,7 +456,7 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows;
 
-	tally_plan(40);
+	tally_plan(41);
 	nuc_fill();
 	nuc_status();
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
@@ -763,8 +763,81 @@ usb_tree_rm(void)
 }
 
 /*
+ * A dev.vm xHCI's uplink (h dev.vm's, u its devices): not read; off, the
+ * one device let in its adapter, Enter its consent under the password;
+ * more than one, none to give; on, Enter its end; waiting for its adapter.
+ */
+static void
+uplink_tests(struct helper_gpu *h, const struct f9_usbs *u)
+{
+	struct f9_uplink	up;
+	struct f9_pop		p;
+	bool			ok;
+
+	h->usb = HELPER_USB_DEVVM;
+	f9_detail_fill(&d, &t, &gs, &roms, u, NULL, NULL, NULL);
+	ok = detail_has("  uplink          not read") && d.act == F9_ACT_NONE;
+	memset(&up, 0, sizeof(up));
+	up.read = true;
+	up.let_in = 1;
+	(void)strlcpy(up.one.attr[BUS_DEV_VENDOR], "0bda",
+	    sizeof(up.one.attr[0]));
+	(void)strlcpy(up.one.attr[BUS_DEV_PRODUCT], "8153",
+	    sizeof(up.one.attr[0]));
+	f9_detail_fill(&d, &t, &gs, &roms, u, &up, NULL, NULL);
+	ok = ok && detail_has("  uplink          off") &&
+	    detail_has("  adapter         0bda:8153") &&
+	    d.act == F9_ACT_UPLINK &&
+	    (f9_detail_state(&d, 80, 40) & F9_S_UPLINK) != 0;
+	ok = ok && f9_detail_press(&d, F9_ENTER, NULL, 0, true, 80, 40) ==
+	    F9_DK_DRAW && d.ask && f9_detail_press(&d, F9_OTHER, "x", 1, true,
+	    80, 40) == F9_DK_DRAW && f9_detail_press(&d, F9_ENTER, NULL, 0,
+	    true, 80, 40) == F9_DK_APPROVE && f9_detail_confirm(&d);
+	d.ask = true;
+	f9_pop_ask(&p, &d, &t, &gs);
+	ok = ok && strcmp(p.ask, "Use adapter 0bda:8153 in dev.vm as the "
+	    "uplink?") == 0 &&
+	    p.p.field != NULL && strncmp(p.field, "World password:", 15) == 0;
+	d.ask = false;
+	ok = ok && f9_detail_press(&d, F9_ENTER, NULL, 0, true, 80, 40) ==
+	    F9_DK_DRAW && d.ask;
+	(void)strlcpy(up.one.attr[BUS_DEV_PRODUCT], "8152",
+	    sizeof(up.one.attr[0]));
+	f9_detail_fill(&d, &t, &gs, &roms, u, &up, NULL, NULL);
+	ok = ok && !d.ask && !f9_detail_confirm(&d);
+	(void)strlcpy(up.one.attr[BUS_DEV_PRODUCT], "8153",
+	    sizeof(up.one.attr[0]));
+	up.let_in = 2;
+	f9_detail_fill(&d, &t, &gs, &roms, u, &up, NULL, NULL);
+	ok = ok && detail_has("  adapter         2 devices let in") &&
+	    d.act == F9_ACT_NONE;
+	up.let_in = 0;
+	f9_detail_fill(&d, &t, &gs, &roms, u, &up, NULL, NULL);
+	ok = ok && detail_has("  adapter         not let in");
+	up.let_in = 1;
+	up.m.consent = up.m.open = 1;
+	up.m.dev = up.one;
+	f9_detail_fill(&d, &t, &gs, &roms, u, &up, NULL, NULL);
+	ok = ok && detail_has("  uplink          on") &&
+	    detail_has("  adapter         0bda:8153") &&
+	    d.act == F9_ACT_UPLINK_OFF &&
+	    (f9_detail_state(&d, 80, 40) & F9_S_UPLINK_OFF) != 0;
+	up.m.open = 0;
+	up.let_in = 0;
+	f9_detail_fill(&d, &t, &gs, &roms, u, &up, NULL, NULL);
+	ok = ok && detail_has("  uplink          waits: adapter not let in");
+	up.let_in = 2;
+	f9_detail_fill(&d, &t, &gs, &roms, u, &up, NULL, NULL);
+	ok = ok && detail_has("  uplink          waits: other devices let in");
+	tally_check(ok, "dev.vm's xHCI: its uplink not read, off with its "
+	    "adapter the one let in and Enter its consent under a password, "
+	    "the question gone when another adapter shows, none with two or "
+	    "none, on and Enter its end, waiting and why");
+}
+
+/*
  * The NUC's xHCI: kept by a device at boot, each device on it with what the
- * dom0 does with it; once dev.vm's, none.
+ * dom0 does with it; once dev.vm's, its uplink.
  */
 static void
 usb_tests(void)
@@ -794,7 +867,7 @@ usb_tests(void)
 	for (i = 0; i < t.n && strcmp(t.d[i].addr, "0000:00:14.0") != 0; i++)
 		;
 	ok = f9_detail_open(&d, &t, i) == 0;
-	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL, NULL);
 	ok = ok && detail_has("  not in dev.vm   USB device at boot") &&
 	    detail_has("  devices         1-2  human interface  must be in "
 	    "dom0") &&
@@ -822,7 +895,7 @@ usb_tests(void)
 	    strcmp(u.u[0].port, "1-2") == 0 && u.u[0].in &&
 	    F7_HAS(u.u[0].seen, 0x03);
 	h->usb = HELPER_USB_DEVVM;
-	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL, NULL);
 	for (i = 0; i < d.n; i++)
 		ok = ok && strstr(d.l[i], "dev.vm") == NULL &&
 		    strstr(d.l[i], "devices") == NULL;
@@ -831,14 +904,15 @@ usb_tests(void)
 	usb_tree_rm();
 	u.unread = true;
 	h->usb = HELPER_USB_NO_GROUP;
-	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL, NULL);
 	ok = ok && detail_has("  not in dev.vm   no IOMMU group") &&
 	    detail_has("  devices         not read");
 	h->usb = HELPER_USB_OFF;
-	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL, NULL);
 	ok = ok && detail_has("  dev.vm          off");
-	tally_check(ok, "dev.vm's xHCI: no lines of its own, none read; the "
+	tally_check(ok, "dev.vm's xHCI: no devices of its own, none read; the "
 	    "dom0's: why, its devices unread; dev_vm=0: off");
+	uplink_tests(h, &u);
 }
 
 static void
@@ -924,7 +998,7 @@ detail_tests(void)
 	    (const char *[]){ "ROM record: 62 KiB, from card", NULL });
 	/* Approved: the answer under the device, its ask gone. */
 	gs.g[0].hand = GPU_HAND_READY;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, gpu_approve_words(
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, gpu_approve_words(
 	    HELPER_APPROVE_OK));
 	ok = ok && d.act == F9_ACT_NONE && !d.ask &&
 	    dline_is(20, -1, "Esc back    h help") &&
@@ -963,12 +1037,12 @@ detail_tests(void)
 	    "World password: *_") &&
 	    f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20) ==
 	    F9_DK_APPROVE && !d.ask && strcmp(d.pw.pass, "y") == 0;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	ok = ok && f9_detail_confirm(&d);
 	/* Ready in the sample after y: it waits no more, not approved. */
 	gs.g[0].hand = GPU_HAND_READY;
 	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	ok = ok && !f9_detail_confirm(&d);
 	/* Another card at its address while asked: the question gone. */
 	tower_fill();
@@ -977,7 +1051,7 @@ detail_tests(void)
 	fn[1].device = 0x2704;
 	gs.g[0].device = 0x2704;
 	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	ok = ok && d.act == F9_ACT_ROM && !d.ask && !f9_detail_confirm(&d);
 	/* Gone while asked: the question gone, nothing confirmed. */
 	tower_fill();
@@ -985,7 +1059,7 @@ detail_tests(void)
 	(void)f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20);
 	gs.n = 0;
 	f9_table_fill(&t, fn, 1, &gs, &roms, NULL);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	ok = ok && !d.ask && d.act == F9_ACT_NONE &&
 	    !f9_detail_confirm(&d);
 	tally_check(ok, "keys: program's Enter refused; Enter, password, Enter "
@@ -1059,7 +1133,7 @@ detail_tests(void)
 	    "  state           no driver",
 	    NULL });
 	f9_table_fill(&t, fn, 5, &gs, &roms, NULL);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	ok = ok && detail_is("Esc back    h help", (const char *const[]){
 	    "  device          0000:00:1f.3 gone", NULL });
 	tally_check(ok, "detail: accel not in table; audio: class, driver, "
@@ -1082,7 +1156,7 @@ detail_tests(void)
 	ok = ok && f9_view_rec(&v, &t) == -1 &&
 	    f9_detail_open(&d, &t, f9_view_dev(&v, &t)) == 0 &&
 	    strcmp(d.addr, "0000:00:14.3") == 0 && d.top == 0 && !d.ask;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	d.addr[0] = '\0';	/* Esc, as wl_panel.c's */
 	f9_view_fix(&v, &t, 20, 12);
 	ok = ok && f9_view_dev(&v, &t) == 5 && line_is(&v, 20, 12,
@@ -1156,7 +1230,7 @@ detail_tests(void)
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	for (ok = true, i = 0; i < t.n; i++) {
 		(void)f9_detail_open(&d, &t, i);
-		f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+		f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 		n = f9_detail_lines(&d, WIDTH);
 		for (k = -1; k < n; k++) {
 			f9_detail_line(&d, WIDTH, n, k, raw, sizeof(raw));
@@ -1488,7 +1562,7 @@ measure_tests(void)
 	    d.ask && dline_is(20, -1, "Measure network card 0000:00:14.3?") &&
 	    f9_detail_press(&d, F9_YES, NULL, 0, true, WIDTH, 20) ==
 	    F9_DK_APPROVE;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	ok = ok && f9_detail_confirm(&d) && d.ask_act == F9_ACT_MEASURE &&
 	    ask_pop_is("Measure network card 0000:00:14.3?",
 	    (const char *[]){ "Time: up to 120 s", "Sleep: blocked until done",
@@ -1522,7 +1596,7 @@ measure_tests(void)
 	    strcmp(row("0000:00:14.3")->state, "measuring: given again") ==
 	    0 && strcmp(row("0000:00:14.3")->given, "measure VM") == 0;
 	/* Its group wraps under it: its measure on line 5. */
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL, NULL);
 	ok = ok && d.act == F9_ACT_NONE && !d.ask &&
 	    !f9_detail_confirm(&d) && dline_is(20, -1, "Esc back    h help") &&
 	    dline_is(20, 5, "  measure         given again");

@@ -1156,7 +1156,7 @@ f9_open(const char *addr)
 	for (i = 0; i < f9t.n && strcmp(f9t.d[i].addr, addr) != 0; i++)
 		;
 	(void)f9_detail_open(&f9d, &f9t, i);
-	f9_detail_fill(&f9d, &f9t, &f9gs, &f9roms, NULL, NULL, NULL);
+	f9_detail_fill(&f9d, &f9t, &f9gs, &f9roms, NULL, NULL, NULL, NULL);
 	for (i = 0; i < F9_BODY; i++) {
 		f9_detail_line(&f9d, WIDTH, F9_BODY, i, raw, sizeof(raw));
 		body(i, raw);
