@@ -57,6 +57,7 @@
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu] [--rtc BASE]
  *                     [--usb-disk | --nvme-disk] [--ro] [--target IMG]
+ *                     [--nvme-extra IMG]
  *                     [--fw-cfg SPEC]... [--smp N] [--off]
  *                     [--place IMG [--place-out]]
  *                     [--net] [--dead-net] [--http-dir DIR]
@@ -117,6 +118,11 @@
  *
  * --nvme-disk: the --img disk is an NVMe disk, as the installer lays the
  * appliance down on metal (disk = /dev/nvme0n1), not virtio.
+ *
+ * --nvme-extra IMG: a second NVMe disk beside --target's, serial swmextra:
+ * one swmtool may join to swmdata.  The kernel probes NVMe disks at once,
+ * so their names swap from boot to boot; udev's by-id links, by serial,
+ * do not.
  *
  * --net: a virtio NIC on qemu's user network, whose DHCP server hands out
  * 10.0.2.15/24, router 10.0.2.2, name server 10.0.2.3.  A TCP connection to
@@ -284,8 +290,8 @@ send_reply(int fd, const char *reply)
 #define OFF_SECS	120	/* --off: the guest's own power-off, past them */
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
  * 6 net + 2 s3 + 4 gpu2 + 4 hostdev + 6 tpm + 2*8 --disk + 6 place +
- * 2 smp + 4 target + 2*2 fw_cfg + NULL */
-#define QARGV_MAX	104
+ * 2 smp + 4 target + 4 nvme extra + 2*2 fw_cfg + NULL */
+#define QARGV_MAX	108
 #define MAX_RULES	8
 #define MAX_WANTS	8
 #define MAX_NOGOS	4
@@ -748,6 +754,7 @@ type_qcode(char c, char k[TYPE_KEY_LEN])
 	case ':':	return ("shift semicolon");
 	case '_':	return ("shift minus");
 	case '&':	return ("shift 7");
+	case '>':	return ("shift dot");
 	}
 	return (NULL);
 }
@@ -801,7 +808,8 @@ check_type_env(const char *var)
 	if ((v = getenv(var)) == NULL)
 		errx(2, "%s not set", var);
 	if (!typeable(v))
-		errx(2, "--type-env %s: [a-zA-Z0-9] and \" .-/;:_&\" only", var);
+		errx(2, "--type-env %s: [a-zA-Z0-9] and \" .-/;:_&>\" only",
+		    var);
 }
 
 /* What --type-file PATH will type, as check_type_env checks a variable. */
@@ -815,7 +823,7 @@ check_type_file(const char *path)
 	explicit_bzero(buf, sizeof(buf));
 	if (!ok)
 		errx(2, "--type-file %s: unread, or not [a-zA-Z0-9] and "
-		    "\" .-/;:_&\" only", path);
+		    "\" .-/;:_&>\" only", path);
 }
 
 /*
@@ -1161,8 +1169,9 @@ main(int argc, char **argv)
 	static char	 nicarg[192], rtcarg[64];
 	const char	*nic = "virtio-net-pci", *rtc = NULL;
 	static char	 diskbuf[8][600], placebuf[600], targetbuf[600];
+	static char	 extrabuf[600];
 	static char	 smparg[16];
-	const char	*place = NULL, *target = NULL;
+	const char	*place = NULL, *target = NULL, *extra = NULL;
 	const char	*fwcfgs[MAX_FWCFG];
 	int		 nfwcfgs = 0, ro = 0, smp = 0, off = 0;
 	int		 nrules = 0, nwants = 0, nnogos = 0, timeout = 180;
@@ -1308,6 +1317,8 @@ main(int argc, char **argv)
 			usb_disk = 1;
 		else if (strcmp(argv[i], "--nvme-disk") == 0)
 			nvme_disk = 1;
+		else if (strcmp(argv[i], "--nvme-extra") == 0)
+			extra = arg_after(argc, argv, &i, "--nvme-extra");
 		else if (strcmp(argv[i], "--ro") == 0)
 			ro = 1;
 		else if (strcmp(argv[i], "--target") == 0)
@@ -1444,6 +1455,7 @@ main(int argc, char **argv)
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
 		    "[--rtc BASE] "
 		    "[--usb-disk | --nvme-disk] [--ro] [--target IMG] "
+		    "[--nvme-extra IMG] "
 		    "[--fw-cfg SPEC]... [--smp N] [--off] "
 		    "[--place IMG [--place-out]] "
 		    "[--net] [--lan] [--tap IFNAME] [--no-nic] "
@@ -1653,6 +1665,16 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn,
 		    (char *)"nvme,drive=stick,serial=swmtarget,bootindex=0");
+	}
+	if (extra != NULL) {
+		if (snprintf(extrabuf, sizeof(extrabuf),
+		    "file=%s,format=raw,if=none,id=extra", extra) >=
+		    (int)sizeof(extrabuf))
+			errx(2, "--nvme-extra path too long");
+		qadd(qargv, &qn, (char *)"-drive");
+		qadd(qargv, &qn, extrabuf);
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"nvme,drive=extra,serial=swmextra");
 	}
 	if (place != NULL) {
 		if (snprintf(placebuf, sizeof(placebuf),

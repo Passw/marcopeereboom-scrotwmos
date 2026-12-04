@@ -34,7 +34,7 @@
 #   question means the plan was not taken: refused at once.  A dom0's
 #   second box (newbox) is the same plan installed again, under keys of
 #   its own: time travel's dead-box restore takes it.
-# Phase 2, dom0: five legs, each on its own copy of the installed disk
+# Phase 2, dom0: six legs, each on its own copy of the installed disk
 #   (a reflink where the file system has them), at once under -j, each
 #   machine in a slot:
 #   disk        the full verifier on the installed disk
@@ -49,6 +49,8 @@
 #   hotdisk     F6's hot-plug disks (test_travel.c's hotdisk and foreign):
 #               a blank USB disk made ours, given to vm1, ejected, given
 #               again and pulled; a FAT the host made given as it is
+#   adddisk     swmtool unlock --add on the stick: a blank second disk
+#               joined to swmdata before its mount, then found by its tag
 #   PHASE2=0: none.
 # Phase 2, byol (BASE=byol): the disk booted through its amber stub on a
 #   NIC, the login typed at the stub's prompts, then its root opened with
@@ -283,7 +285,7 @@ define proof_run
 endef
 # A leg, L: its own copy of the installed disk, $(PW)/<leg>.leg.img, the
 # leg's command $(1) run, its output <leg>.log; the copy gone either way.
-PROOF_LEGS = disk stick travel travel-net hotdisk
+PROOF_LEGS = disk stick travel travel-net hotdisk adddisk
 PROOF_LEG_IMG = $(PW)/$(L).leg.img
 define proof_leg
 	@cp --reflink=auto --sparse=always $(PROOF_DISK) $(PROOF_LEG_IMG)
@@ -495,6 +497,13 @@ $(PROOF_OUT)/travel-net.ok: $(PROOF_LEG_IN) $(PW)/newbox.img \
 $(PROOF_OUT)/hotdisk.ok: $(PROOF_LEG_IN) $(BUILDDIR)/regress/test_travel
 	@mkdir -p $(PROOF_OUT)/hotdisk
 	$(call proof_leg,$(call proof_travel,hotdisk,))
+# swmtool unlock --add on the stick: a second disk joined before the
+# mount, then found by its tag (verify-appliance-adddisk.sh).
+ADDDISK_SCRIPT = scripts/appliance/verify-appliance-adddisk.sh
+$(PROOF_OUT)/adddisk.ok: $(PROOF_LEG_IN) $(ADDDISK_SCRIPT)
+	$(call proof_leg,MEDIA=$(MEDIA_OUT) OVMF=$(OVMF) \
+	    OVMF_VARS=$(OVMF_VARS) sh $(ADDDISK_SCRIPT) $(PROOF_LEG_IMG) \
+	    $(PROOF_OUT)/adddisk)
 
 # --- phase 2, byol -------------------------------------------------------
 
