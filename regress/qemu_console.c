@@ -69,7 +69,8 @@
  *                      --until LINE | --until-next LINE |
  *                      --sleep-wake N | --powerdown |
  *                      --powershot F | --plug | --unplug | --cut |
- *                      --cable-out | --cable-in | --usb-plug | --usb-move]...
+ *                      --cable-out | --cable-in | --usb-plug | --usb-move |
+ *                      --usb-net]...
  *
  * --rtc BASE: the guest's clock starts at BASE (qemu's -rtc base=, UTC,
  * "2026-10-24T20:00:00"): the CMOS clock set there, and no kvmclock, whose
@@ -111,7 +112,9 @@
  * added last, so --key after a plugged keyboard would reach it, not the
  * console's.  --usb-move: a motion (QMP input-send-event, no device),
  * which reaches that mouse once its guest's driver reads it (qemu
- * activates a USB pointer at its first poll).
+ * activates a USB pointer at its first poll).  --usb-net: a USB network
+ * adapter (qemu's usb-net, CDC) put there, on a user network of its own
+ * with its own DHCP, apart from --net's.
  *
  * --cable-out, --cable-in: the --net NIC's link down or up (QMP set_link
  * on its netdev), as a cable pulled from it or put back.
@@ -303,7 +306,8 @@ send_reply(int fd, const char *reply)
  * SECONDS, or --powerdown. */
 enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_TYPE_FILE, STEP_MOVE,
     STEP_DUMP, STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP, STEP_PLUG,
-    STEP_UNPLUG, STEP_CUT, STEP_LINK, STEP_SLOW, STEP_USB, STEP_USB_MOVE };
+    STEP_UNPLUG, STEP_CUT, STEP_LINK, STEP_SLOW, STEP_USB, STEP_USB_MOVE,
+    STEP_USB_NET };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -894,17 +898,22 @@ sleep_wake(const char *sock, int secs, int serial_fd)
 }
 
 /*
- * A USB device of driver (usb-kbd, usb-mouse) put on --usb-hcd's xHCI,
- * xhci0, its id id (QMP device_add): 0, or -1.
+ * A USB device of driver (usb-kbd, usb-mouse, usb-net) put on --usb-hcd's
+ * xHCI, xhci0, its id id, a NIC its netdev (NULL none) (QMP device_add):
+ * 0, or -1.
  */
 static int
-usb_plug(const char *qmpsock, const char *driver, const char *id)
+usb_plug(const char *qmpsock, const char *driver, const char *id,
+    const char *netdev)
 {
-	char	cmd[256];
+	char	cmd[256], nd[64];
 
-	if (snprintf(cmd, sizeof(cmd), "{\"execute\":\"device_add\","
-	    "\"arguments\":{\"driver\":\"%s\",\"id\":\"%s\","
-	    "\"bus\":\"xhci0.0\"}}\n", driver, id) >= (int)sizeof(cmd))
+	nd[0] = '\0';
+	if ((netdev != NULL && snprintf(nd, sizeof(nd), ",\"netdev\":\"%s\"",
+	    netdev) >= (int)sizeof(nd)) ||
+	    snprintf(cmd, sizeof(cmd), "{\"execute\":\"device_add\","
+	    "\"arguments\":{\"driver\":\"%s\",\"id\":\"%s\"%s,"
+	    "\"bus\":\"xhci0.0\"}}\n", driver, id, nd) >= (int)sizeof(cmd))
 		return (-1);
 	return (qmp_command(qmpsock, cmd, "device_add", NULL, 0));
 }
@@ -1027,10 +1036,17 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		    sizeof("\nqemu_console: the USB mouse moved\n") - 1);
 		break;
 	case STEP_USB:
-		if (usb_plug(qmpsock, "usb-mouse", "hotmouse") != 0)
+		if (usb_plug(qmpsock, "usb-mouse", "hotmouse", NULL) != 0)
 			fprintf(stderr, "qemu_console: --usb-plug failed\n");
 		log_append("\nqemu_console: a USB mouse plugged\n",
 		    sizeof("\nqemu_console: a USB mouse plugged\n") - 1);
+		break;
+	case STEP_USB_NET:
+		if (usb_plug(qmpsock, "usb-net", "hotnet", "un0") != 0)
+			fprintf(stderr, "qemu_console: --usb-net failed\n");
+		log_append("\nqemu_console: a USB network adapter plugged\n",
+		    sizeof("\nqemu_console: a USB network adapter plugged\n") -
+		    1);
 		break;
 	case STEP_SLOW:
 		if (qmp_command(qmpsock, "{\"execute\":"
@@ -1091,7 +1107,7 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	 */
 	if (s->kind == STEP_SLOW || s->kind == STEP_PLUG ||
 	    s->kind == STEP_UNPLUG || s->kind == STEP_USB ||
-	    s->kind == STEP_USB_MOVE)
+	    s->kind == STEP_USB_MOVE || s->kind == STEP_USB_NET)
 		return (0);
 	if (s->kind == STEP_UNTIL) {
 		from = s->next ? loglen : 0;
@@ -1342,6 +1358,7 @@ main(int argc, char **argv)
 		    strcmp(argv[i], "--cut") == 0 ||
 		    strcmp(argv[i], "--usb-plug") == 0 ||
 		    strcmp(argv[i], "--usb-move") == 0 ||
+		    strcmp(argv[i], "--usb-net") == 0 ||
 		    strcmp(argv[i], "--place-slow") == 0) {
 			if (nsteps >= MAX_STEPS)
 				errx(2, "too many steps (max %d)", MAX_STEPS);
@@ -1350,7 +1367,8 @@ main(int argc, char **argv)
 			    STEP_UNPLUG : strcmp(argv[i], "--cut") == 0 ?
 			    STEP_CUT : strcmp(argv[i], "--usb-plug") == 0 ?
 			    STEP_USB : strcmp(argv[i], "--usb-move") == 0 ?
-			    STEP_USB_MOVE : STEP_SLOW;
+			    STEP_USB_MOVE : strcmp(argv[i], "--usb-net") == 0 ?
+			    STEP_USB_NET : STEP_SLOW;
 			steps[nsteps++].arg = NULL;
 		}
 		else if (strcmp(argv[i], "--cable-out") == 0 ||
@@ -1486,8 +1504,10 @@ main(int argc, char **argv)
 			errx(2, "--plug, --unplug and --place-slow need "
 			    "--place");
 		else if ((steps[i].kind == STEP_USB ||
-		    steps[i].kind == STEP_USB_MOVE) && !usb_hcd)
-			errx(2, "--usb-plug and --usb-move need --usb-hcd");
+		    steps[i].kind == STEP_USB_MOVE ||
+		    steps[i].kind == STEP_USB_NET) && !usb_hcd)
+			errx(2, "--usb-plug, --usb-move and --usb-net need "
+			    "--usb-hcd");
 	if (awbits != NULL && !viommu)
 		errx(2, "--aw-bits needs --viommu");
 	if (place_out && place == NULL)
@@ -1775,6 +1795,13 @@ main(int argc, char **argv)
 		 * at a later boot: the one dev.vm takes (test_travel's devvm). */
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, (char *)"qemu-xhci,id=xhci0,addr=0x1d");
+		/* --usb-net's adapter, its own user network, its DHCP. */
+		for (i = 0; i < nsteps && steps[i].kind != STEP_USB_NET; i++)
+			;
+		if (i < nsteps) {
+			qadd(qargv, &qn, (char *)"-netdev");
+			qadd(qargv, &qn, (char *)"user,id=un0");
+		}
 	}
 	if (shot != NULL || nsteps > 0 || hotplug) {
 		/* A QMP socket so we can, once the marker is reached, screendump
@@ -1948,7 +1975,7 @@ main(int argc, char **argv)
 
 			if (gw > 0)	/* boot grace */
 				closed |= drain_serial(outpipe[0], gw, NULL, 0);
-			(void)usb_plug(qmpsock, "usb-kbd", "hotkbd");
+			(void)usb_plug(qmpsock, "usb-kbd", "hotkbd", NULL);
 			closed |= drain_serial(outpipe[0], 6, NULL, 0);
 		}
 		if (shot != NULL) {

@@ -94,7 +94,12 @@
  *             and accept, then its motion into the compositor as a
  *             program's; the place's stays the dom0's; dev_vm removed
  *             again after
- *   hotdisk   boot 32, a blank USB disk plugged past the boot's window:
+ *   devnet    boot 32, dev_vm still on: a USB network adapter
+ *             (--usb-net) plugged into dev.vm's xHCI, let in by F7,
+ *             its frames redirected to its port; F9's consent under the
+ *             password, the monitor's gate open; the PCI NIC's cable
+ *             out, and the net VM's lease on dev.vm's link
+ *   hotdisk   boot 33, a blank USB disk plugged past the boot's window:
  *             F6 (MOD+F6), the disk, a (no how: it cannot be more space),
  *             the password: "made a hot-plug disk"; g, 1: "given to vm1,
  *             mounted there", vm1's MOD+Shift+F2 sees it XFS at
@@ -103,13 +108,13 @@
  *             line still there; the disk pulled while vm1 has it: "pulled
  *             while vm1 had it" and alert #01030001.  ab's MOD+Shift+F2
  *             copies the probe through /share into its home, read back
- *   foreign   boot 33, a USB disk with a GPT the host made, a FAT on its
+ *   foreign   boot 34, a USB disk with a GPT the host made, a FAT on its
  *             first partition, a file on it: g, 1: "given to vm1 as it
  *             is, mounted there", vm1 reads the file at /run/disk/1 and
  *             adds a line, the top its user's; e: "safe to remove"; the
  *             dom0 kernel asked the boot disk's table alone: its line
  *             for the boot disk, none for the USB disk's partition
- *   container boot 34, a blank USB disk made ours by F6 and the password,
+ *   container boot 35, a blank USB disk made ours by F6 and the password,
  *             g, 4: the container ab's disk VM started, "given to ab,
  *             mounted there"; ab's MOD+Shift+F2 sees /run/disk as FUSE,
  *             its top ab's user's, and adds a line; e: "safe to remove"
@@ -173,6 +178,7 @@
  *        TRAVEL_ONLY=nfs  the nfs, nonet, smb, newbox, sameback and dr
  *                         legs alone
  *        TRAVEL_ONLY=hotdisk  the hotdisk and foreign legs alone
+ *        TRAVEL_ONLY=devvm  the devvm and devnet legs alone, a part of local
  *        TRAVEL_ONLY=local  every leg but those, the three parts apart
  *                         run at once on copies of one disk
  */
@@ -205,10 +211,11 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		24
+#define PLAN		25
 #define NFS_PLAN	6		/* TRAVEL_ONLY=nfs: its checks */
 #define HOT_PLAN	4		/* TRAVEL_ONLY=hotdisk: its checks */
-#define BOOTS		35
+#define DEVVM_PLAN	2		/* TRAVEL_ONLY=devvm: its checks */
+#define BOOTS		36
 #define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
 #define ROOT_BOOT	28		/* the root's copy to the place */
 #define DR_BOOT		29		/* dr: the dead box's world, restored */
@@ -223,9 +230,24 @@
 #define DEVVM_AUTH	"dev: 1-1 0627:0001 authorized"
 /* Its motion, through dev.vm's bus into the compositor (wl_session.c). */
 #define DEVVM_INPUT	"dev.vm: its first input, a program's"
-#define HOT_BOOT	32		/* hotdisk: a blank disk made ours, given */
-#define FAT_BOOT	33		/* foreign: a FAT given as it is */
-#define CT_BOOT		34		/* container: a disk given through a VM */
+#define HOT_BOOT	33		/* hotdisk: a blank disk made ours, given */
+#define FAT_BOOT	34		/* foreign: a FAT given as it is */
+#define CT_BOOT		35		/* container: a disk given through a VM */
+#define DEVNET_BOOT	32		/* devnet: dev.vm's adapter the uplink */
+/* qemu's usb-net in dev.vm, as the compositor says it, then let in. */
+#define DEVNET_ADAPTER	"0525:a4a2 class 02, not authorized"
+#define DEVNET_AUTH	"dev: 1-1 0525:a4a2 authorized"
+/* dev.vm's agent: its frames to its port (guest.c's dev_link). */
+#define DEVNET_REDIRECT	"the adapter, its frames through the port"
+/* F9's consent, the monitor's gate, then the net VM's lease on it. */
+#define DEVNET_CONSENT	"dev.vm: the uplink's consent given in F9"
+#define DEVNET_GATE	"dev.vm: its uplink 0525:a4a2 on the switch"
+#define DEVNET_LEASE	"trunk: uplink: lease on wired NIC 00:00.0"
+/*
+ * Down presses on F9's table to 00:1d.0 on the proof machine: its three
+ * ROM records, then the NVMe, the stick's xHCI and the GPU before it.
+ */
+#define DEVNET_F9_DOWNS	6
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
@@ -259,6 +281,7 @@ static int		 nokvm;
 static int		 only_nfs;	/* TRAVEL_ONLY=nfs */
 static int		 only_local;	/* TRAVEL_ONLY=local */
 static int		 only_hot;	/* TRAVEL_ONLY=hotdisk */
+static int		 only_devvm;	/* TRAVEL_ONLY=devvm */
 
 /* What a boot leaves: its log's path and whether it ran clean. */
 struct boot {
@@ -1649,6 +1672,96 @@ devvm_why(char *why, size_t len)
 	free(t);
 }
 
+/*
+ * devnet, boot DEVNET_BOOT, dev_vm on: qemu's usb-net
+ * plugged into dev.vm's xHCI, said on its bus not authorized, let in by
+ * F7's scan and accept (r, a, y); dev.vm's agent redirects its frames to
+ * its port.  F9 (MOD+F9), down to 00:1d.0 (DEVNET_F9_DOWNS on the proof
+ * machine's table), Enter on it, Enter on its uplink, the world's
+ * password: the consent recorded; the monitor ends the trunk, the next
+ * takes dev.vm's link, the gate adds the port; the PCI NIC's cable out,
+ * the net VM leases on dev.vm's link.  F9's screens kept:
+ * devnet-f9*.ppm.
+ */
+static void
+devnet_boot(void)
+{
+	static char	 shot[3][PATH_MAX + 32];
+	const char	*av[96];
+	int		 i, n = 0;
+
+	for (i = 0; i < 3; i++)
+		(void)snprintf(shot[i], sizeof(shot[i]), "%s/devnet-f9-%d.ppm",
+		    outdir, i);
+	av[n++] = "--usb-hcd";
+	av[n++] = "--until";
+	av[n++] = "dev: on the bus";
+	av[n++] = "--usb-net";
+	av[n++] = "--until";
+	av[n++] = DEVNET_ADAPTER;
+	av[n++] = "--key";
+	av[n++] = "meta_l f7";
+	av[n++] = "--wait";
+	av[n++] = "3";
+	av[n++] = "--key";
+	av[n++] = "r";
+	av[n++] = "--wait";
+	av[n++] = "3";
+	av[n++] = "--key";
+	av[n++] = "a";
+	av[n++] = "--wait";
+	av[n++] = "2";
+	av[n++] = "--key";
+	av[n++] = "y";
+	av[n++] = "--until";
+	av[n++] = DEVNET_AUTH;
+	av[n++] = "--key";
+	av[n++] = "esc";
+	av[n++] = "--until";
+	av[n++] = DEVNET_REDIRECT;
+	av[n++] = "--key";
+	av[n++] = "meta_l f9";
+	av[n++] = "--wait";
+	av[n++] = "3";
+	av[n++] = "--keyshot";
+	av[n++] = shot[0];
+	for (i = 0; i < DEVNET_F9_DOWNS; i++) {
+		av[n++] = "--key";
+		av[n++] = "down";
+	}
+	av[n++] = "--key";
+	av[n++] = "ret";
+	av[n++] = "--wait";
+	av[n++] = "2";
+	av[n++] = "--keyshot";
+	av[n++] = shot[1];
+	av[n++] = "--key";
+	av[n++] = "ret";
+	av[n++] = "--wait";
+	av[n++] = "2";
+	av[n++] = "--keyshot";
+	av[n++] = shot[2];
+	av[n++] = "--type-env";
+	av[n++] = "SWM_TEST_PASS";
+	av[n++] = "--until";
+	av[n++] = DEVNET_CONSENT;
+	av[n++] = "--until";
+	av[n++] = DEVNET_GATE;
+	av[n++] = "--cable-out";
+	av[n++] = "--until";
+	av[n++] = DEVNET_LEASE;
+	av[n++] = "--powerdown";
+	av[n] = NULL;
+	boot(DEVNET_BOOT, WORLD, pass1, "session ab: launched", 0, av,
+	    (const char *[]){ "dev.vm: started", DEVNET_ADAPTER, DEVNET_AUTH,
+	    DEVNET_REDIRECT, DEVNET_CONSENT, DEVNET_GATE,
+	    "net: dev.vm: its link up", "qemu_console: the cable out",
+	    DEVNET_LEASE, NULL },
+	    (const char *[]){ "MAC refused", "a link refused",
+	    "dev.vm: no uplink port", "uplink: refused",
+	    "sent what is not dev.vm's", NULL });
+}
+
 /* Why boot b failed, or "": a boot never run failed too. */
 static const char *
 boot_why(int b)
@@ -2691,8 +2804,10 @@ main(int argc, char *argv[])
 	    strcmp(getenv("TRAVEL_ONLY"), "local") == 0;
 	only_hot = getenv("TRAVEL_ONLY") != NULL &&
 	    strcmp(getenv("TRAVEL_ONLY"), "hotdisk") == 0;
+	only_devvm = getenv("TRAVEL_ONLY") != NULL &&
+	    strcmp(getenv("TRAVEL_ONLY"), "devvm") == 0;
 	plan = only_nfs ? NFS_PLAN : only_local ? PLAN - NFS_PLAN - HOT_PLAN :
-	    only_hot ? HOT_PLAN : PLAN;
+	    only_hot ? HOT_PLAN : only_devvm ? DEVVM_PLAN : PLAN;
 	tally_plan(plan);
 	e2e_signals();
 	if (argc != 3) {
@@ -2782,6 +2897,20 @@ main(int argc, char *argv[])
 
 	if (only_hot)
 		goto hot_leg;
+	/*
+	 * TRAVEL_ONLY=devvm: dev.vm's legs alone, a blank disk as the place,
+	 * allow_hotplug off as the f7 leg leaves it in a whole run.
+	 */
+	if (only_devvm) {
+		if (blank_disk(place, PLACE_SIZE) != 0 ||
+		    conf_edit("allow_hotplug\t\t= 1\n", NULL, "hotplug-off") != 0) {
+			for (k = 0; k < plan; k++)
+				tally_fail("not reached: no place disk, or "
+				    "allow_hotplug not dropped");
+			goto done;
+		}
+		goto devvm_leg;
+	}
 	/*
 	 * nfs's own disk, a copy before the USB place: rescue makes a place
 	 * only for a world with none, as a user who starts with NFS has.
@@ -3233,6 +3362,7 @@ main(int argc, char *argv[])
 	    "no password asked, and the world boots off it; swmdata named "
 	    "as the ESP refused%s%s", why[0] != '\0' ? ": " : "", why);
 
+devvm_leg:
 	/*
 	 * devvm: dev_vm on in the first world's config, a boot with an xHCI
 	 * with nothing on it (qemu_console --usb-hcd, 00:1d.0, its record
@@ -3272,6 +3402,7 @@ main(int argc, char *argv[])
 		    "dev.vm: no controller given", "launch failed",
 		    "sent what is not dev.vm's", "could not be handed its bus",
 		    "monitor refused", "not the device to authorize", NULL });
+		devnet_boot();
 		if (conf_edit(DEVVM_LINE, NULL, "devvm-off") != 0)
 			say(&boots[DEVVM_BOOT], "dev_vm not dropped from the "
 			    "config (see %s/devvm-off.out)", outdir);
@@ -3284,8 +3415,14 @@ main(int argc, char *argv[])
 	    "none; a mouse plugged into it said on its bus, not authorized "
 	    "until F7 accepted it, then its motion a program's%s%s",
 	    why[0] != '\0' ? ": " : "", why);
+	tally_check(boot_why(DEVNET_BOOT)[0] == '\0', "devnet: a USB network "
+	    "adapter in dev.vm let in by F7, its frames to its port; F9's "
+	    "consent under the password; the gate open; the PCI NIC's cable "
+	    "out, and the net VM's lease on dev.vm's link%s%s",
+	    boot_why(DEVNET_BOOT)[0] != '\0' ? ": " : "",
+	    boot_why(DEVNET_BOOT));
 
-	if (only_local)
+	if (only_local || only_devvm)
 		goto done;
 hot_leg:
 	hot_legs();
