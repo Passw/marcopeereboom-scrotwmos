@@ -451,3 +451,9 @@ CONFIG_FW_LOADER_COMPRESS_ZSTD=y
 # VM's kernel reads its table; a USB stick's reaches no partition parser
 # here.
 CONFIG_BLK_PART_SCAN_ASKED=y
+
+# A container's hot-plug disk is served by a disk VM: its files reach the
+# container through a FUSE mount the monitor makes, its /dev/fuse given to
+# that VM's VMM.  The dom0 kernel parses FUSE replies, never the disk's
+# file system.
+CONFIG_FUSE_FS=y
