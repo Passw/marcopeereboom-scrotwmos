@@ -1325,6 +1325,31 @@ test_links(void)
 	    links_up(fd, "eth1", 0) == 0 &&
 	    strcmp(links_ticks(&l, "eth1", NET_AGENT_HOLD), "eth1") == 0,
 	    "links: its carrier not read, the link down: it holds");
+	/* dev.vm's link, the last wired one: its carrier dev.vm's word. */
+	ok = nl_veth_add(fd, "p5", NET_UPLINK_DEV, NULL) == 0 &&
+	    nl_link_move(fd, (int)if_nametoindex("p5"), far, "p5") == 0 &&
+	    links_up(fd, NET_UPLINK_DEV, 1) == 0 &&
+	    links_cable(home, far, "p5", 1) == 0;
+	(void)strlcpy(l.wired[l.nwired++], NET_UPLINK_DEV, IFNAMSIZ);
+	ok = ok && net_dhcp_carrier(NET_UPLINK_DEV) == 0;
+	net_dhcp_devvm(1);
+	tally_check(ok && net_dhcp_carrier(NET_UPLINK_DEV) == 1,
+	    "links: dev.vm's down until dev.vm says its adapter up, then its "
+	    "carrier");
+	tally_check(links_up(fd, "eth1", 1) == 0 &&
+	    strcmp(links_ticks(&l, NET_UPLINK_DEV, 1), "eth2") == 0,
+	    "links: dev.vm's carries: a NIC with carrier takes it at once");
+	tally_check(links_cable(home, far, "p2", 0) == 0 &&
+	    strcmp(links_ticks(&l, "eth2", NET_AGENT_HOLD), NET_UPLINK_DEV) ==
+	    0 && strcmp(links_ticks(&l, NET_UPLINK_DEV, NET_AGENT_HOLD),
+	    NET_UPLINK_DEV) == 0,
+	    "links: no NIC's cable in: dev.vm's carries, and holds");
+	net_dhcp_devvm(0);
+	tally_check(net_dhcp_carrier(NET_UPLINK_DEV) == 0 &&
+	    nl_link_del(fd, NET_UPLINK_DEV) == 0 &&
+	    net_dhcp_carrier(NET_UPLINK_DEV) == 0,
+	    "links: dev.vm's adapter down, or its port gone: no carrier");
+	l.nwired--;
 	tally_check(nl_link_del(fd, "eth0") == 0 &&
 	    net_agent_links(s, &l) == -1 && l.nwired == 2,
 	    "links: no trunk: -1, the NICs listed all the same");
@@ -1534,7 +1559,7 @@ test_agent_wifi(void)
 	memcpy(in.u.net_wifi_join.ssid, "home", 4);
 	in.u.net_wifi_join.key_len = 8;
 	memcpy(in.u.net_wifi_join.key, "password", 8);
-	a.wifi = 0;
+	a.card = 0;
 	said[0] = '\0';
 	tally_check(net_agent_msg(&a, &in, &out) == 0 &&
 	    strstr(said, "no card") != NULL &&
@@ -1544,7 +1569,8 @@ test_agent_wifi(void)
 		tally_check(0, "wifi: socketpair");
 		return;
 	}
-	a.wifi = sv[0];
+	a.card = 1;
+	a.uplink = sv[0];
 	tally_check(net_agent_msg(&a, &in, &out) == 0 &&
 	    recv(sv[1], &got, sizeof(got), MSG_DONTWAIT) ==
 	    (ssize_t)sizeof(got) && got.type == BUS_MSG_NET_WIFI_JOIN &&
@@ -1560,6 +1586,29 @@ test_agent_wifi(void)
 	    "wifi: PID 1's socket gone: the net VM stops");
 	(void)close(sv[0]);
 	explicit_bzero(&in, sizeof(in));
+
+	/* dev.vm's adapter: to PID 1 whole, a card or none. */
+	in.hdr.type = BUS_MSG_NET_DEVVM_LINK;
+	memcpy(in.u.dev_link.mac, "\x02\x11\x22\x33\x44\x55", 6);
+	in.u.dev_link.carrier = 1;
+	in.u.dev_link.mbps = 1000;
+	a.card = 0;
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) {
+		tally_check(0, "dev.vm: socketpair");
+		return;
+	}
+	a.uplink = sv[0];
+	tally_check(net_agent_msg(&a, &in, &out) == 0 &&
+	    recv(sv[1], &got, sizeof(got), MSG_DONTWAIT) ==
+	    (ssize_t)sizeof(got) && got.type == BUS_MSG_NET_DEVVM_LINK &&
+	    memcmp(&got.u.devvm, &in.u.dev_link, sizeof(got.u.devvm)) == 0,
+	    "dev.vm: its link to PID 1, whole, with no card");
+	in.u.dev_link.carrier = 2;
+	tally_check(net_agent_msg(&a, &in, &out) == 0 &&
+	    recv(sv[1], &got, sizeof(got), MSG_DONTWAIT) == -1,
+	    "dev.vm: a link the bus refuses: nothing to PID 1");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
 	explicit_bzero(&got, sizeof(got));
 }
 

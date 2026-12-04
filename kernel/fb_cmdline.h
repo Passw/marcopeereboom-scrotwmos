@@ -87,6 +87,15 @@ int	gpu_cmdline_compute(const char *line);
 int	net_role_cmdline(const char *line);
 
 /*
+ * Whether the net VM takes dev.vm's link (NET_UPLINK_DEV) among its
+ * wired ones, from swm_devvm=1, which only the trunk's VMM writes (-L),
+ * while the owner's consent stands: 0 absent, 1, or -1 for anything else.
+ */
+#define NET_DEVVM_KEY		"swm_devvm="
+#define NET_DEVVM_WORD		"1"
+int	net_devvm_cmdline(const char *line);
+
+/*
  * The gfx VM's role, from swm_gfx=<role>, which only the gfx VM's VMM
  * (-W) writes: GFX_ROLE_NONE when absent, GFX_ROLE_TRUNK for "trunk", -1
  * for anything else -- a role unknown or with a tail, a second token, or

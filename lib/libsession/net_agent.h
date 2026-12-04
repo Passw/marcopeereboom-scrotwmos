@@ -42,14 +42,16 @@ struct net_agent {
 	uint64_t	 peer_minor;	/* the compositor's bus minor */
 	void		(*say)(const char *line);	/* the log */
 	int		 pid1;		/* PID 1's end for a port's ADD and DEL */
-	int		 wifi;		/* PID 1's Wi-Fi end; 0 or -1: no card */
+	int		 uplink;	/* PID 1's uplink end */
+	int		 card;		/* a Wi-Fi card: a JOIN and a mode go */
 };
 
 /*
  * A record between PID 1 and the agent, on their uplink socket: up, the
  * supplicant's SCAN and LINK, the uplink's UPLINK and the counters'
  * STATS, to be sent on the
- * bus; down, a JOIN and an UPLINK_MODE as the compositor sent them.
+ * bus; down, a JOIN, an UPLINK_MODE and dev.vm's NET_DEVVM_LINK as the
+ * compositor sent them.
  * type the bus's BUS_MSG_NET_*, the payload its own.
  */
 struct net_agent_rec {
@@ -61,6 +63,7 @@ struct net_agent_rec {
 		struct bus_net_uplink		uplink;
 		struct bus_net_uplink_mode	mode;
 		struct bus_net_stats		stats;
+		struct bus_dev_link		devvm;
 	} u;
 };
 
@@ -176,7 +179,9 @@ int	net_agent_links(int s, struct net_links *l);
  * be read (net_dhcp_carrier); else the first of l's wired NICs that has
  * carrier, once cur has had none for NET_AGENT_HOLD ticks in a row
  * (*out, the caller's, 0 at the start): a cable that blips, or a NIC
- * still negotiating, keeps its lease.  With none, cur.
+ * still negotiating, keeps its lease.  With none, cur.  dev.vm's link
+ * (NET_UPLINK_DEV), the last of l's, gives way at once to a NIC that
+ * has carrier.
  */
 #define NET_AGENT_HOLD	5
 const char	*net_agent_wired(const struct net_links *l, const char *cur,

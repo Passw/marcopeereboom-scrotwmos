@@ -205,3 +205,27 @@ dev_agent_input_add(struct bus_msg *out, uint16_t type, uint16_t code,
 	e->value = value;
 	return (type == BUS_EV_SYN || in->n == BUS_DEV_EVENTS);
 }
+
+void
+dev_agent_link_rec(const char *sysroot, const char *ifname,
+    const uint8_t mac[BUS_DEV_LINK_MAC], int carrier, struct bus_dev_link *out)
+{
+	static const uint8_t	 none[BUS_DEV_LINK_MAC];
+	char			 dir[PATH_MAX], v[16], *end;
+	long			 mbps;
+
+	memset(out, 0, sizeof(*out));
+	if (ifname == NULL)
+		return;
+	memcpy(out->mac, mac, sizeof(out->mac));
+	/* No MAC: as no adapter, the record valid. */
+	if (memcmp(mac, none, sizeof(none)) == 0)
+		return;
+	out->carrier = carrier != 0;
+	if (snprintf(dir, sizeof(dir), "%s/class/net/%s", sysroot, ifname) >=
+	    (int)sizeof(dir) || sys_line(dir, "speed", v, sizeof(v)) != 0)
+		return;
+	mbps = strtol(v, &end, 10);
+	if (end != v && *end == '\0' && mbps > 0 && mbps <= BUS_DEV_LINK_MBPS)
+		out->mbps = (uint32_t)mbps;
+}

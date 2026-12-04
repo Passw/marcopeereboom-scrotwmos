@@ -472,13 +472,18 @@ static int			monitor_devvm_ran;
 /*
  * Whether the net VM has a NIC to route through: the world has a network
  * (net_uplink = auto), and one of the box's NICs goes round the
- * hand-off's cycle (mon_scrub_cycles), its gate passed.
+ * hand-off's cycle (mon_scrub_cycles), its gate passed, or dev.vm's
+ * adapter has the owner's consent to be one and the dom0 takes no lease
+ * of its own, whose NAT a session keeps.
  */
 static int
 monitor_nics_ok(void)
 {
 	size_t	g;
 
+	if (privsep_uplink && privsep_dev_vm && monitor_uplink_consent &&
+	    !monitor_nat_nic)
+		return (1);
 	for (g = 0; privsep_uplink && g < devs.ng; g++)
 		if (gpu_is_net(&devs.fn[devs.g[g].fi]) &&
 		    mon_scrub_cycles(&devs, g))
@@ -7669,6 +7674,8 @@ monitor_uplink_give(const struct bus_dev_usb *u, const char *pass)
 	monitor_uplink_consent = 1;
 	warnx("dev.vm: the uplink's consent given in F9, for %s:%s, recorded",
 	    r.vendor, r.product);
+	monitor_trunk_kill("ends: dev.vm's uplink consented to in F9, the next "
+	    "trunk takes its link");
 	return (NULL);
 }
 
@@ -7681,6 +7688,9 @@ monitor_uplink_revoke(void)
 {
 	int	rc;
 
+	if (monitor_uplink_consent)
+		monitor_trunk_kill("ends: dev.vm's uplink taken back in F9, the "
+		    "next trunk is without its link");
 	monitor_uplink_consent = 0;
 	memset(&monitor_uplink_rec, 0, sizeof(monitor_uplink_rec));
 	if ((rc = monitor_keys_uplink_drop(monitor_gpu_dir)) < 0)
@@ -10266,12 +10276,18 @@ monitor_trunk_tick(void)
 			if (privsep_uplink)
 				monitor_units_give(&cfg, GPU_ROLE_NET, "trunk",
 				    NET_TRUNK_NAME, &monitor_trunk_units);
+			/* dev.vm's link, while the owner's consent stands. */
+			cfg.net_devvm = privsep_uplink && privsep_dev_vm &&
+			    monitor_uplink_consent;
 			if (cfg.vfio_group[0] > 0) {
 				/* Their firmware, the NICs' alone (mon_netfw.h). */
 				if (mon_netfw_open("/" KEYS_FIRMWARE_DIR
 				    KEYS_FIRMWARE_NETVM, &cfg, errbuf,
 				    sizeof(errbuf)) == 0 && errbuf[0] != '\0')
 					warnx("trunk: no firmware: %s", errbuf);
+			}
+			/* An uplink's: the NICs', or dev.vm's link. */
+			if (cfg.vfio_group[0] > 0 || cfg.net_devvm) {
 				cfg.net_dns = privsep_dns;
 				memcpy(cfg.net_ntp, privsep_ntp.a,
 				    sizeof(cfg.net_ntp));

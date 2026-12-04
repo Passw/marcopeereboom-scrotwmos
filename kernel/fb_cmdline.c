@@ -295,6 +295,12 @@ net_role_cmdline(const char *line)
 	}
 }
 
+int
+net_devvm_cmdline(const char *line)
+{
+	return (role_word(line, NET_DEVVM_KEY, NET_DEVVM_WORD));
+}
+
 /*
  * A role's token key + word in line, whole and once, and none of the
  * words in other, which only other machines are given, beside it: 1.
@@ -324,8 +330,9 @@ int
 gfx_role_cmdline(const char *line)
 {
 	static const char *const	 other[] = {
-		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, DEV_ROLE_KEY,
-		DISK_ROLE_KEY, "swm_share=", "swm_user=", "swm_fb="
+		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, NET_DEVVM_KEY,
+		DEV_ROLE_KEY, DISK_ROLE_KEY, "swm_share=", "swm_user=",
+		"swm_fb="
 	};
 
 	switch (role_alone(line, GFX_ROLE_KEY, GFX_ROLE_TRUNK_WORD, other,
@@ -348,8 +355,9 @@ int
 dev_role_cmdline(const char *line)
 {
 	static const char *const	 other[] = {
-		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, GFX_ROLE_KEY,
-		DISK_ROLE_KEY, "swm_share=", "swm_user=", "swm_fb="
+		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, NET_DEVVM_KEY,
+		GFX_ROLE_KEY, DISK_ROLE_KEY, "swm_share=", "swm_user=",
+		"swm_fb="
 	};
 
 	switch (role_alone(line, DEV_ROLE_KEY, DEV_ROLE_USB_WORD, other,
@@ -372,8 +380,8 @@ int
 disk_role_cmdline(const char *line)
 {
 	static const char *const	 other[] = {
-		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, GFX_ROLE_KEY,
-		DEV_ROLE_KEY, "swm_share=", "swm_fb="
+		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, NET_DEVVM_KEY,
+		GFX_ROLE_KEY, DEV_ROLE_KEY, "swm_share=", "swm_fb="
 	};
 
 	switch (role_alone(line, DISK_ROLE_KEY, DISK_ROLE_FUSE_WORD, other,

@@ -40,7 +40,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	21	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	22	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -62,7 +62,8 @@
 					 * FILE_IN, _TAKEN, _FAILED; 20:
 					 * SPAWN_OWN; 21:
 					 * NET_STATS a port more,
-					 * dev.vm's */
+					 * dev.vm's; 22: DEV_LINK,
+					 * NET_DEVVM_LINK */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -74,6 +75,8 @@
  * for each of its ports, dev.vm's too, from the net VM (see below).
  */
 #define BUS_MINOR_NET_STATS	21
+/* The minor DEV_LINK needs of the compositor, NET_DEVVM_LINK of the net VM. */
+#define BUS_MINOR_DEV_LINK	22
 /*
  * The minor of a session's menus: it says when one opens and closes
  * (MENU), and takes a POINTER press on surface 0 as a press outside
@@ -441,6 +444,14 @@
  * one keyboard and one pointer of a program's (KEY_PROGRAM).
  */
 #define BUS_MSG_DEV_INPUT	0x0803	/* dev.vm -> compositor */
+/*
+ * And LINK, dev.vm's PID 1 alone: its USB network adapter's carrier, MAC
+ * and speed, at each change; the compositor passes it on to the net VM
+ * as NET_DEVVM_LINK, at a bounded rate.  At minor BUS_MINOR_DEV_LINK or
+ * more.
+ */
+#define BUS_MSG_DEV_LINK	0x0804	/* dev.vm -> compositor */
+#define BUS_MSG_NET_DEVVM_LINK	0x060a	/* compositor -> net VM */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -1327,6 +1338,23 @@ _Static_assert(sizeof(struct bus_dev_usb) == BUS_DEV_PORT + BUS_DEV_ATTRS *
     "the device messages are packed");
 
 /*
+ * BUS_MSG_DEV_LINK, BUS_MSG_NET_DEVVM_LINK -- dev.vm's USB network
+ * adapter, the one it joins to its port: its MAC as the adapter has it,
+ * its carrier (0 or 1) and its speed in Mbit/s (0 unknown, at most
+ * BUS_DEV_LINK_MBPS).  No adapter: all zeros.  Whether the MAC is one a
+ * link may take is the net VM's check.
+ */
+#define BUS_DEV_LINK_MAC	6
+#define BUS_DEV_LINK_MBPS	400000
+struct bus_dev_link {
+	uint8_t		mac[BUS_DEV_LINK_MAC];
+	uint8_t		pad[2];
+	uint32_t	carrier;
+	uint32_t	mbps;
+};
+_Static_assert(sizeof(struct bus_dev_link) == 16, "the link is packed");
+
+/*
  * BUS_MSG_NET_UPLINK_MODE -- which of wired and Wi-Fi, both in the net
  * VM, carries the uplink, wired any of its wired NICs with a cable in:
  * WIRED, wired while a cable has carrier, else Wi-Fi; WIFI, Wi-Fi while
@@ -1453,6 +1481,7 @@ struct bus_msg {
 		struct bus_dev_gone		dev_gone;
 		struct bus_dev_auth		dev_auth;
 		struct bus_dev_input		dev_input;
+		struct bus_dev_link		dev_link;
 	} u;
 };
 _Static_assert(sizeof(struct bus_wifi_net) == 40 &&
@@ -1825,6 +1854,8 @@ int		bus_msg_validate_dev_gone(const struct bus_dev_gone *g);
 int		bus_msg_validate_dev_auth(const struct bus_dev_auth *a);
 /* INPUT: n within, each event of n one INPUT names, past n zeros.  0 or -1. */
 int		bus_msg_validate_dev_input(const struct bus_dev_input *in);
+/* LINK: carrier 0 or 1, mbps within, pad 0; all zeros with no MAC.  0 or -1. */
+int		bus_msg_validate_dev_link(const struct bus_dev_link *l);
 /* Whether an event is one an INPUT names (its sender's check too).  1 or 0. */
 int		bus_msg_dev_event_ok(uint16_t type, uint16_t code, int32_t value);
 

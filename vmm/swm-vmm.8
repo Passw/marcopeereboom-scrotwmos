@@ -45,6 +45,7 @@
 |
 .Fl T Ar fd Op Fl D Ar resolver
 .Op Fl P Ar servers
+.Op Fl L
 |
 .Fl W Ar fd Op Fl Y Ar n : Ns Ar rfd : Ns Ar ffd : Ns Ar efd ...
 |
@@ -191,6 +192,13 @@ and
 .Fl I
 give the sha256 each must have.
 A file that reads otherwise boots nothing.
+.It Fl L
+With
+.Fl T
+only: the net VM takes the device VM's network link among its wired
+links, last.
+The root monitor gives it while the owner's consent to that uplink
+stands.
 .It Fl M Ar fd
 .Pa /dev/kvm ,
 opened read-write by the launcher.

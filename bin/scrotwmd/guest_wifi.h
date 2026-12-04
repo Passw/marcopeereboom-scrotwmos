@@ -35,6 +35,8 @@
 
 #include "lib/libbus/bus_msg.h"
 
+struct net_agent_rec;
+
 #define GUEST_WPA_PROG		"/wpa_supplicant"
 #define GUEST_WPA_ROOT		"/var/wpa"	/* its chroot */
 #define GUEST_WPA_CTRL		"/c"		/* its control dir, in it */
@@ -83,8 +85,11 @@ int	guest_wifi_count(const struct guest_wifi *w, struct bus_net_count *c);
 void	guest_wifi_tick(struct guest_wifi *w, uint64_t now);
 /* Its events readable on ev: a scan's results or the link sent on. */
 void	guest_wifi_event(struct guest_wifi *w);
-/* The agent's record readable on afd: the dom0's choice made, or none. */
-void	guest_wifi_agent(struct guest_wifi *w);
+/*
+ * The agent's record r, read on afd: the dom0's choice made, or none.
+ * r, a JOIN's key in it, the caller's to wipe.
+ */
+void	guest_wifi_agent(struct guest_wifi *w, const struct net_agent_rec *r);
 /*
  * Whether pid, reaped with status st at now (ms), was the supplicant's:
  * its sockets closed, its status said.

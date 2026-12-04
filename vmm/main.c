@@ -57,6 +57,9 @@
  * takes no descriptor (SO_PASSRIGHTS off), and no framebuffer on it, as
  * the net VM is headless; and no socket for stdio: its filter lets sendmsg
  * through, which can carry a descriptor the filter cannot see.
+ * -L, only with -T, tells the net VM it takes dev.vm's link among its
+ * wired ones (swm_devvm=1): the monitor's word, while the owner's
+ * consent to dev.vm's uplink stands.
  *
  * -W makes the guest the gfx VM: <fd> is the control socket the monitor
  * sends each client's port on, and the console gets a third port, the
@@ -525,7 +528,7 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
     const char *peers, const struct guest_user *user, const char *ipcfg,
-    int trunk, int gfx, int dev, int dsk, uint32_t dns,
+    int trunk, int devlink, int gfx, int dev, int dsk, uint32_t dns,
     const uint32_t *ntp, int nntp, int hvc, int compute)
 {
 	struct in_addr	in;
@@ -671,14 +674,15 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * nvidia-uvm and makes its nodes.
 	 */
 	n = snprintf(buf, len,
-	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s%s%s%s",
+	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s%s%s%s%s",
 	    hvc ? "hvc0" : "ttyS0", fbarg, usrarg, sharearg, iparg, trunk ?
 	    " quiet clocksource=kvm-clock initramfs_options=size=100% "
 	    NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
 	    "", gfx ? " " GFX_ROLE_KEY GFX_ROLE_TRUNK_WORD : "",
 	    dev ? " " DEV_ROLE_KEY DEV_ROLE_USB_WORD : "",
 	    dsk ? " " DISK_ROLE_KEY DISK_ROLE_FUSE_WORD : "", dnsarg,
-	    ntparg, compute ? " swm_gpu=compute" : "");
+	    ntparg, devlink ? " " NET_DEVVM_KEY NET_DEVVM_WORD : "",
+	    compute ? " swm_gpu=compute" : "");
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -725,6 +729,7 @@ main(int argc, char **argv)
 	int			 nvfg = 0;
 	int			 compute = 0;	/* -U: and for computing */
 	int			 devvm = 0;	/* -O: the device VM */
+	int			 devlink = 0;	/* -L: dev.vm's link */
 	int			 place = 0;	/* -p: ttvm */
 	const char		*vfa = NULL;	/* -A: its functions */
 	int			 vfd[VFIO_FN_MAX], nvfd = 0;
@@ -778,7 +783,8 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:H:I:i:K:k:M:m:N:n:OP:pQ:R:r:S:s:T:t:Uu:V:W:Y:x:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:H:I:i:K:k:LM:m:N:n:OP:pQ:R:r:S:s:T:t:"
+	    "Uu:V:W:Y:x:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -798,6 +804,9 @@ main(int argc, char **argv)
 			break;
 		case 'U':
 			compute = 1;
+			break;
+		case 'L':
+			devlink = 1;
 			break;
 		case 'O':
 			devvm = 1;
@@ -933,7 +942,7 @@ main(int argc, char **argv)
 			    " [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]]"
 			    " [-Q fd [-H fd]] |"
 			    " -x fd -u name:uid:gid -Q fd -H fd |"
-			    " -T fd [-D resolver] [-P servers] |"
+			    " -T fd [-D resolver] [-P servers] [-L] |"
 			    " -W fd [-Y n:fd:fd:fd ...] |"
 			    " -O -C fd -V fd [-V fd ...] -A addr[,addr...]"
 			    " [-f fd] [-n fd]]");
@@ -983,6 +992,9 @@ main(int argc, char **argv)
 	if (dns.s_addr != 0 && ctl < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-D needs -T: the resolver is the net VM's clients'");
+	if (devlink && ctl < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-L needs -T: dev.vm's link is the net VM's");
 	if (nntp > 0 && ctl < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-P needs -T: the time servers are the net VM's");
@@ -1305,9 +1317,8 @@ main(int argc, char **argv)
 	if (ny > 0 && vgpu_slots_start(&vm, yrfd, yffd, yefd) != 0)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
-	    user, netip, ctl >= 0, wct >= 0, devvm, fuse >= 0,
-	    ntohl(dns.s_addr), ntp,
-	    nntp, !as_is || signed_blob, compute);
+	    user, netip, ctl >= 0, devlink, wct >= 0, devvm, fuse >= 0,
+	    ntohl(dns.s_addr), ntp, nntp, !as_is || signed_blob, compute);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = ACPI_DEV_CONSOLE;	/* hvc0; port 0 is the bus, if any */

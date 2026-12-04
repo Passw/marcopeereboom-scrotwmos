@@ -341,9 +341,12 @@ long	net_dhcp_ups_of(unsigned int flags, long count);
 
 /*
  * The link's carrier, over rtnetlink too: 1 up, 0 down, -1 unreadable
- * or a link that is not up.  Stub: -1.
+ * or a link that is not up.  NET_UPLINK_DEV's, dev.vm's link, 0 unless
+ * net_dhcp_devvm said its adapter up, whether or not it is there: it is
+ * no NIC's here.  Stub: -1.
  */
 int	net_dhcp_carrier(const char *ifname);
+void	net_dhcp_devvm(int up);
 
 /*
  * An up edge: *was the last reading, now this one (-1: none).  No

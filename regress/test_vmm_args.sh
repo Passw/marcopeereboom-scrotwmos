@@ -34,7 +34,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=44
+PLAN=45
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -124,6 +124,8 @@ refused "-O with -T" "-O takes no -T, -W or -p" -O -T 9
 refused "-O with -G" "-O takes no -G, -R, -E or -U" -O -G none
 refused "-O with -N" "-O takes no -N, -s, -g or -S" -O -N ip=1
 refused "-O with -b" "-O takes no -b or -u" -O -b 8
+# dev.vm's link: the net VM's alone.
+refused "-L without -T" "-L needs -T" -L
 
 # A container open for reading alone is not one the VMM can use.
 timeout 30 "$VMM" -C 6 -V 8 -A "$FN" -t 1 6< /dev/null 8<> "$WORK/b" \

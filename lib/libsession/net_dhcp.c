@@ -24,11 +24,15 @@
 #endif
 
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_switch.h"	/* NET_UPLINK_DEV */
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session_caps.h"
 
 #include <limits.h>
 #include <string.h>
+
+/* dev.vm's adapter's carrier, its MAC checked (net_dhcp_devvm). */
+static int	net_dhcp_devvm_up;
 
 #ifdef NET_DHCP_BUILT
 
@@ -1248,6 +1252,9 @@ net_dhcp_carrier(const char *ifname)
 {
 	struct nl_link	l;
 
+	/* dev.vm's link: down unless dev.vm says its adapter is up. */
+	if (strcmp(ifname, NET_UPLINK_DEV) == 0 && !net_dhcp_devvm_up)
+		return (0);
 	if (nl_link_get(ifname, 0, &l) != 0 || (l.flags & IFF_UP) == 0)
 		return (-1);	/* no carrier to read on a link that is down */
 	return (l.carrier);
@@ -2004,6 +2011,12 @@ net_dhcp_link(struct net_dhcp *nd, long ups)
 }
 
 #endif /* NET_DHCP_BUILT */
+
+void
+net_dhcp_devvm(int up)
+{
+	net_dhcp_devvm_up = up != 0;
+}
 
 long
 net_dhcp_ups_of(unsigned int flags, long count)

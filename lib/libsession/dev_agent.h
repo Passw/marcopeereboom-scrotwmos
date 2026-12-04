@@ -87,4 +87,14 @@ int	dev_agent_input_add(struct bus_msg *out, uint16_t type, uint16_t code,
 #define DEV_LINK_USB	2
 int	dev_agent_link(const char *sysroot, const char *ifname);
 
+/*
+ * The adapter ifname's DEV_LINK into out: its MAC mac, carrier 1 when
+ * carrier, its speed from sysroot's class/net/ifname/speed (0 when
+ * unread, unknown or past BUS_DEV_LINK_MBPS).  ifname NULL: no adapter,
+ * all zeros.
+ */
+void	dev_agent_link_rec(const char *sysroot, const char *ifname,
+	    const uint8_t mac[BUS_DEV_LINK_MAC], int carrier,
+	    struct bus_dev_link *out);
+
 #endif /* _DEV_AGENT_H_ */

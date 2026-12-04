@@ -851,6 +851,47 @@ test_dev_records(void)
 	    BUS_DIR_TO_SESSION, "dev: USB and GONE up, AUTH down");
 }
 
+/* dev.vm's adapter: its record checked; zeros alone with no MAC. */
+static void
+test_dev_link(void)
+{
+	struct bus_dev_link	l, v;
+
+	memset(&l, 0, sizeof(l));
+	tally_check(bus_msg_validate_dev_link(&l) == 0 &&
+	    bus_msg_vm_only(BUS_MSG_DEV_LINK) == BUS_VM_DEV &&
+	    bus_msg_vm_only(BUS_MSG_NET_DEVVM_LINK) == 0,
+	    "dev link: none, all zeros; dev.vm's alone to send");
+	memcpy(l.mac, "\x02\x11\x22\x33\x44\x55", 6);
+	l.carrier = 1;
+	l.mbps = 2500;
+	tally_check(bus_msg_validate_dev_link(&l) == 0,
+	    "dev link: a MAC, carrier up, 2.5 Gbit/s");
+	v = l;
+	v.carrier = 2;
+	tally_check(bus_msg_validate_dev_link(&v) == -1,
+	    "dev link: a carrier not 0 or 1");
+	v = l;
+	v.mbps = BUS_DEV_LINK_MBPS + 1;
+	tally_check(bus_msg_validate_dev_link(&v) == -1,
+	    "dev link: a speed past its bound");
+	v = l;
+	v.pad[1] = 1;
+	l.pad[0] = 1;
+	tally_check(bus_msg_validate_dev_link(&v) == -1 &&
+	    bus_msg_validate_dev_link(&l) == -1,
+	    "dev link: its padding not 0");
+	memset(&v, 0, sizeof(v));
+	v.carrier = 1;
+	l = v;
+	l.carrier = 0;
+	l.mbps = 100;
+	tally_check(bus_msg_validate_dev_link(&v) == -1 &&
+	    bus_msg_validate_dev_link(&l) == -1 &&
+	    bus_msg_validate_dev_link(NULL) == -1,
+	    "dev link: no MAC and a carrier or a speed; NULL");
+}
+
 /*
  * dev.vm's input: n 1 to 32, each event of n a key or button pressed or
  * released, a motion or wheel, a frame's end; past n zeros.
@@ -2979,7 +3020,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(564);
+	tally_plan(570);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -3009,6 +3050,7 @@ main(void)
 	test_net_uplink_mode();
 	test_dev_records();
 	test_dev_input();
+	test_dev_link();
 	test_buf_records();
 	test_buf_give_records();
 	test_scene();

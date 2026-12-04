@@ -649,33 +649,30 @@ radio_off(struct guest_wifi *w)
  * while it is off, the radio on, the supplicant started at the next tick
  * and the choice the dom0's again at its first scan.  Else made the
  * supplicant's one network: any before it removed, then added, said and
- * selected; none, removed alone.  The key in every buffer it passed
- * through wiped.
+ * selected; none, removed alone.  The key in its own buffers wiped; r
+ * is the caller's to wipe.
  */
 void
-guest_wifi_agent(struct guest_wifi *w)
+guest_wifi_agent(struct guest_wifi *w, const struct net_agent_rec *r)
 {
-	static struct net_agent_rec	 r;
 	char				 cmd[NET_WIFI_CMDS][NET_WIFI_CMD];
 	char				 re[32];
 	size_t				 i, n = 0;
-	ssize_t				 got;
 	int				 ok, id;
 
-	got = recv(w->afd, &r, sizeof(r), MSG_DONTWAIT);
-	if (got == (ssize_t)sizeof(r) && r.type == BUS_MSG_NET_UPLINK_MODE &&
-	    bus_msg_validate_net_uplink_mode(&r.u.mode) == 0) {
-		w->mode = r.u.mode.mode;
+	if (r->type == BUS_MSG_NET_UPLINK_MODE &&
+	    bus_msg_validate_net_uplink_mode(&r->u.mode) == 0) {
+		w->mode = r->u.mode.mode;
 		(void)snprintf(re, sizeof(re), "net: uplink: %s\n",
 		    bus_net_mode_name(w->mode));
 		guest_say(re);
 		goto out;
 	}
-	if (got != (ssize_t)sizeof(r) || r.type != BUS_MSG_NET_WIFI_JOIN ||
-	    bus_msg_validate_net_wifi_join(&r.u.join) != 0 ||
+	if (r->type != BUS_MSG_NET_WIFI_JOIN ||
+	    bus_msg_validate_net_wifi_join(&r->u.join) != 0 ||
 	    w->ifname[0] == '\0')
 		goto out;
-	if ((r.u.join.flags & BUS_WIFI_RADIO_OFF) != 0) {
+	if ((r->u.join.flags & BUS_WIFI_RADIO_OFF) != 0) {
 		if (!w->off)
 			radio_off(w);
 		goto out;
@@ -692,7 +689,7 @@ guest_wifi_agent(struct guest_wifi *w)
 		goto out;
 	(void)wpa_ask(w->cmd, "REMOVE_NETWORK all", re, sizeof(re));
 	w->id = -1;
-	if (r.u.join.kind == BUS_WIFI_JOIN_NONE) {
+	if (r->u.join.kind == BUS_WIFI_JOIN_NONE) {
 		link_say(w, BUS_WIFI_LINK_OFF);
 		goto out;
 	}
@@ -702,7 +699,7 @@ guest_wifi_agent(struct guest_wifi *w)
 	 */
 	if (wpa_ask(w->cmd, "ADD_NETWORK", re, sizeof(re)) < 0 ||
 	    (id = wpa_id(re)) < 0 ||
-	    net_wifi_join_cmds(&r.u.join, id, cmd, &n) != 0) {
+	    net_wifi_join_cmds(&r->u.join, id, cmd, &n) != 0) {
 		link_say(w, BUS_WIFI_LINK_OFF);
 		goto out;
 	}
@@ -718,15 +715,14 @@ guest_wifi_agent(struct guest_wifi *w)
 	}
 	w->id = id;
 	memset(&w->want, 0, sizeof(w->want));
-	memcpy(w->want.ssid, r.u.join.ssid, r.u.join.ssid_len);
-	w->want.ssid_len = (uint8_t)r.u.join.ssid_len;
-	w->want.sec = r.u.join.kind == BUS_WIFI_JOIN_SAE ?
+	memcpy(w->want.ssid, r->u.join.ssid, r->u.join.ssid_len);
+	w->want.ssid_len = (uint8_t)r->u.join.ssid_len;
+	w->want.sec = r->u.join.kind == BUS_WIFI_JOIN_SAE ?
 	    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK;
 	w->want.signal = -127;
 	link_say(w, BUS_WIFI_LINK_JOINING);
 out:
 	explicit_bzero(cmd, sizeof(cmd));
-	explicit_bzero(&r, sizeof(r));
 }
 
 int

@@ -201,6 +201,10 @@ static const struct msg_info msg_table[] = {
 	    "DEV_AUTH",		BUS_DIR_TO_SESSION },
 	{ BUS_MSG_DEV_INPUT,		sizeof(struct bus_dev_input),
 	    "DEV_INPUT",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_DEV_LINK,		sizeof(struct bus_dev_link),
+	    "DEV_LINK",		BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_NET_DEVVM_LINK,	sizeof(struct bus_dev_link),
+	    "NET_DEVVM_LINK",	BUS_DIR_TO_SESSION },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -911,7 +915,8 @@ bus_msg_vm_only(uint64_t type)
 	    type == BUS_MSG_NET_UPLINK || type == BUS_MSG_NET_STATS)
 		return (BUS_VM_NET);
 	return (type == BUS_MSG_DEV_USB || type == BUS_MSG_DEV_GONE ||
-	    type == BUS_MSG_DEV_INPUT ? BUS_VM_DEV : 0);
+	    type == BUS_MSG_DEV_INPUT || type == BUS_MSG_DEV_LINK ?
+	    BUS_VM_DEV : 0);
 }
 
 /* A string of a device message: NUL-terminated in len, 0 after it. */
@@ -1242,6 +1247,20 @@ bus_msg_validate_dev_input(const struct bus_dev_input *in)
 		if (!bus_msg_dev_event_ok(e->type, e->code, e->value))
 			return (-1);
 	}
+	return (0);
+}
+
+int
+bus_msg_validate_dev_link(const struct bus_dev_link *l)
+{
+	static const uint8_t	none[BUS_DEV_LINK_MAC];
+
+	if (l == NULL || l->pad[0] != 0 || l->pad[1] != 0 || l->carrier > 1 ||
+	    l->mbps > BUS_DEV_LINK_MBPS)
+		return (-1);
+	if (memcmp(l->mac, none, sizeof(none)) == 0 &&
+	    (l->carrier != 0 || l->mbps != 0))
+		return (-1);
 	return (0);
 }
 

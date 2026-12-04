@@ -795,6 +795,8 @@ struct session_config {
 						 * host order; NET_DHCP_NTP_MAX
 						 */
 	int			 net_ntp_n;	/* how many; 0 none */
+	int			 net_devvm;	/* trunk: dev.vm's link among its
+						 * wired ones (-L) */
 	char			 net_ip[80];	/* a VM NIC: kernel ip= value */
 	int			 seccomp;	/* SESSION_SECCOMP_* */
 	int			 kind;		/* SESSION_KIND_* */

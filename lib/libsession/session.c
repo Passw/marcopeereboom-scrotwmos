@@ -4341,6 +4341,8 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	}
 	/* The net VM's resolver and time servers, beside its NICs. */
 	if (cfg->net == SESSION_NET_TRUNK) {
+		if (cfg->net_devvm)
+			argv[ac++] = (char *)"-L";
 		/* Its clients' resolver, the operator's (net_dns). */
 		if (cfg->net_dns != 0) {
 			struct in_addr	in;

@@ -44,6 +44,7 @@
 static int	join_down(struct net_agent *, const struct bus_net_wifi_join *);
 static int	mode_down(struct net_agent *,
 		    const struct bus_net_uplink_mode *);
+static int	devvm_down(struct net_agent *, const struct bus_dev_link *);
 
 _Static_assert(NET_SWITCH_PORTS == BUS_NET_STATS_PORTS,
     "NET_STATS has a count a port");
@@ -228,6 +229,8 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 		return (join_down(a, &in->u.net_wifi_join));
 	case BUS_MSG_NET_UPLINK_MODE:
 		return (mode_down(a, &in->u.net_uplink_mode));
+	case BUS_MSG_NET_DEVVM_LINK:
+		return (devvm_down(a, &in->u.dev_link));
 	default:
 		(void)snprintf(line, sizeof(line), "net: a %s from the "
 		    "compositor dropped\n", bus_msg_type_name(in->hdr.type));
@@ -250,14 +253,14 @@ join_down(struct net_agent *a, const struct bus_net_wifi_join *j)
 		a->say("net: wifi: a join refused\n");
 		return (0);
 	}
-	if (a->wifi <= 0) {
+	if (!a->card) {
 		a->say("net: wifi: a join, and no card\n");
 		return (0);
 	}
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_WIFI_JOIN;
 	r.u.join = *j;
-	n = write(a->wifi, &r, sizeof(r));
+	n = write(a->uplink, &r, sizeof(r));
 	explicit_bzero(&r, sizeof(r));
 	return (n == (ssize_t)sizeof(r) ? 0 : -1);
 }
@@ -276,12 +279,33 @@ mode_down(struct net_agent *a, const struct bus_net_uplink_mode *m)
 		a->say("net: uplink: a mode refused\n");
 		return (0);
 	}
-	if (a->wifi <= 0)
+	if (!a->card)
 		return (0);
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_UPLINK_MODE;
 	r.u.mode = *m;
-	return (write(a->wifi, &r, sizeof(r)) == (ssize_t)sizeof(r) ? 0 : -1);
+	return (write(a->uplink, &r, sizeof(r)) == (ssize_t)sizeof(r) ? 0 :
+	    -1);
+}
+
+/*
+ * dev.vm's adapter to PID 1, whose links take it (the MAC's checks are
+ * its).  0, or -1 when the socket fails.
+ */
+static int
+devvm_down(struct net_agent *a, const struct bus_dev_link *l)
+{
+	struct net_agent_rec	r;
+
+	if (bus_msg_validate_dev_link(l) != 0) {
+		a->say("net: dev.vm: a link refused\n");
+		return (0);
+	}
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_DEVVM_LINK;
+	r.u.devvm = *l;
+	return (write(a->uplink, &r, sizeof(r)) == (ssize_t)sizeof(r) ? 0 :
+	    -1);
 }
 
 int
@@ -461,6 +485,14 @@ net_agent_wired(const struct net_links *l, const char *cur, int *out)
 {
 	int	i;
 
+	/* dev.vm's link, ranked last, holds nothing against a NIC up. */
+	if (strcmp(cur, NET_UPLINK_DEV) == 0)
+		for (i = 0; i < l->nwired; i++)
+			if (strcmp(l->wired[i], NET_UPLINK_DEV) != 0 &&
+			    net_dhcp_carrier(l->wired[i]) == 1) {
+				*out = 0;
+				return (l->wired[i]);
+			}
 	if (cur[0] != '\0' && net_dhcp_carrier(cur) != 0) {
 		*out = 0;
 		return (cur);

@@ -513,7 +513,10 @@ fake_net(const char *name, const char *dev, const char *drv)
 static void
 test_link(void)
 {
-	int	ok;
+	static const uint8_t	mac[] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+	static const uint8_t	none[BUS_DEV_LINK_MAC];
+	struct bus_dev_link	l;
+	int			ok;
 
 	if (fake_net("eth0", "pci0/virtio0", "virtio_net") != 0 ||
 	    fake_net("eth1", "pci0/usb2/2-1/2-1:1.0", "r8152") != 0 ||
@@ -533,6 +536,25 @@ test_link(void)
 	tally_check(ok, "link: virtio-net's driver is the port, a link under "
 	    "a root hub an adapter; any other link, a missing one, or a name "
 	    "with a path is neither");
+
+	ok = fake("devices/pci0/usb2/2-1/2-1:1.0/net/eth1/speed", "1000\n") ==
+	    0;
+	dev_agent_link_rec(root, "eth1", mac, 1, &l);
+	ok = ok && memcmp(l.mac, mac, sizeof(mac)) == 0 && l.carrier == 1 &&
+	    l.mbps == 1000 && bus_msg_validate_dev_link(&l) == 0;
+	ok = ok && fake("devices/pci0/usb2/2-1/2-1:1.0/net/eth1/speed",
+	    "-1\n") == 0;
+	dev_agent_link_rec(root, "eth1", mac, 0, &l);
+	ok = ok && l.carrier == 0 && l.mbps == 0 &&
+	    bus_msg_validate_dev_link(&l) == 0;
+	dev_agent_link_rec(root, "eth1", none, 1, &l);
+	ok = ok && memcmp(l.mac, none, sizeof(none)) == 0 && l.carrier == 0 &&
+	    bus_msg_validate_dev_link(&l) == 0;
+	dev_agent_link_rec(root, NULL, mac, 1, &l);
+	ok = ok && l.carrier == 0 && l.mac[0] == 0 &&
+	    bus_msg_validate_dev_link(&l) == 0;
+	tally_check(ok, "link: the adapter's record: its MAC, carrier and "
+	    "speed; an unknown speed 0; no MAC or no adapter, all zeros");
 }
 
 int
@@ -541,7 +563,7 @@ main(void)
 	const char	*tmp = getenv("TMPDIR");
 	char		 rm[sizeof(root) + 16];
 
-	tally_plan(13);
+	tally_plan(14);
 	(void)snprintf(root, sizeof(root), "%s/test_dev_agent.XXXXXX",
 	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
 	if (mkdtemp(root) == NULL) {

@@ -102,7 +102,7 @@ main(void)
 	size_t		i;
 	int		ok = 1;
 
-	tally_plan(45);
+	tally_plan(46);
 	printf("--- test_fb_cmdline ---\n");
 
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -286,6 +286,16 @@ main(void)
 	    net_role_cmdline("swm_net=Trunk") == -1 &&
 	    net_role_cmdline("swm_net=trunk swm_net=trunk") == -1,
 	    "an unknown, tailed, empty or repeated role is refused (-1)");
+
+	/* dev.vm's link: only -L writes it, beside the trunk's role. */
+	tally_check(net_devvm_cmdline("swm_net=trunk swm_devvm=1") == 1 &&
+	    net_devvm_cmdline("swm_net=trunk") == 0 &&
+	    net_devvm_cmdline("swm_devvm=0") == -1 &&
+	    net_devvm_cmdline("swm_devvm=1 swm_devvm=1") == -1 &&
+	    gfx_role_cmdline("swm_gfx=trunk swm_devvm=1") == -1 &&
+	    dev_role_cmdline("swm_dev=usb swm_devvm=1") == -1,
+	    "swm_devvm=1 is dev.vm's link; another word or twice -1; never "
+	    "beside the gfx or the device role");
 
 	/* The gfx VM's role: only -W writes it, alone of the roles. */
 	tally_check(gfx_role_cmdline("console=hvc0 panic=-1 swm_gfx=trunk") ==

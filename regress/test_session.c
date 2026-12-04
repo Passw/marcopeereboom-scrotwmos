@@ -3398,6 +3398,13 @@ test_bus_argv(void)
 	    strcmp(argv[18], "223.255.255.1,223.255.255.2,223.255.255.3,"
 	    "223.255.255.4") == 0 && argv[19] == NULL,
 	    "bus argv: the trunk's time servers, four: -P after -D");
+	/* dev.vm's link, net_devvm: -L after -T, before -D. */
+	cfg.net_devvm = 1;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[13], "-T") == 0 && strcmp(argv[15], "-L") == 0 &&
+	    strcmp(argv[16], "-D") == 0 && argv[20] == NULL,
+	    "bus argv: the trunk with dev.vm's link: -L");
+	cfg.net_devvm = 0;
 	/* Every number of the trunk's at its longest, four NICs, fits. */
 	{
 		struct session_config	sv = cfg;

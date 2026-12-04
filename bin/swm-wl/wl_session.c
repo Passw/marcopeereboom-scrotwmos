@@ -2883,6 +2883,8 @@ trunk_wifi_asked_off(void)
 	return (trunk_wifi_off);
 }
 
+static int	devvm_link_send(void);
+
 /*
  * F5's uplink mode, the world's settings', to the net VM: at its
  * handshake and each time the settings are saved; none to a net VM
@@ -2958,6 +2960,9 @@ trunk_msg(void *arg, struct bus_msg *msg)
 		return (-1);
 	/* And its uplink mode: a new one starts at wired first. */
 	if (rv == 1 && r.op == MON_SYNC_READY && trunk_mode() != 0)
+		return (-1);
+	/* And dev.vm's adapter, as dev.vm last said it. */
+	if (rv == 1 && r.op == MON_SYNC_READY && devvm_link_send() != 0)
 		return (-1);
 	if (rv == 1 && r.op == MON_SYNC_TIME && trunk.relay.drops > 0) {
 		warnx("trunk: %llu NET_TIME records dropped, sooner than "
@@ -3063,6 +3068,8 @@ static struct {
 	uint32_t		 mask;		/* its source's */
 	int			 said;		/* lines said of it */
 	struct devvm_usbs	 usbs;
+	/* Its adapter as it last said (DEV_LINK), zeros for none. */
+	struct bus_dev_link	 link;
 	/*
 	 * Its uplink, the monitor's (DEVVM_UPLINK): the devices let in as
 	 * last told it, SIZE_MAX to tell again; whether it answered; and the
@@ -3155,6 +3162,7 @@ static const struct devvm_input_ops	devvm_input_ops = {
 };
 
 static void	devvm_report(void);
+static void	devvm_link_tell(void);
 
 static void
 devvm_close(const char *why)
@@ -3178,6 +3186,8 @@ devvm_close(const char *why)
 	devvm.ready = devvm.heard = false;
 	devvm.said = 0;
 	devvm.usbs.n = 0;
+	memset(&devvm.link, 0, sizeof(devvm.link));
+	devvm_link_tell();
 	devvm_report();
 }
 
@@ -3348,6 +3358,62 @@ devvm_mute(void)
 }
 
 /*
+ * dev.vm's adapter (DEV_LINK) to the net VM (NET_DEVVM_LINK): its last
+ * state, at most one a DEVVM_LINK_MS; a change sooner waits for the timer
+ * and goes as the state is then.  To a new net VM at its READY; zeros
+ * when dev.vm's bus ends.  None to a net VM below BUS_MINOR_DEV_LINK.
+ * devvm_link_send: 0, or -1 when the send fails.
+ */
+#define DEVVM_LINK_MS	500
+static struct wl_event_source	*devvm_link_timer;
+static uint32_t			 devvm_link_ms;	/* the last one sent's */
+static bool			 devvm_link_sent;
+
+static int
+devvm_link_send(void)
+{
+	struct bus_msg	out;
+
+	if (!trunk.relay.ready || trunk.conn.peer_minor < BUS_MINOR_DEV_LINK)
+		return (0);
+	memset(&out, 0, sizeof(out));
+	out.hdr.type = BUS_MSG_NET_DEVVM_LINK;
+	out.hdr.len = sizeof(out.u.dev_link);
+	out.u.dev_link = devvm.link;
+	devvm_link_ms = devvm_ms();
+	devvm_link_sent = true;
+	return (bus_conn_send(&trunk.conn, &out));
+}
+
+static int
+devvm_link_due(void *data)
+{
+	(void)data;
+	if (devvm_link_send() != 0)
+		trunk_close("dev.vm's link not sent");
+	return (0);
+}
+
+static void
+devvm_link_tell(void)
+{
+	uint32_t	since = devvm_ms() - devvm_link_ms;
+
+	if (devvm_link_sent && since < DEVVM_LINK_MS) {
+		if (devvm_link_timer == NULL)
+			devvm_link_timer = wl_event_loop_add_timer(
+			    wl_display_get_event_loop(session_dpy),
+			    devvm_link_due, NULL);
+		if (devvm_link_timer != NULL &&
+		    wl_event_source_timer_update(devvm_link_timer,
+		    (int)(DEVVM_LINK_MS - since)) == 0)
+			return;
+	}
+	if (devvm_link_send() != 0)
+		trunk_close("dev.vm's link not sent");
+}
+
+/*
  * One message from dev.vm: its HELLO_ACK first, at BUS_MINOR_DEV or
  * more, then its devices' (devvm_take).  Anything else ends its bus.
  * With allow_hotplug=1 a device that comes is let in, as the dom0's
@@ -3388,6 +3454,14 @@ devvm_msg(void *arg, struct bus_msg *msg)
 			warnx("dev.vm: its first input, a program's");
 		devvm.heard = true;
 		return (devvm_input(msg, &devvm.mo, &devvm_input_ops, NULL));
+	}
+	/* Its adapter: kept, and passed on to the net VM. */
+	if (msg->hdr.type == BUS_MSG_DEV_LINK) {
+		if (bus_msg_validate_dev_link(&msg->u.dev_link) != 0)
+			return (-1);
+		devvm.link = msg->u.dev_link;
+		devvm_link_tell();
+		return (0);
 	}
 	if ((rv = devvm_take(&devvm.usbs, msg, line, sizeof(line))) < 0)
 		return (-1);

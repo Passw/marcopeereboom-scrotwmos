@@ -1941,7 +1941,8 @@ guest_net_agent(const char *lower, int pid1, int tfd, int ufd, int card)
 	a.peer_minor = bus.peer_minor;
 	a.say = guest_say;
 	a.pid1 = pid1;
-	a.wifi = card ? ufd : -1;
+	a.uplink = ufd;
+	a.card = card;
 	guest_say("net: the agent is on the bus\n");
 	pfd[0].fd = fd;
 	pfd[1].fd = tfd;
@@ -2542,6 +2543,7 @@ stats_say(const struct guest_wifi *wf, const char *trunk, const char *uplink)
  * NIC and a radio, by F5's mode (BUS_NET_MODE_*): WIRED_ONLY or
  * WIFI_ONLY, that one at once; WIRED or WIFI, that one, the first, while
  * it has carrier (or it cannot be read), else the other -- the fallback.
+ * dev.vm's link, ranked after every NIC, is never the first.
  * The first's carrier must have held GUEST_UPLINK_HOLD ticks with no flap
  * (its carrier_up_count the same): a flapping link does not switch each
  * second, and a boot's wired NIC, still negotiating, is not left.  A
@@ -2594,7 +2596,8 @@ uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
 	if (mode == BUS_NET_MODE_WIRED_ONLY || mode == BUS_NET_MODE_WIFI_ONLY)
 		want = mode == BUS_NET_MODE_WIRED_ONLY ? wired : radio;
 	else {
-		first = mode == BUS_NET_MODE_WIFI ? radio : wired;
+		first = mode == BUS_NET_MODE_WIFI ||
+		    strcmp(wired, NET_UPLINK_DEV) == 0 ? radio : wired;
 		up = net_dhcp_carrier(first) != 0;
 		ups = net_dhcp_ups(first);
 		if (strcmp(first, h->first) != 0 || up != h->up ||
@@ -2760,12 +2763,152 @@ wired_pick(const struct net_links *nl, char *wired, int *out, char *uplink,
 	return (0);
 }
 
-/* Multihome: the mode both, with a wired NIC and a radio to hold it. */
+/*
+ * dev.vm's link (NET_UPLINK_DEV, its port's device, there while its tag
+ * is added): its adapter as the last NET_DEVVM_LINK said it, and whether
+ * its MAC is one a link may take -- not zero, multicast or broadcast,
+ * not NET_TRUNK_MAC and no other link's, a NIC's or the radio's, nor one
+ * that cannot be read.  Down is where it starts and where it goes on a
+ * MAC refused, a carrier lost or the port gone.
+ */
+static struct bus_dev_link	devvm_link;
+static int			devvm_mac_ok;
+
+/* A link's MAC, by name, against mac: 1 the same, or unread; 0 another. */
+static int
+devvm_mac_same(int s, const char *name, const uint8_t *mac)
+{
+	struct ifreq	ifr;
+
+	net_ifr(&ifr, name);
+	return (ioctl(s, SIOCGIFHWADDR, &ifr) != 0 ||
+	    memcmp(ifr.ifr_hwaddr.sa_data, mac, BUS_DEV_LINK_MAC) == 0);
+}
+
+static int
+devvm_mac_take(int s, const struct net_links *nl, const char *radio,
+    const uint8_t *mac)
+{
+	static const uint8_t	 tmac[] = NET_TRUNK_MAC;
+	static const uint8_t	 none[BUS_DEV_LINK_MAC];
+	int			 i;
+
+	if (memcmp(mac, none, sizeof(none)) == 0 || (mac[0] & 1) != 0 ||
+	    memcmp(mac, tmac, sizeof(tmac)) == 0)
+		return (0);
+	for (i = 0; i < nl->nwired; i++)
+		if (strcmp(nl->wired[i], NET_UPLINK_DEV) != 0 &&
+		    devvm_mac_same(s, nl->wired[i], mac))
+			return (0);
+	/* The radio by its uplink here: its card is in a netns of its own. */
+	return (radio[0] == '\0' || !devvm_mac_same(s, radio, mac));
+}
+
+/* The link down: 0, or -1 when it is not there or does not go down. */
+static int
+devvm_down(int s)
+{
+	struct ifreq	ifr;
+
+	net_ifr(&ifr, NET_UPLINK_DEV);
+	if (ioctl(s, SIOCGIFFLAGS, &ifr) != 0)
+		return (-1);
+	if ((ifr.ifr_flags & IFF_UP) == 0)
+		return (0);
+	ifr.ifr_flags &= ~IFF_UP;
+	return (ioctl(s, SIOCSIFFLAGS, &ifr) == 0 ? 0 : -1);
+}
+
+/* The adapter's MAC the link's, set while it is down: 0, or -1. */
+static int
+devvm_mac_set(int s)
+{
+	struct ifreq	ifr;
+
+	net_ifr(&ifr, NET_UPLINK_DEV);
+	if (ioctl(s, SIOCGIFHWADDR, &ifr) != 0)
+		return (-1);
+	if (memcmp(ifr.ifr_hwaddr.sa_data, devvm_link.mac,
+	    BUS_DEV_LINK_MAC) == 0)
+		return (0);
+	if (devvm_down(s) != 0)
+		return (-1);
+	net_ifr(&ifr, NET_UPLINK_DEV);
+	ifr.ifr_hwaddr.sa_family = ARPHRD_ETHER;
+	memcpy(ifr.ifr_hwaddr.sa_data, devvm_link.mac, BUS_DEV_LINK_MAC);
+	return (ioctl(s, SIOCSIFHWADDR, &ifr) == 0 ? 0 : -1);
+}
+
+/*
+ * The link as the record says, when it is there: up, IPv6 off, with the
+ * adapter's MAC while that MAC is good and the carrier up; down else.
+ * Its carrier so for every pick (net_dhcp_devvm).  Each change said.
+ */
+static void
+devvm_apply(int s)
+{
+	static int	said = -1;
+	struct ifreq	ifr;
+	char		line[64];
+	int		there, up;
+
+	net_ifr(&ifr, NET_UPLINK_DEV);
+	there = ioctl(s, SIOCGIFFLAGS, &ifr) == 0;
+	up = there && devvm_mac_ok && devvm_link.carrier == 1 &&
+	    devvm_mac_set(s) == 0 && net_if_up_nov6(NET_UPLINK_DEV) == 0;
+	if (there && !up)
+		(void)devvm_down(s);
+	net_dhcp_devvm(up);
+	if (up == said)
+		return;
+	said = up;
+	(void)snprintf(line, sizeof(line), "net: dev.vm: its link %s\n",
+	    up ? "up" : "down");
+	guest_say(line);
+}
+
+/* NET_DEVVM_LINK r, the agent's: kept, its MAC judged, applied. */
+static void
+devvm_take(int s, const struct net_links *nl, const char *radio,
+    const struct bus_dev_link *r)
+{
+	devvm_link = *r;
+	devvm_mac_ok = devvm_mac_take(s, nl, radio, r->mac);
+	if (!devvm_mac_ok && r->carrier == 1)
+		guest_say("net: dev.vm: its adapter's MAC refused\n");
+	devvm_apply(s);
+}
+
+/*
+ * The agent's record on wf's afd: dev.vm's link (devvm_take), or the
+ * Wi-Fi's, for a card (guest_wifi_agent); any other dropped.  Each wiped:
+ * a JOIN holds a key.
+ */
+static void
+agent_rec(struct guest_wifi *wf, int s, const struct net_links *nl,
+    const char *radio)
+{
+	static struct net_agent_rec	r;
+
+	if (recv(wf->afd, &r, sizeof(r), MSG_DONTWAIT) == (ssize_t)sizeof(r)) {
+		if (r.type == BUS_MSG_NET_DEVVM_LINK &&
+		    bus_msg_validate_dev_link(&r.u.devvm) == 0)
+			devvm_take(s, nl, radio, &r.u.devvm);
+		else if (wf->ifname[0] != '\0')
+			guest_wifi_agent(wf, &r);
+	}
+	explicit_bzero(&r, sizeof(r));
+}
+
+/*
+ * Multihome: the mode both, with a wired NIC and a radio to hold it;
+ * dev.vm's link holds no standby beside a radio.
+ */
 static int
 both(const struct guest_wifi *wf, const char *wired, const char *radio)
 {
 	return (wf->mode == BUS_NET_MODE_BOTH && wired[0] != '\0' &&
-	    radio[0] != '\0');
+	    strcmp(wired, NET_UPLINK_DEV) != 0 && radio[0] != '\0');
 }
 
 /*
@@ -2843,7 +2986,7 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 		guest_wifi_tick(wf, session_now_ms());
 		pfd[3].fd = wf->ev;
 		pfd[3].events = POLLIN;
-		pfd[4].fd = wf->ifname[0] != '\0' ? wf->afd : -1;
+		pfd[4].fd = wf->afd;
 		pfd[4].events = POLLIN;
 		pfd[5].fd = sb.fd;
 		pfd[5].events = POLLIN;
@@ -2855,10 +2998,12 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 		if (pfd[3].revents != 0)
 			guest_wifi_event(wf);
 		if (pfd[4].revents != 0)
-			guest_wifi_agent(wf);
-		if (pfd[0].revents != 0 && port_serve(pid1, s, trunk,
-		    uplink[0] != '\0') != 0)
-			return (-1);
+			agent_rec(wf, s, nl, radio);
+		if (pfd[0].revents != 0) {
+			if (port_serve(pid1, s, trunk, uplink[0] != '\0') != 0)
+				return (-1);
+			devvm_apply(s);	/* its port added or gone */
+		}
 		if (pfd[1].revents != 0 && net_dhcp_dispatch(&nd) != 0) {
 			net_dhcp_stop(&nd);
 			next = session_now_ms() + GUEST_DHCP_RETRY_MS;
@@ -3024,7 +3169,7 @@ guest_net_trunk(const char *cmdline)
 	uint32_t		conf = 0, ntpconf[NET_NTP_MAX];
 	pid_t			pid;
 	int			s, st, fl[2], tm[2], wp[2], named, nntp, i, k;
-	int			bad;
+	int			bad, devlink;
 
 	memset(&rules, 0, sizeof(rules));
 	if ((named = net_dns_cmdline(cmdline, &conf)) == -1 ||
@@ -3039,6 +3184,10 @@ guest_net_trunk(const char *cmdline)
 		guest_say("net: a bad swm_ntp\n");
 		guest_halt(RB_POWER_OFF);
 	}
+	if ((devlink = net_devvm_cmdline(cmdline)) == -1) {
+		guest_say("net: a bad swm_devvm\n");
+		guest_halt(RB_POWER_OFF);
+	}
 	net_sys();
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fl) != 0 ||
@@ -3051,6 +3200,16 @@ guest_net_trunk(const char *cmdline)
 		guest_say("net: no trunk device\n");
 		guest_halt(RB_POWER_OFF);
 	}
+	/*
+	 * dev.vm's link, the monitor's word (swm_devvm), the last wired one,
+	 * by name: there while its tag is added, its carrier dev.vm's
+	 * (devvm_apply).  With no NIC it is the uplink the router's rules
+	 * name.
+	 */
+	if (devlink && nl.nwired == NET_AGENT_LINKS)
+		guest_say("net: dev.vm's link: no room past the NICs\n");
+	else if (devlink)
+		(void)strlcpy(nl.wired[nl.nwired++], NET_UPLINK_DEV, IFNAMSIZ);
 	/*
 	 * A card to its own namespace: the router's uplink an ipvlan on it.
 	 * One that fails costs that card alone: the next is tried, and the
@@ -3096,7 +3255,8 @@ guest_net_trunk(const char *cmdline)
 	 * NIC alone: it leaves the list, and the uplink, the next.
 	 */
 	for (i = k = 0; i < nl.nwired; i++)
-		if (net_if_up_nov6(nl.wired[i]) != 0)
+		if (strcmp(nl.wired[i], NET_UPLINK_DEV) != 0 &&
+		    net_if_up_nov6(nl.wired[i]) != 0)
 			say_err("net: a wired NIC; not that NIC", errno);
 		else if (k++ != i)
 			memcpy(nl.wired[k - 1], nl.wired[i], IFNAMSIZ);
@@ -3697,6 +3857,36 @@ dev_link(int rt, const struct nl_link *l, int gone)
 	guest_say(line);
 }
 
+/*
+ * The adapter's state to the compositor (DEV_LINK), when it changed since
+ * the last said: its MAC, carrier and speed, or zeros with none.  0, or
+ * -1 when the bus failed.
+ */
+static int
+dev_link_say(struct bus_conn *bus)
+{
+	static struct bus_dev_link	said;
+	static int			once;
+	struct bus_msg			out;
+	struct nl_link			l;
+	int				have;
+
+	if (bus->peer_minor < BUS_MINOR_DEV_LINK)
+		return (0);
+	have = dev_net.nic != 0 && nl_link_get(NULL, dev_net.nic, &l) == 0;
+	memset(&out, 0, sizeof(out));
+	dev_agent_link_rec("/sys", have ? l.name : NULL, have ? l.own : NULL,
+	    have && (l.flags & IFF_UP) != 0 && l.carrier == 1,
+	    &out.u.dev_link);
+	if (once && memcmp(&out.u.dev_link, &said, sizeof(said)) == 0)
+		return (0);
+	once = 1;
+	said = out.u.dev_link;
+	out.hdr.type = BUS_MSG_DEV_LINK;
+	out.hdr.len = sizeof(out.u.dev_link);
+	return (bus_conn_send(bus, &out));
+}
+
 /* Every link sysfs has, as dev_link: at the start, and after an overrun. */
 static void
 dev_link_walk(int rt)
@@ -3758,7 +3948,8 @@ dev_link_read(int lfd, int rt)
  * told to bind are read, their events on the bus (dev_input_read).  A
  * network adapter it was told to bind has its frames redirected through
  * the switch port and back (dev_link), the links' changes heard as the
- * uevents are, before the walk.  PID 1
+ * uevents are, before the walk, and its carrier, MAC and speed said at
+ * each change (dev_link_say).  PID 1
  * reaps, and powers off on anything that fails, the bus's end too.  No user,
  * no share, no compositor of its own.
  */
@@ -3849,6 +4040,10 @@ guest_dev_usb(void)
 			guest_halt(RB_POWER_OFF);
 		}
 	(void)closedir(d);
+	if (dev_link_say(&bus) != 0) {
+		guest_say("dev: the bus ended\n");
+		guest_halt(RB_POWER_OFF);
+	}
 	guest_say("dev: on the bus\n");
 	pfd[0].fd = fd;
 	pfd[1].fd = ufd;
@@ -3878,8 +4073,11 @@ guest_dev_usb(void)
 			    1 && bus_conn_send(&bus, &out) != 0)
 				break;
 		}
-		if (pfd[2].revents != 0)
+		if (pfd[2].revents != 0) {
 			dev_link_read(lfd, rt);
+			if (dev_link_say(&bus) != 0)
+				break;
+		}
 		for (i = 0; i < DEV_INPUTS; i++)
 			if (pfd[3 + i].revents != 0 && dev_in[i].fd >= 0 &&
 			    dev_input_read(i, &bus) != 0)
@@ -4168,8 +4366,8 @@ guest_init(void)
 	switch (net_role_cmdline(cmdline)) {
 	case NET_ROLE_NONE:
 		/*
-		 * Only the trunk's VMM writes swm_dns and swm_ntp, beside
-		 * swm_net=trunk.
+		 * Only the trunk's VMM writes swm_dns, swm_ntp and swm_devvm,
+		 * beside swm_net=trunk.
 		 */
 		if (net_dns_cmdline(cmdline, &dns) != 0) {
 			guest_say("net: swm_dns without swm_net=trunk\n");
@@ -4177,6 +4375,10 @@ guest_init(void)
 		}
 		if (net_ntp_cmdline(cmdline, ntp) != 0) {
 			guest_say("net: swm_ntp without swm_net=trunk\n");
+			guest_halt(RB_POWER_OFF);
+		}
+		if (net_devvm_cmdline(cmdline) != 0) {
+			guest_say("net: swm_devvm without swm_net=trunk\n");
 			guest_halt(RB_POWER_OFF);
 		}
 		break;
