@@ -566,6 +566,76 @@ monitor_keys_nic_list(int dirfd, struct gpu_nic_rec *out, size_t max,
 	return (gpu_nic_rec_list(dirfd, ms->master, out, max, n, more));
 }
 
+/*
+ * The uplink's consent's plaintext: a magic, the adapter's identity, its
+ * vendor and product ids as the record has them.
+ */
+#define UPLINK_REC_MAGIC	"SWUL"
+#define UPLINK_REC_MAGIC_LEN	4
+#define UPLINK_REC_ID		UPLINK_REC_MAGIC_LEN
+#define UPLINK_REC_VENDOR	(UPLINK_REC_ID + MONITOR_UPLINK_ID)
+#define UPLINK_REC_PRODUCT	(UPLINK_REC_VENDOR + MONITOR_UPLINK_HEX)
+#define UPLINK_REC_LEN		(UPLINK_REC_PRODUCT + MONITOR_UPLINK_HEX)
+
+int
+monitor_keys_uplink(int dirfd, struct monitor_uplink_rec *r)
+{
+	uint8_t	pt[UPLINK_REC_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	int	rc;
+
+	memset(r, 0, sizeof(*r));
+	if (!monitor_keys_have() || dirfd < 0)
+		return (1);
+	if (keys_blob_name(ms->master, KEYS_BLOB_UPLINK, NULL, name) != 0)
+		return (-1);
+	if ((rc = sealed_read(dirfd, ms->master, name, pt, sizeof(pt))) != 0)
+		return (rc);
+	memcpy(r->id, pt + UPLINK_REC_ID, MONITOR_UPLINK_ID);
+	memcpy(r->vendor, pt + UPLINK_REC_VENDOR, MONITOR_UPLINK_HEX);
+	memcpy(r->product, pt + UPLINK_REC_PRODUCT, MONITOR_UPLINK_HEX);
+	if (memcmp(pt, UPLINK_REC_MAGIC, UPLINK_REC_MAGIC_LEN) != 0 ||
+	    r->vendor[MONITOR_UPLINK_HEX - 1] != '\0' ||
+	    r->product[MONITOR_UPLINK_HEX - 1] != '\0') {
+		memset(r, 0, sizeof(*r));
+		return (-1);
+	}
+	return (0);
+}
+
+int
+monitor_keys_uplink_put(int dirfd, const struct monitor_uplink_rec *r)
+{
+	uint8_t	pt[UPLINK_REC_LEN], blob[KEYS_BLOB_OVERHEAD + UPLINK_REC_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	n;
+
+	if (!monitor_keys_have() || dirfd < 0 || keys_blob_name(ms->master,
+	    KEYS_BLOB_UPLINK, NULL, name) != 0)
+		return (-1);
+	memcpy(pt, UPLINK_REC_MAGIC, UPLINK_REC_MAGIC_LEN);
+	memcpy(pt + UPLINK_REC_ID, r->id, MONITOR_UPLINK_ID);
+	memcpy(pt + UPLINK_REC_VENDOR, r->vendor, MONITOR_UPLINK_HEX);
+	memcpy(pt + UPLINK_REC_PRODUCT, r->product, MONITOR_UPLINK_HEX);
+	if ((n = keys_blob_seal(ms->master, name, pt, sizeof(pt), blob,
+	    sizeof(blob))) == 0)
+		return (-1);
+	return (sealed_put(dirfd, name, blob, n));
+}
+
+int
+monitor_keys_uplink_drop(int dirfd)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+
+	if (!monitor_keys_have() || dirfd < 0 || keys_blob_name(ms->master,
+	    KEYS_BLOB_UPLINK, NULL, name) != 0)
+		return (-1);
+	if (unlinkat(dirfd, name, 0) != 0)
+		return (errno == ENOENT ? 1 : -1);
+	return (fsync(dirfd) == 0 ? 0 : -1);
+}
+
 int
 monitor_keys_share(int storefd, uint8_t *key, size_t keylen, char *label,
     size_t labellen)

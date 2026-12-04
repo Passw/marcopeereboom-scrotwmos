@@ -1066,13 +1066,14 @@ int	session_backup_config(struct session_config *cfg, const char *daemon,
 /*
  * The device VM's config, fixed in code as the trunk's: DEVVM_NAME, a VM,
  * uid and gid DEVVM_UID, DEVVM_RAM, memory.max DEVVM_RAM + DEVVM_VMM_MEM,
- * the "devvm" blob and -O, no network, no share, no disk; its groups (-C,
- * -V, -A) the caller's, given before the launch, and a bus that takes no
- * descriptor either way.  0, or -1 with errbuf: the uid is a real user's or
- * group's.
+ * the "devvm" blob and -O, no share, no disk; with uplink its port on the
+ * switch, NET_TAG_UPLINK, and no network else; its groups (-C, -V, -A)
+ * the caller's, given before the launch, and a bus that takes no
+ * descriptor either way.  0, or -1 with errbuf: the uid is a real user's
+ * or group's.
  */
 int	session_devvm_config(struct session_config *cfg, const char *daemon,
-	    char *errbuf, size_t errlen);
+	    int uplink, char *errbuf, size_t errlen);
 /*
  * A disk VM's config, fixed in code as the device VM's: name (cap
  * DISKVM_NAME_MAX) DISKVM_NAME and slot, a VM, uid and gid

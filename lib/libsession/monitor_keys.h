@@ -166,6 +166,25 @@ int	monitor_keys_nic_list(int dirfd, struct gpu_nic_rec *out, size_t max,
 	    size_t *n, size_t *more);
 
 /*
+ * The owner's consent to dev.vm's uplink (KEYS_BLOB_UPLINK), one a world
+ * in dirfd: the adapter it names, by its identity (the monitor's hash of
+ * its record, no port in it) and its ids, four hex digits each, NUL'd.
+ * monitor_keys_uplink: read into *r, 0, 1 none (no master: none), -1 one
+ * that does not open, *r zeroed.  _put: written, 0 or -1.  _drop:
+ * removed, 0, 1 there was none, -1 it stays.
+ */
+#define MONITOR_UPLINK_ID	32
+#define MONITOR_UPLINK_HEX	8
+struct monitor_uplink_rec {
+	uint8_t	id[MONITOR_UPLINK_ID];
+	char	vendor[MONITOR_UPLINK_HEX];
+	char	product[MONITOR_UPLINK_HEX];
+};
+int	monitor_keys_uplink(int dirfd, struct monitor_uplink_rec *r);
+int	monitor_keys_uplink_put(int dirfd, const struct monitor_uplink_rec *r);
+int	monitor_keys_uplink_drop(int dirfd);
+
+/*
  * The world's share (KEYS_BLOB_SHARE): open its blob, named by the held
  * master, in the image store open as storefd, into key (KEYS_SHARE_KEY_LEN
  * bytes) and label (its image's, a store label with no '/'; labellen above

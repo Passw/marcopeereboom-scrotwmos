@@ -2168,11 +2168,15 @@ session_config_validate(const struct session_config *cfg,
 	 * The device VM is the monitor's own, as ttvm is: a VM with its name
 	 * and uid, the tree's signed devvm image, its groups (the monitor's,
 	 * after the gate), and nothing else a guest could reach -- no
-	 * network, share, disk, image, kernel or initramfs of its own, no
-	 * GPU path.  Its name and uid, given without it, are refused too.
+	 * network but its own port on the switch, NET_TAG_UPLINK, for a
+	 * USB adapter's frames, no share, disk, image, kernel or initramfs
+	 * of its own, no GPU path.  Its name, uid and tag, given without
+	 * it, are refused too.
 	 */
 	if ((cfg->devvm && (cfg->kind != SESSION_KIND_VM ||
-	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
+	    (cfg->net != SESSION_NET_NONE && (cfg->net != SESSION_NET_SWITCH ||
+	    cfg->net_tag != NET_TAG_UPLINK ||
+	    cfg->reach != SESSION_REACH_FULL)) || cfg->kernel_path != NULL ||
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
 	    cfg->vfio_group[0] <= 0 || cfg->vfio_container <= 0 ||
@@ -2181,11 +2185,13 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->session_uid != DEVVM_UID || cfg->run_uid != DEVVM_UID ||
 	    cfg->run_gid != DEVVM_UID)) ||
 	    (!cfg->devvm && (cfg->session_uid == DEVVM_UID ||
-	    strcmp(cfg->name, DEVVM_NAME) == 0))) {
+	    strcmp(cfg->name, DEVVM_NAME) == 0 ||
+	    (cfg->net == SESSION_NET_SWITCH &&
+	    cfg->net_tag == NET_TAG_UPLINK)))) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "dev.vm is the monitor's: a "
 			    "VM with its own name and uid, the signed devvm "
-			    "image, its groups, and nothing else");
+			    "image, its groups, its port, and nothing else");
 		return (-1);
 	}
 
@@ -2784,12 +2790,18 @@ session_backup_config(struct session_config *cfg, const char *daemon,
 
 int
 session_devvm_config(struct session_config *cfg, const char *daemon,
-    char *errbuf, size_t errlen)
+    int uplink, char *errbuf, size_t errlen)
 {
 	if (session_monitor_vm_config(cfg, DEVVM_NAME, daemon, DEVVM_UID,
 	    "dev.vm", DEVVM_RAM, DEVVM_VMM_MEM, errbuf, errlen) != 0)
 		return (-1);
 	cfg->devvm = 1;
+	/* The uplink reaches both; the net VM gives its tag no client's rules. */
+	if (uplink) {
+		cfg->net = SESSION_NET_SWITCH;
+		cfg->net_tag = NET_TAG_UPLINK;
+		cfg->reach = SESSION_REACH_FULL;
+	}
 	return (0);
 }
 
@@ -3161,7 +3173,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	struct net_tap	nt;
 	char		ip[sizeof(cfg->net_ip)];
-	int		sv[2], ct;
+	int		sv[2], ct, addr;
 
 	cfg->net_fd = 0;
 	cfg->net_port = 0;
@@ -3218,7 +3230,9 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    (unsigned)cfg->net_tag);
 		return (-1);
 	}
-	if (session_net_plan(cfg, &nt) != 0) {
+	/* dev.vm's port carries a USB adapter's frames: no address. */
+	addr = cfg->net != SESSION_NET_SWITCH || cfg->net_tag != NET_TAG_UPLINK;
+	if (addr && session_net_plan(cfg, &nt) != 0) {
 		if (cfg->net == SESSION_NET_SWITCH)
 			snprintf(errbuf, errlen, "net: no address slot for "
 			    "tag %u", (unsigned)cfg->net_tag);
@@ -3236,7 +3250,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * sends it to the host's resolver (net_gw_dns, privsep.c).  A
 	 * nat client of a PID 1 with no lease keeps its volume's resolver.
 	 */
-	if (net_ip_format(&nt, cfg->net == SESSION_NET_SWITCH ||
+	if (addr && net_ip_format(&nt, cfg->net == SESSION_NET_SWITCH ||
 	    (cfg->net == SESSION_NET_NAT && cfg->net_gw_dns), ip,
 	    sizeof(ip)) != 0) {
 		snprintf(errbuf, errlen, "net: the ip= value does not fit");
@@ -3304,8 +3318,13 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		}
 		cfg->net_fd = ct ? 0 : nt.fd;
 	}
-	memcpy(cfg->net_ip, ip, sizeof(cfg->net_ip));
-	if (cfg->net == SESSION_NET_SWITCH)
+	if (addr)
+		memcpy(cfg->net_ip, ip, sizeof(cfg->net_ip));
+	if (!addr)
+		warnx("session %s: net port tag %u, no address",
+		    cfg->name != NULL ? cfg->name : "-",
+		    (unsigned)cfg->net_tag);
+	else if (cfg->net == SESSION_NET_SWITCH)
 		warnx("session %s: net port tag %u, guest %u.%u.%u.%u",
 		    cfg->name != NULL ? cfg->name : "-", (unsigned)cfg->net_tag,
 		    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,

@@ -35,12 +35,14 @@
 #define DEVVM_USBS	32	/* devices held; one more refused, said */
 
 /*
- * The devices, each its last DEV_USB, and whether the monitor was asked
- * if it is kept (DEVICE CHECK), once, at its arrival.
+ * The devices, each its last DEV_USB, whether the monitor was asked if it
+ * is kept (DEVICE CHECK), once, at its arrival, and whether the dom0 told
+ * dev.vm to let it in (devvm_grant), whatever dev.vm says of it since.
  */
 struct devvm_usbs {
 	struct bus_dev_usb	d[DEVVM_USBS];
 	bool			asked[DEVVM_USBS];
+	bool			granted[DEVVM_USBS];
 	size_t			n;
 };
 
@@ -49,9 +51,10 @@ struct devvm_usbs {
  * replaced by its port; a DEV_GONE its device out.  What changed --
  * a device come, gone, authorized or not, refused -- said in line ("" for
  * nothing): never a string of the device's, which is dev.vm's to make
- * up.  2 when a USB added a device, 1 when t changed else, 0 when not
- * (a GONE of none, a USB past DEVVM_USBS); -1 for any other message, or
- * one not valid or that names no port: the bus ends.
+ * up.  2 when a USB added a device, or another stamp at a port held (a
+ * device come: not asked, not granted), 1 when t changed else, 0 when
+ * not (a GONE of none, a USB past DEVVM_USBS); -1 for any other message,
+ * or one not valid or that names no port: the bus ends.
  */
 int	devvm_take(struct devvm_usbs *t, const struct bus_msg *m, char *line,
 	    size_t len);
@@ -63,16 +66,24 @@ int	devvm_take(struct devvm_usbs *t, const struct bus_msg *m, char *line,
 void	devvm_auth(const struct bus_dev_usb *u, int on, struct bus_msg *out);
 
 /*
- * The device in t at u's port while it is still u: its attributes and
- * strings, every field of its stamp, the same (authorized may differ).
+ * devvm_stamp_same: whether a and b are one device, every field of its
+ * stamp the same: its port, attributes and strings (authorized may
+ * differ).  devvm_same: the device in t at u's port while it is still u.
  * A record the monitor judged is acted on only if its device is still
  * there.  NULL else.
  */
+bool	devvm_stamp_same(const struct bus_dev_usb *a,
+	    const struct bus_dev_usb *b);
 const struct bus_dev_usb	*devvm_same(const struct devvm_usbs *t,
 				    const struct bus_dev_usb *u);
 
-/* Whether a device in t is authorized: one the dom0 let bind. */
-bool	devvm_bound(const struct devvm_usbs *t);
+/*
+ * The devices in t let in, ones the dom0 granted or dev.vm says are
+ * authorized: their count, and with one not NULL the device when it is
+ * the one, zeros else.  devvm_grant: u's device in t granted (on) or not.
+ */
+size_t	devvm_let_in(const struct devvm_usbs *t, struct bus_dev_usb *one);
+void	devvm_grant(struct devvm_usbs *t, const struct bus_dev_usb *u, bool on);
 
 /*
  * dev.vm's input (DEV_INPUT), a message at a time, as one keyboard and

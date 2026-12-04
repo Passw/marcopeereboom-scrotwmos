@@ -852,7 +852,7 @@ test_devvm_config(void)
 	int			i, h = -1, cc = -1, v = -1, a = -1, u = -1, g = -1;
 
 	tests_run++;
-	ASSERT(session_devvm_config(&cfg, "/usr/bin/swm-vmm", errbuf,
+	ASSERT(session_devvm_config(&cfg, "/usr/bin/swm-vmm", 0, errbuf,
 	    sizeof(errbuf)) == 0, "devvm: the config");
 	ASSERT(strcmp(cfg.name, DEVVM_NAME) == 0 && cfg.devvm &&
 	    cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_NONE &&
@@ -903,6 +903,8 @@ test_devvm_config(void)
 	} while (0)
 	DEVVM_REFUSED("on a container", c.kind = SESSION_KIND_CONTAINER);
 	DEVVM_REFUSED("with a NIC", c.net = SESSION_NET_NAT);
+	DEVVM_REFUSED("on another port",
+	    (c.net = SESSION_NET_SWITCH, c.net_tag = NET_TAG_BACKUP));
 	DEVVM_REFUSED("as the net VM", c.net = SESSION_NET_TRUNK);
 	DEVVM_REFUSED("with a share", (c.share = 1, c.share_dir = "/srv"));
 	DEVVM_REFUSED("with its own kernel", c.kernel_path = "/boot/k");
@@ -915,7 +917,36 @@ test_devvm_config(void)
 	DEVVM_REFUSED("its uid without it", c.devvm = 0);
 	DEVVM_REFUSED("its name without it",
 	    (c.devvm = 0, c.session_uid = c.run_uid = c.run_gid = 500100));
+	DEVVM_REFUSED("its tag without it",
+	    (c.devvm = 0, c.name = "w1",
+	    c.session_uid = c.run_uid = c.run_gid = 500100,
+	    c.vfio_container = c.vfio_group[0] = 0, c.vfio_fns = NULL,
+	    c.net = SESSION_NET_SWITCH, c.net_tag = NET_TAG_UPLINK));
 #undef DEVVM_REFUSED
+
+	/* Its port: on the switch, NET_TAG_UPLINK, -n with no -N. */
+	ASSERT(session_devvm_config(&c, "/usr/bin/swm-vmm", 1, errbuf,
+	    sizeof(errbuf)) == 0 && c.net == SESSION_NET_SWITCH &&
+	    c.net_tag == NET_TAG_UPLINK, "devvm: its port's config");
+	c.vfio_container = 20;
+	c.vfio_group[0] = 21;
+	c.vfio_fns = "0000:00:14.0";
+	ASSERT(session_config_validate(&c, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+	c.bus_fd = 5;
+	c.kernel_fd = 6;
+	memset(c.kernel_hash, 'a', 64);
+	c.kvm_fd = 9;
+	c.net_fd = 7;
+	ASSERT(session_bus_argv(&c, argv, buf, sizeof(buf)) == 0,
+	    "devvm: the argv with its port fits");
+	for (h = -1, i = 0; argv[i] != NULL; i++) {
+		if (strcmp(argv[i], "-n") == 0 &&
+		    strcmp(argv[i + 1], "7") == 0)
+			h = i;
+		ASSERT(strcmp(argv[i], "-N") != 0, "devvm: its port no -N");
+	}
+	ASSERT(h > 0, "devvm: its port on -n");
 	tests_passed++;
 	printf("PASS: devvm: its config fixed, its argv, its refusals\n");
 }

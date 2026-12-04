@@ -481,6 +481,9 @@ struct wlr_pointer;
 void	input_program_add(struct wlr_keyboard *, struct wlr_pointer *);
 void	input_program_gone(void);
 int			 devvm_set(const struct bus_dev_usb *, int);
+/* The monitor's word on dev.vm's uplink's consent (wl_session.c). */
+struct helper_devvm_uplink;
+void			 devvm_uplink_heard(const struct helper_devvm_uplink *);
 void			 trunk_wifi_again(void);
 struct bus_wifi_net;
 void			 trunk_wifi_pick(const struct bus_wifi_net *);

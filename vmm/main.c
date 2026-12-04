@@ -936,7 +936,7 @@ main(int argc, char **argv)
 			    " -T fd [-D resolver] [-P servers] |"
 			    " -W fd [-Y n:fd:fd:fd ...] |"
 			    " -O -C fd -V fd [-V fd ...] -A addr[,addr...]"
-			    " [-f fd]]");
+			    " [-f fd] [-n fd]]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -1079,11 +1079,11 @@ main(int argc, char **argv)
 	if (devvm && (gpath != NULL || gfx >= 0 || efd >= 0 || compute))
 		errx(VMM_EXIT_FAILURE,
 		    "-O takes no -G, -R, -E or -U: the device VM has no GPU");
-	if (devvm && (net >= 0 || netip != NULL || share >= 0 ||
-	    share_gid != 0 || peers != NULL))
+	if (devvm && (netip != NULL || share >= 0 || share_gid != 0 ||
+	    peers != NULL))
 		errx(VMM_EXIT_FAILURE,
-		    "-O takes no -n, -N, -s, -g or -S: the device VM has no "
-		    "network and no share");
+		    "-O takes no -N, -s, -g or -S: the device VM's port has no "
+		    "address, and it has no share");
 	if (devvm && (disk >= 0 || user != NULL))
 		errx(VMM_EXIT_FAILURE,
 		    "-O takes no -b or -u: the device VM's image is signed and "

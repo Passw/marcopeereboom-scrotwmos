@@ -2148,6 +2148,44 @@ privsep_async_gpu_approve(const char *addr, uint16_t vendor, uint16_t device,
 	explicit_bzero(&body, sizeof(body));
 }
 
+/* DEVVM_UPLINK's reply: its mode the asked one, no password, ids ended. */
+static int
+devvm_uplink_check(void *out, uint32_t mode, char *err, size_t errlen)
+{
+	struct helper_devvm_uplink	*b = out;
+	static const char		 nopass[sizeof(b->pass)];
+	size_t				 i;
+
+	if (b->mode != mode || b->consent > 1 || b->open > 1 ||
+	    memcmp(b->pass, nopass, sizeof(nopass)) != 0) {
+		memset(b, 0, sizeof(*b));
+		(void)snprintf(err, errlen, "bad monitor answer");
+		return (-1);
+	}
+	for (i = 0; i < BUS_DEV_ATTRS; i++)
+		b->dev.attr[i][BUS_DEV_ATTR - 1] = '\0';
+	return (0);
+}
+
+void
+privsep_async_devvm_uplink(struct helper_devvm_uplink *b, const char *pass,
+    privsep_done_fn done, void *arg)
+{
+	struct helper_devvm_uplink	body;
+	size_t				len = pass != NULL ? strlen(pass) : 0;
+
+	body = *b;
+	body.consent = body.open = 0;
+	memset(body.pass, 0, sizeof(body.pass));
+	if (len > KEYS_SCREEN_PASS_MAX)
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	if (len > 0)
+		memcpy(body.pass, pass, len);
+	privsep_async_call(HELPER_OP_DEVVM_UPLINK, &body, sizeof(body), b,
+	    sizeof(*b), sizeof(*b), devvm_uplink_check, b->mode, done, arg);
+	explicit_bzero(&body, sizeof(body));
+}
+
 void
 privsep_async_gpu_revoke(const struct helper_gpu_rom *rom,
     privsep_done_fn done, void *arg)

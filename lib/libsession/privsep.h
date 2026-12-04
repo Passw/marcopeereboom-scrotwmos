@@ -399,6 +399,14 @@ void	privsep_async_gpu_approve(const char *addr, uint16_t vendor,
 	    uint16_t device, const char *pass, privsep_done_fn, void *);
 void	privsep_async_gpu_revoke(const struct helper_gpu_rom *,
 	    privsep_done_fn, void *);
+/*
+ * DEVVM_UPLINK (helper.h): b's mode, and LET_IN's n and dev or CONSENT's
+ * dev; CONSENT's password pass, wiped here once sent.  The answer into
+ * *b, its pass zeros.
+ */
+struct helper_devvm_uplink;
+void	privsep_async_devvm_uplink(struct helper_devvm_uplink *b,
+	    const char *pass, privsep_done_fn, void *);
 void	privsep_async_nic_measure(uint32_t act, const char *addr,
 	    uint16_t vendor, uint16_t device, privsep_done_fn, void *);
 void	privsep_async_screen_verify(const char *pass, privsep_done_fn,

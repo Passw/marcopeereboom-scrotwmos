@@ -386,6 +386,9 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *   KEYS_BLOB_HOTPLUG a hot-plug disk's record,
  *                   one per disk and master, the disk's id in hex as the
  *                   user: its count, in /swmdata/hotplug.
+ *   KEYS_BLOB_UPLINK the owner's consent to dev.vm's uplink, one per
+ *                   master: the USB network adapter it names, in
+ *                   /swmdata/gpu beside the approvals.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
@@ -401,6 +404,7 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_PLACE		10
 #define KEYS_BLOB_NIC		11
 #define KEYS_BLOB_HOTPLUG	12
+#define KEYS_BLOB_UPLINK	13
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */

@@ -117,12 +117,12 @@ refused "-x with -G" "-x takes no -G, -R, -E, -U, -n, -N, -s, -g, -S" \
     -x 7 -G none $U -Q 9 -H 8
 refused "-x without -u" "-x needs -u and -H" -x 7 -Q 9 -H 8
 refused "-x without -H" "-x needs -u and -H" -x 7 $U -Q 9
-# The device VM: its groups and a bus, none of another VM's devices, network
-# or share.
+# The device VM: its groups, a bus and a port with no address, none of
+# another VM's devices, and no share.
 refused "-O without -V" "-O needs -V" -O
 refused "-O with -T" "-O takes no -T, -W or -p" -O -T 9
 refused "-O with -G" "-O takes no -G, -R, -E or -U" -O -G none
-refused "-O with -n" "-O takes no -n, -N, -s, -g or -S" -O -n 9
+refused "-O with -N" "-O takes no -N, -s, -g or -S" -O -N ip=1
 refused "-O with -b" "-O takes no -b or -u" -O -b 8
 
 # A container open for reading alone is not one the VMM can use.

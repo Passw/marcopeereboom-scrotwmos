@@ -22,6 +22,14 @@
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/sysfs.h"
 
+bool
+devvm_stamp_same(const struct bus_dev_usb *a, const struct bus_dev_usb *b)
+{
+	return (strcmp(a->port, b->port) == 0 &&
+	    memcmp(a->attr, b->attr, sizeof(a->attr)) == 0 &&
+	    memcmp(a->str, b->str, sizeof(a->str)) == 0);
+}
+
 static size_t
 devvm_at(const struct devvm_usbs *t, const char *port)
 {
@@ -53,6 +61,7 @@ devvm_take(struct devvm_usbs *t, const struct bus_msg *m, char *line,
 		    t->d[i].attr[BUS_DEV_VENDOR], t->d[i].attr[BUS_DEV_PRODUCT]);
 		t->d[i] = t->d[--t->n];
 		t->asked[i] = t->asked[t->n];
+		t->granted[i] = t->granted[t->n];
 		return (1);
 	}
 	if (m->hdr.type != BUS_MSG_DEV_USB || bus_msg_validate_dev_usb(u) != 0 ||
@@ -65,12 +74,16 @@ devvm_take(struct devvm_usbs *t, const struct bus_msg *m, char *line,
 			return (0);
 		}
 		t->n++;
-		t->asked[i] = false;
+		rv = 2;
+	} else if (!devvm_stamp_same(&t->d[i], u)) {
 		rv = 2;
 	} else if (t->d[i].authorized == u->authorized) {
 		t->d[i] = *u;
 		return (1);
 	}
+	/* A device come: its port's grant and ask were another's. */
+	if (rv == 2)
+		t->asked[i] = t->granted[i] = false;
 	t->d[i] = *u;
 	(void)snprintf(line, len, "usb %s %s:%s class %s, %s", u->port,
 	    u->attr[BUS_DEV_VENDOR], u->attr[BUS_DEV_PRODUCT],
@@ -97,9 +110,7 @@ devvm_same(const struct devvm_usbs *t, const struct bus_dev_usb *u)
 {
 	size_t	i = devvm_at(t, u->port);
 
-	/* Every field the stamp has: the device the monitor judged. */
-	if (i == t->n || memcmp(t->d[i].attr, u->attr, sizeof(u->attr)) != 0 ||
-	    memcmp(t->d[i].str, u->str, sizeof(u->str)) != 0)
+	if (i == t->n || !devvm_stamp_same(&t->d[i], u))
 		return (NULL);
 	return (&t->d[i]);
 }
@@ -155,13 +166,31 @@ devvm_input(const struct bus_msg *m, struct devvm_motion *mo,
 	return (0);
 }
 
-bool
-devvm_bound(const struct devvm_usbs *t)
+size_t
+devvm_let_in(const struct devvm_usbs *t, struct bus_dev_usb *one)
 {
-	size_t	i;
+	size_t	i, n = 0, at = 0;
 
-	for (i = 0; i < t->n; i++)
-		if (t->d[i].authorized)
-			return (true);
-	return (false);
+	for (i = 0; i < t->n; i++) {
+		if (!t->d[i].authorized && !t->granted[i])
+			continue;
+		if (n++ == 0)
+			at = i;
+	}
+	if (one != NULL) {
+		if (n == 1)
+			*one = t->d[at];
+		else
+			memset(one, 0, sizeof(*one));
+	}
+	return (n);
+}
+
+void
+devvm_grant(struct devvm_usbs *t, const struct bus_dev_usb *u, bool on)
+{
+	size_t	i = devvm_at(t, u->port);
+
+	if (i < t->n)
+		t->granted[i] = on;
 }

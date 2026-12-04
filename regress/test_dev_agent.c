@@ -214,6 +214,7 @@ test_table(void)
 {
 	static struct devvm_usbs	t;
 	struct bus_msg			m, g, a;
+	struct bus_dev_usb		one;
 	char				line[96], port[16];
 	int				i, ok;
 
@@ -223,7 +224,7 @@ test_table(void)
 	ok = ok && devvm_take(&t, &m, line, sizeof(line)) == 1 && t.n == 1;
 	m.u.dev_usb.authorized = 1;
 	ok = ok && devvm_take(&t, &m, line, sizeof(line)) == 1 && t.n == 1 &&
-	    t.d[0].authorized == 1 && devvm_bound(&t) &&
+	    t.d[0].authorized == 1 && devvm_let_in(&t, NULL) == 1 &&
 	    strstr(line, ", authorized") != NULL;
 	devvm_auth(&t.d[0], 0, &a);
 	ok = ok && a.hdr.type == BUS_MSG_DEV_AUTH &&
@@ -237,7 +238,7 @@ test_table(void)
 	ok = ok && devvm_take(&t, &g, line, sizeof(line)) == 1 && t.n == 0 &&
 	    strcmp(line, "usb 1-4 0627:0001 removed") == 0;
 	ok = ok && devvm_take(&t, &g, line, sizeof(line)) == 0 && line[0] == 0;
-	ok = ok && !devvm_bound(&t);
+	ok = ok && devvm_let_in(&t, NULL) == 0;
 	ok = ok && devvm_same(&t, &m.u.dev_usb) == NULL;
 	(void)devvm_take(&t, &m, line, sizeof(line));
 	ok = ok && devvm_same(&t, &m.u.dev_usb) == &t.d[0];
@@ -266,6 +267,30 @@ test_table(void)
 	ok = ok && t.n == DEVVM_USBS && strstr(line, "refused") != NULL;
 	tally_check(ok, "table: %d devices held, one more refused and said",
 	    DEVVM_USBS);
+
+	ok = devvm_let_in(&t, &one) == DEVVM_USBS && one.port[0] == '\0';
+	t.n = 2;
+	t.d[1].authorized = 0;
+	ok = ok && devvm_let_in(&t, &one) == 1 &&
+	    strcmp(one.port, "2-1") == 0 && one.authorized == 1;
+	t.d[0].authorized = 0;
+	ok = ok && devvm_let_in(&t, &one) == 0 && one.port[0] == '\0';
+	devvm_grant(&t, &t.d[0], true);
+	ok = ok && devvm_let_in(&t, &one) == 1 && strcmp(one.port, "2-1") == 0;
+	m.u.dev_usb = t.d[0];
+	m.u.dev_usb.authorized = 1;
+	ok = ok && devvm_take(&t, &m, line, sizeof(line)) == 1 && t.granted[0];
+	(void)strlcpy(m.u.dev_usb.attr[BUS_DEV_PRODUCT], "0002",
+	    sizeof(m.u.dev_usb.attr[0]));
+	m.u.dev_usb.authorized = 0;
+	ok = ok && devvm_take(&t, &m, line, sizeof(line)) == 2 &&
+	    !t.granted[0] && devvm_let_in(&t, NULL) == 0;
+	devvm_grant(&t, &t.d[0], true);
+	devvm_grant(&t, &t.d[0], false);
+	ok = ok && devvm_let_in(&t, NULL) == 0;
+	tally_check(ok, "table: the devices let in counted, the dom0's grants "
+	    "whatever dev.vm says, kept while its stamp is, not for another "
+	    "device at its port; the one given when it is the one, none else");
 
 	t.n = 0;
 	(void)strlcpy(m.u.dev_usb.port, "usb1", sizeof(m.u.dev_usb.port));
@@ -516,7 +541,7 @@ main(void)
 	const char	*tmp = getenv("TMPDIR");
 	char		 rm[sizeof(root) + 16];
 
-	tally_plan(12);
+	tally_plan(13);
 	(void)snprintf(root, sizeof(root), "%s/test_dev_agent.XXXXXX",
 	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
 	if (mkdtemp(root) == NULL) {

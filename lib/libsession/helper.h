@@ -53,7 +53,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		71	/* v71: NET_STATUS's port_name
+#define HELPER_VERSION		72	/* v72: DEVVM_UPLINK;
+					 * v71: NET_STATUS's port_name
 					 * a port more, dev.vm's;
 					 * v70: DISK_STATUS's hot-plug use
 					 * and who, DISK_ADD's kind, DISK_GIVE;
@@ -199,6 +200,7 @@
 #define HELPER_OP_END		23	/* the box going down: F10, power */
 #define HELPER_OP_DISK_ADD	24	/* F6: a disk added to swmdata */
 #define HELPER_OP_DISK_GIVE	25	/* F6: a hot-plug disk given, ejected */
+#define HELPER_OP_DEVVM_UPLINK	26	/* dev.vm's uplink: let in, consent */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -1111,6 +1113,33 @@ struct helper_device {
 _Static_assert(sizeof(struct helper_device) ==
     8 + HELPER_DEVICE_NAME + sizeof(struct bus_dev_usb),
     "helper_device is packed");
+
+/*
+ * DEVVM_UPLINK: dev.vm's uplink, its port on the switch only while the
+ * owner's consent stands and the adapter it names is the one device of
+ * dev.vm's let in.  LET_IN, the compositor's, each time its table
+ * changes: n, the devices authorized, and dev the one when n is 1.
+ * GET, F9's.  CONSENT: dev the adapter F9 showed, still the one let in,
+ * recorded on swmdata under the screen's password pass, both sides
+ * wiping it.  REVOKE: the record removed.  The reply a status then this:
+ * consent 1 while it stands, dev its adapter's ids alone; open 1 while
+ * the port is the switch's; no pass.  Refused, an error's words.
+ */
+#define HELPER_UPLINK_LET_IN	1
+#define HELPER_UPLINK_GET	2
+#define HELPER_UPLINK_CONSENT	3
+#define HELPER_UPLINK_REVOKE	4
+struct helper_devvm_uplink {
+	uint32_t		mode;	/* HELPER_UPLINK_* */
+	uint32_t		n;	/* LET_IN's */
+	uint32_t		consent;
+	uint32_t		open;
+	struct bus_dev_usb	dev;
+	char			pass[HELPER_PASS];
+};
+_Static_assert(sizeof(struct helper_devvm_uplink) ==
+    16 + sizeof(struct bus_dev_usb) + HELPER_PASS,
+    "helper_devvm_uplink is packed");
 
 /*
  * SENSOR_STATUS (the dom0's F8 panel): the body, helper_sensor_req: f8 1

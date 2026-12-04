@@ -3063,6 +3063,17 @@ static struct {
 	uint32_t		 mask;		/* its source's */
 	int			 said;		/* lines said of it */
 	struct devvm_usbs	 usbs;
+	/*
+	 * Its uplink, the monitor's (DEVVM_UPLINK): the devices let in as
+	 * last told it, SIZE_MAX to tell again; whether it answered; and the
+	 * consent's adapter's ids from its last answer, "" for none
+	 * (devvm_uplink_heard).
+	 */
+	size_t			 told_n;
+	struct bus_dev_usb	 told;
+	bool			 known;
+	char			 up_vendor[BUS_DEV_ATTR];
+	char			 up_product[BUS_DEV_ATTR];
 } devvm = { .fd = -1, .conn = { .fd = -1, .recv_fd = -1 } };
 
 /*
@@ -3143,6 +3154,8 @@ static const struct devvm_input_ops	devvm_input_ops = {
 	devvm_key, devvm_button, devvm_motion, devvm_axis, devvm_frame
 };
 
+static void	devvm_report(void);
+
 static void
 devvm_close(const char *why)
 {
@@ -3165,6 +3178,7 @@ devvm_close(const char *why)
 	devvm.ready = devvm.heard = false;
 	devvm.said = 0;
 	devvm.usbs.n = 0;
+	devvm_report();
 }
 
 /*
@@ -3210,6 +3224,10 @@ devvm_set(const struct bus_dev_usb *u, int on)
 
 	if (devvm.fd == -1 || (d = devvm_same(&devvm.usbs, u)) == NULL)
 		return (-1);
+	/* The monitor told first: its gate shut before dev.vm hears. */
+	devvm_grant(&devvm.usbs, d, on != 0);
+	devvm.told_n = SIZE_MAX;
+	devvm_report();
 	devvm_auth(d, on, &out);
 	if (devvm_send(&out) != 0) {
 		devvm_close("its bus failed");
@@ -3260,6 +3278,76 @@ devvm_check_done(int rc, const char *err, void *arg)
 }
 
 /*
+ * The monitor told which of dev.vm's devices are let in (DEVVM_UPLINK
+ * LET_IN), its uplink's gate, each time that changes and after each
+ * grant: one out at most, the last state sent once it answers.  Not
+ * answered, it is told again at the next change, and dev.vm's input is
+ * dropped till then.
+ */
+static struct helper_devvm_uplink	devvm_up;	/* the LET_IN out's */
+static void	devvm_report_done(int, const char *, void *);
+
+static void
+devvm_report(void)
+{
+	struct bus_dev_usb	one;
+	size_t			n;
+
+	n = devvm_let_in(&devvm.usbs, &one);
+	if (privsep_async_pending(devvm_report_done) || (n == devvm.told_n &&
+	    memcmp(&one, &devvm.told, sizeof(one)) == 0))
+		return;
+	devvm.told_n = n;
+	devvm.told = one;
+	memset(&devvm_up, 0, sizeof(devvm_up));
+	devvm_up.mode = HELPER_UPLINK_LET_IN;
+	devvm_up.n = (uint32_t)(n > UINT32_MAX ? UINT32_MAX : n);
+	devvm_up.dev = one;
+	privsep_async_devvm_uplink(&devvm_up, NULL, devvm_report_done, NULL);
+}
+
+static void
+devvm_report_done(int rc, const char *err, void *arg)
+{
+	(void)arg;
+	devvm.known = rc == 0;
+	if (rc == 0)
+		devvm_uplink_heard(&devvm_up);
+	else {
+		warnx("dev.vm: its devices not told the monitor: %s; its "
+		    "input dropped", err);
+		devvm.told_n = SIZE_MAX;
+	}
+	devvm_report();
+}
+
+void
+devvm_uplink_heard(const struct helper_devvm_uplink *b)
+{
+	(void)strlcpy(devvm.up_vendor, b->consent ?
+	    b->dev.attr[BUS_DEV_VENDOR] : "", sizeof(devvm.up_vendor));
+	(void)strlcpy(devvm.up_product, b->consent ?
+	    b->dev.attr[BUS_DEV_PRODUCT] : "", sizeof(devvm.up_product));
+}
+
+/*
+ * Whether dev.vm's input is dropped: none let in; the monitor not told
+ * what is; or the one let in has the consent's adapter's ids, its port
+ * the switch's, so dev.vm's one device is the adapter.
+ */
+static bool
+devvm_mute(void)
+{
+	struct bus_dev_usb	one;
+	size_t			n = devvm_let_in(&devvm.usbs, &one);
+
+	return (n == 0 || !devvm.known || (n == 1 &&
+	    devvm.up_vendor[0] != '\0' &&
+	    strcmp(one.attr[BUS_DEV_VENDOR], devvm.up_vendor) == 0 &&
+	    strcmp(one.attr[BUS_DEV_PRODUCT], devvm.up_product) == 0));
+}
+
+/*
  * One message from dev.vm: its HELLO_ACK first, at BUS_MINOR_DEV or
  * more, then its devices' (devvm_take).  Anything else ends its bus.
  * With allow_hotplug=1 a device that comes is let in, as the dom0's
@@ -3270,7 +3358,6 @@ devvm_check_done(int rc, const char *err, void *arg)
 static int
 devvm_msg(void *arg, struct bus_msg *msg)
 {
-	struct bus_msg	out;
 	char		line[96];
 	int		rv;
 
@@ -3290,10 +3377,11 @@ devvm_msg(void *arg, struct bus_msg *msg)
 	/*
 	 * Its input only while a device of it is authorized, one F7 or a
 	 * kept stamp let in (or allow_hotplug=1): with none, it has no
-	 * input device the dom0 let bind, whatever it says.
+	 * input device the dom0 let bind, whatever it says.  Never while
+	 * its one device is the uplink's adapter (devvm_mute).
 	 */
 	if (msg->hdr.type == BUS_MSG_DEV_INPUT) {
-		if (!devvm_bound(&devvm.usbs))
+		if (devvm_mute())
 			return (bus_msg_validate_dev_input(
 			    &msg->u.dev_input) == 0 ? 0 : -1);
 		if (!devvm.heard)
@@ -3310,13 +3398,13 @@ devvm_msg(void *arg, struct bus_msg *msg)
 			warnx("dev.vm: %d lines of its devices said; no "
 			    "more", DEVVM_SAID);
 	}
-	if (rv == 2 && allow_hotplug && !msg->u.dev_usb.authorized) {
-		devvm_auth(&msg->u.dev_usb, 1, &out);
-		if (devvm_send(&out) != 0)
-			return (-1);
-	}
+	if (rv == 2 && allow_hotplug && !msg->u.dev_usb.authorized &&
+	    devvm_set(&msg->u.dev_usb, 1) != 0)
+		return (-1);
 	if (rv == 2)
 		devvm_check();
+	if (rv > 0)
+		devvm_report();
 	return (0);
 }
 

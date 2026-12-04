@@ -825,6 +825,55 @@ test_hot(const uint8_t blob[KEYS_HANDOFF_LEN],
 	explicit_bzero(k2, sizeof(k2));
 }
 
+
+/*
+ * dev.vm's uplink's consent: none with no world; one written reads back
+ * whole; removed, none, and removed again, there was none; a file that
+ * does not open is -1, read as no consent.
+ */
+static void
+test_uplink(const uint8_t blob[KEYS_HANDOFF_LEN],
+    const uint8_t master[KEYS_MASTER_LEN])
+{
+	struct monitor_uplink_rec	r, back;
+	char				dir[] = "/tmp/tmk.uplink.XXXXXX";
+	char				name[KEYS_BLOB_NAME_LEN + 1];
+	char				path[PATH_MAX];
+	int				dfd = -1, fd;
+
+	printf("--- dev.vm's uplink ---\n");
+	memset(&r, 0, sizeof(r));
+	memset(r.id, 0x5a, sizeof(r.id));
+	(void)strlcpy(r.vendor, "0bda", sizeof(r.vendor));
+	(void)strlcpy(r.product, "8153", sizeof(r.product));
+	tally_check(mkdtemp(dir) != NULL && (dfd = open(dir, O_RDONLY |
+	    O_DIRECTORY)) >= 0 && monitor_keys_uplink(dfd, &back) == 1 &&
+	    monitor_keys_uplink_put(dfd, &r) == -1 &&
+	    monitor_keys_uplink_drop(dfd) == -1,
+	    "uplink: no world, no consent, none written");
+	tally_check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
+	    monitor_keys_uplink(dfd, &back) == 1 &&
+	    monitor_keys_uplink_put(dfd, &r) == 0 &&
+	    monitor_keys_uplink(dfd, &back) == 0 &&
+	    memcmp(&back, &r, sizeof(r)) == 0,
+	    "uplink: none, then one written reads back whole");
+	tally_check(monitor_keys_uplink_drop(dfd) == 0 &&
+	    monitor_keys_uplink(dfd, &back) == 1 &&
+	    monitor_keys_uplink_drop(dfd) == 1,
+	    "uplink: removed, none, removed again: there was none");
+	(void)keys_blob_name(master, KEYS_BLOB_UPLINK, NULL, name);
+	(void)snprintf(path, sizeof(path), "%s/%s", dir, name);
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	tally_check(fd >= 0 && write(fd, "SWUL", 4) == 4 &&
+	    close(fd) == 0 && monitor_keys_uplink(dfd, &back) == -1 &&
+	    back.vendor[0] == '\0',
+	    "uplink: a record that does not open is -1, no consent");
+	(void)unlink(path);
+	if (dfd >= 0)
+		(void)close(dfd);
+	(void)rmdir(dir);
+	monitor_keys_clear();
+}
 int
 main(void)
 {
@@ -836,7 +885,7 @@ main(void)
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
 	char	kname[KEYS_BLOB_NAME_LEN + 1], kwant[KEYS_BLOB_NAME_LEN + 1];
 
-	tally_plan(91);
+	tally_plan(95);
 	printf("=== monitor_keys ===\n");
 
 	memset(master, 0x33, sizeof(master));
@@ -981,6 +1030,7 @@ main(void)
 	test_share_mount(blob, master);
 	test_world_seal(blob, master);
 	test_hot(blob, master);
+	test_uplink(blob, master);
 
 	return (tally_done());
 }

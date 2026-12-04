@@ -48,7 +48,7 @@
 |
 .Fl W Ar fd Op Fl Y Ar n : Ns Ar rfd : Ns Ar ffd : Ns Ar efd ...
 |
-.Fl O
+.Fl O Op Fl n Ar fd
 .Oc
 .Sh DESCRIPTION
 .Nm
@@ -220,6 +220,10 @@ and
 and the devices plugged into them.
 The guest is told its role on its command line, and its kernel lets no
 device bind until the root monitor says it may.
+With
+.Fl n ,
+its one port on the switch, for the frames of a USB network adapter;
+the port has no address.
 It needs
 .Fl V
 and takes no
@@ -230,7 +234,6 @@ and takes no
 .Fl T ,
 .Fl W ,
 .Fl p ,
-.Fl n ,
 .Fl N ,
 .Fl s ,
 .Fl g ,

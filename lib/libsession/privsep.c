@@ -282,6 +282,21 @@ static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
 /* ttvm's port, NET_TAG_BACKUP's (tth_vm_net). */
 static struct monitor_port	monitor_backup = { .fd = -1 };
 /*
+ * dev.vm's, NET_TAG_UPLINK's: its pair's switch end, held for dev.vm's
+ * life, -1 none; the port is a copy of it, the switch's only while the
+ * gate stands (monitor_uplink_gate), so a DEL closes the copy and the
+ * virtio-net keeps its peer.  The gate: the owner's consent, read as the
+ * monitor starts, and the compositor's word of the one device dev.vm has
+ * let in, kept as its identity (DEVVM_UPLINK): the consent's adapter.
+ */
+static int			monitor_uplink_end = -1;
+static struct monitor_port	monitor_uplink = { .fd = -1 };
+static struct monitor_uplink_rec monitor_uplink_rec;
+static int			monitor_uplink_consent;
+static int			monitor_uplink_let;
+static uint8_t			monitor_uplink_let_id[MONITOR_UPLINK_ID];
+static void	monitor_uplink_gate(void);
+/*
  * The sessions, a bit by their slot, whose sources the screen's last
  * SCENEs held (SCREEN_SCENE): counted at each end of the screen.
  */
@@ -564,11 +579,12 @@ monitor_slot_tag(const struct monitor_session *ms)
 	return ((uint32_t)(ms - msessions) + 1);
 }
 
-/* Tag's port: a slot's, or ttvm's for NET_TAG_BACKUP. */
+/* Tag's port: a slot's, ttvm's (NET_TAG_BACKUP), dev.vm's (_UPLINK). */
 static struct monitor_port *
 monitor_port_of(uint32_t tag)
 {
 	return (tag == NET_TAG_BACKUP ? &monitor_backup :
+	    tag == NET_TAG_UPLINK ? &monitor_uplink :
 	    &msessions[tag - 1].port);
 }
 
@@ -1627,6 +1643,7 @@ monitor_held_free_all(void)
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
 		monitor_port_free(&msessions[i].port);
 	monitor_port_free(&monitor_backup);
+	monitor_port_free(&monitor_uplink);
 }
 
 static void
@@ -2334,6 +2351,9 @@ handle_net_status(int ctl_fd)
 	if (monitor_backup.fd >= 0)
 		(void)strlcpy(out.port_name[NET_TAG_BACKUP - 1], "(backup)",
 		    sizeof(out.port_name[0]));
+	if (monitor_uplink.fd >= 0)
+		(void)strlcpy(out.port_name[NET_TAG_UPLINK - 1], "(dev.vm)",
+		    sizeof(out.port_name[0]));
 	out.gen = monitor_trunk.gen;
 	out.fails = monitor_trunk.rs.fails;
 	if (monitor_trunk.pid != -1) {
@@ -2576,6 +2596,22 @@ device_stamp_keep(const char *sysroot, const char *name, uint32_t mode)
 	return (device_stamps_do(name, mode, cheap, full));
 }
 
+/* A dev.vm device's record hashed (device_hash), its fields in order. */
+static void
+device_vm_hash(const struct bus_dev_usb *u, const char *tag,
+    const char *where, uint8_t cheap[SHA256_LEN], uint8_t full[SHA256_LEN])
+{
+	const char	*v[BUS_DEV_ATTRS + BUS_DEV_STRS];
+	size_t		 i;
+
+	for (i = 0; i < BUS_DEV_ATTRS; i++)
+		v[i] = u->attr[i];
+	for (i = 0; i < BUS_DEV_STRS; i++)
+		v[BUS_DEV_ATTRS + i] = u->str[i];
+	device_hash(tag, where, v, BUS_DEV_ATTRS + BUS_DEV_STRS,
+	    BUS_DEV_ATTRS, cheap, full);
+}
+
 /*
  * A dev.vm device's stamp, of its record as the compositor holds it
  * (bus_dev_usb's fields, in device_stamp's order, "devvm" for "usb": no
@@ -2586,19 +2622,25 @@ device_stamp_keep(const char *sysroot, const char *name, uint32_t mode)
 int
 device_vm_keep(const struct bus_dev_usb *u, uint32_t mode)
 {
-	const char	*v[BUS_DEV_ATTRS + BUS_DEV_STRS];
-	uint8_t		 cheap[SHA256_LEN], full[SHA256_LEN];
-	size_t		 i;
+	uint8_t	cheap[SHA256_LEN], full[SHA256_LEN];
 
 	if (bus_msg_validate_dev_usb(u) != 0 || !sys_usb_port_ok(u->port))
 		return (1);
-	for (i = 0; i < BUS_DEV_ATTRS; i++)
-		v[i] = u->attr[i];
-	for (i = 0; i < BUS_DEV_STRS; i++)
-		v[BUS_DEV_ATTRS + i] = u->str[i];
-	device_hash("devvm", u->port, v, BUS_DEV_ATTRS + BUS_DEV_STRS,
-	    BUS_DEV_ATTRS, cheap, full);
+	device_vm_hash(u, "devvm", u->port, cheap, full);
 	return (device_stamps_do(u->port, mode, cheap, full));
+}
+
+/*
+ * The adapter's identity, which the uplink's consent names: its record
+ * hashed with no port, so it is the adapter in any of dev.vm's ports.
+ */
+_Static_assert(SHA256_LEN == MONITOR_UPLINK_ID, "an identity is a SHA-256");
+static void
+monitor_uplink_id(const struct bus_dev_usb *u, uint8_t id[SHA256_LEN])
+{
+	uint8_t	cheap[SHA256_LEN];
+
+	device_vm_hash(u, "uplink", "", cheap, id);
 }
 
 /*
@@ -2959,6 +3001,15 @@ handle_device(int ctl_fd)
 	    sys_usb_port_ok(body.vm.port) ? body.vm.port : "?",
 	    body.mode <= HELPER_DEVICE_KEPT ? what[body.mode] : what[0],
 	    no ? "no" : "yes");
+	/*
+	 * A dev.vm device let in on this yes: the uplink's gate shut before
+	 * dev.vm hears, until the compositor says again what is let in.
+	 */
+	if (vm && !no && (body.mode == HELPER_DEVICE_ACCEPT ||
+	    body.mode == HELPER_DEVICE_CHECK)) {
+		monitor_uplink_let = 0;
+		monitor_uplink_gate();
+	}
 	return (send_status(ctl_fd, no ? 1 : 0));
 }
 
@@ -7486,21 +7537,33 @@ monitor_devvm_tick(void)
 		    bad[0] != '\0' ? ": " : "", bad);
 		return;
 	}
-	if (session_devvm_config(&cfg, monitor_trunk_vmm, errbuf,
-	    sizeof(errbuf)) != 0 ||
+	if (session_devvm_config(&cfg, monitor_trunk_vmm,
+	    monitor_trunk_can_run(), errbuf, sizeof(errbuf)) != 0 ||
 	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		warnx("dev.vm: %s", errbuf);
 		return;
 	}
+	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0)
+		warnx("dev.vm: no uplink port: %s", errbuf);
+	else if (cfg.net != SESSION_NET_SWITCH)
+		warnx("dev.vm: no uplink port: the net VM cannot run");
 	monitor_units_give(&cfg, GPU_ROLE_DEV, "dev.vm", DEVVM_NAME,
 	    &monitor_devvm_units);
 	if (monitor_devvm_units.g[0] < 0) {
 		session_vm_files_close(&cfg);
+		session_net_close(&cfg);
 		warnx("dev.vm: no controller given");
 		return;
 	}
 	monitor_devvm_pid = monitor_launch(&cfg);
 	session_vm_files_close(&cfg);
+	/* The switch end the monitor's, the VMM's end its own now. */
+	if (monitor_devvm_pid >= 0 && cfg.net_port > 0) {
+		monitor_uplink_end = cfg.net_port;
+		monitor_uplink.reach = cfg.reach;
+		cfg.net_port = 0;
+	}
+	session_net_close(&cfg);
 	if (monitor_devvm_pid < 0) {
 		monitor_units_end(&monitor_devvm_units, "dev.vm", -1);
 		(void)session_cleanup(DEVVM_NAME);
@@ -7536,7 +7599,144 @@ monitor_devvm_gone(int status)
 		(void)close(monitor_devvm_bus);
 	monitor_devvm_bus = -1;
 	monitor_devvm_pid = -1;
+	if (monitor_uplink_end >= 0)
+		(void)close(monitor_uplink_end);
+	monitor_uplink_end = -1;
+	monitor_uplink_let = 0;
+	monitor_uplink_gate();
 	(void)session_cleanup(DEVVM_NAME);
+}
+
+/*
+ * dev.vm's uplink on the switch while its gate stands: dev.vm runs with
+ * its port, the owner's consent stands, and the adapter it names is the
+ * one device dev.vm has let in (monitor_uplink_let, the compositor's
+ * word).  Its copy made at the gate's open; released at its close, held
+ * until the net VM drops it (monitor_port_release).  Each change said.
+ */
+static void
+monitor_uplink_gate(void)
+{
+	int	open;
+
+	open = monitor_uplink_end >= 0 && monitor_uplink_consent &&
+	    monitor_uplink_let && memcmp(monitor_uplink_let_id,
+	    monitor_uplink_rec.id, sizeof(monitor_uplink_let_id)) == 0;
+	if (open && monitor_uplink.fd == -1) {
+		if ((monitor_uplink.fd = fcntl(monitor_uplink_end,
+		    F_DUPFD_CLOEXEC, 3)) == -1)
+			warn("dev.vm: no copy of its port");
+		else
+			warnx("dev.vm: its uplink %s:%s on the switch",
+			    monitor_uplink_rec.vendor,
+			    monitor_uplink_rec.product);
+	} else if (!open && monitor_uplink.fd != -1 && !monitor_uplink.held) {
+		warnx("dev.vm: its uplink off the switch: %s",
+		    monitor_uplink_end < 0 ? "dev.vm gone" :
+		    !monitor_uplink_consent ? "the consent taken back" :
+		    "not the one device let in");
+		monitor_port_release(&monitor_uplink, NET_TAG_UPLINK);
+	}
+}
+
+/*
+ * CONSENT: the adapter u, F9's, still the one let in; a world; then the
+ * screen's password, last, under its backoff; then its record written.
+ * NULL, or the refusal's words.
+ */
+static const char *
+monitor_uplink_give(const struct bus_dev_usb *u, const char *pass)
+{
+	struct monitor_uplink_rec	r;
+	int				throttled = 0;
+
+	memset(&r, 0, sizeof(r));
+	if (!monitor_uplink_let || bus_msg_validate_dev_usb(u) != 0)
+		return ("refused: adapter not alone in dev.vm");
+	monitor_uplink_id(u, r.id);
+	if (memcmp(r.id, monitor_uplink_let_id, sizeof(r.id)) != 0)
+		return ("refused: adapter not alone in dev.vm");
+	if (monitor_gpu_dir < 0)
+		return ("refused: no world swmdata");
+	if (!monitor_pass_check(pass, &throttled))
+		return (throttled ? "refused: password wrong; wait, try again" :
+		    "refused: password wrong");
+	(void)strlcpy(r.vendor, u->attr[BUS_DEV_VENDOR], sizeof(r.vendor));
+	(void)strlcpy(r.product, u->attr[BUS_DEV_PRODUCT], sizeof(r.product));
+	if (monitor_keys_uplink_put(monitor_gpu_dir, &r) != 0)
+		return ("refused: record not written");
+	monitor_uplink_rec = r;
+	monitor_uplink_consent = 1;
+	warnx("dev.vm: the uplink's consent given in F9, for %s:%s, recorded",
+	    r.vendor, r.product);
+	return (NULL);
+}
+
+/*
+ * REVOKE: the consent gone at once, its record removed.  NULL, or the
+ * words of a record that stays on swmdata: off until power off.
+ */
+static const char *
+monitor_uplink_revoke(void)
+{
+	int	rc;
+
+	monitor_uplink_consent = 0;
+	memset(&monitor_uplink_rec, 0, sizeof(monitor_uplink_rec));
+	if ((rc = monitor_keys_uplink_drop(monitor_gpu_dir)) < 0)
+		return ("uplink off until power off: record not deleted");
+	if (rc == 0)
+		warnx("dev.vm: the uplink's consent taken back in F9");
+	return (NULL);
+}
+
+/*
+ * DEVVM_UPLINK (helper.h): the compositor's LET_IN, the record of the one
+ * device let in kept as its identity, none while no dev.vm runs; F9's
+ * GET, CONSENT, REVOKE.  The gate judged after each.  The reply, a
+ * refusal's words or the state; the password wiped.
+ */
+static int
+handle_devvm_uplink(int ctl_fd)
+{
+	struct helper_devvm_uplink	 b;
+	const char			*why = NULL;
+
+	if (readn(ctl_fd, &b, sizeof(b)) != 0) {
+		explicit_bzero(&b, sizeof(b));
+		warnx("monitor: failed to read DEVVM_UPLINK body");
+		return (-1);	/* stream dead */
+	}
+	b.pass[sizeof(b.pass) - 1] = '\0';
+	if (b.mode < HELPER_UPLINK_LET_IN || b.mode > HELPER_UPLINK_REVOKE ||
+	    b.consent != 0 || b.open != 0)
+		why = "a request the compositor does not make";
+	else if (b.mode == HELPER_UPLINK_LET_IN) {
+		monitor_uplink_let = monitor_devvm_pid != -1 && b.n == 1 &&
+		    bus_msg_validate_dev_usb(&b.dev) == 0;
+		if (monitor_uplink_let)
+			monitor_uplink_id(&b.dev, monitor_uplink_let_id);
+	} else if (b.mode == HELPER_UPLINK_CONSENT)
+		why = monitor_uplink_give(&b.dev, b.pass);
+	else if (b.mode == HELPER_UPLINK_REVOKE)
+		why = monitor_uplink_revoke();
+	explicit_bzero(b.pass, sizeof(b.pass));
+	monitor_uplink_gate();
+	if (why != NULL) {
+		warnx("dev.vm: uplink: %s", why);
+		send_error(ctl_fd, why);
+		return (0);
+	}
+	memset(&b.dev, 0, sizeof(b.dev));
+	b.consent = monitor_uplink_consent;
+	if (b.consent) {
+		(void)strlcpy(b.dev.attr[BUS_DEV_VENDOR],
+		    monitor_uplink_rec.vendor, sizeof(b.dev.attr[0]));
+		(void)strlcpy(b.dev.attr[BUS_DEV_PRODUCT],
+		    monitor_uplink_rec.product, sizeof(b.dev.attr[0]));
+	}
+	b.open = monitor_uplink.fd != -1 && !monitor_uplink.held;
+	return (send_record(ctl_fd, &b, sizeof(b)));
 }
 
 /* A VM's functions on -F for the scratch VM of a NIC's measurement. */
@@ -10035,9 +10235,12 @@ monitor_trunk_tick(void)
 	reach[NET_TAG_BACKUP - 1] = monitor_backup.reach;
 	if (ports[NET_TAG_BACKUP - 1] >= 0)
 		live++;
-	/* dev.vm's: no port of its own yet. */
-	ports[NET_TAG_UPLINK - 1] = -1;
-	reach[NET_TAG_UPLINK - 1] = 0;
+	/* dev.vm's, while its gate stands (monitor_uplink_gate). */
+	ports[NET_TAG_UPLINK - 1] = monitor_uplink.held ? -1 :
+	    monitor_uplink.fd;
+	reach[NET_TAG_UPLINK - 1] = monitor_uplink.reach;
+	if (ports[NET_TAG_UPLINK - 1] >= 0)
+		live++;
 	/*
 	 * A measure's card is ready between its scratch VMs, its row
 	 * allowed for them: a trunk started meanwhile would take it.  One
@@ -11003,6 +11206,7 @@ static const struct {
 	{ HELPER_OP_END, handle_end },
 	{ HELPER_OP_DISK_ADD, handle_disk_add },
 	{ HELPER_OP_DISK_GIVE, handle_disk_give },
+	{ HELPER_OP_DEVVM_UPLINK, handle_devvm_uplink },
 	{ HELPER_OP_SCREEN_VERIFY, handle_screen_verify },
 };
 
@@ -11056,6 +11260,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	if (privsep_byol)
 		device_gpu_read("/sys", "/proc/iomem", "/proc/cmdline");
 	monitor_gpu_dir = monitor_subdir_open(SESSION_GPU_DIR);
+	/* The uplink's consent, the world's: one that does not open is none. */
+	if ((i = monitor_keys_uplink(monitor_gpu_dir, &monitor_uplink_rec)) ==
+	    -1)
+		warnx("dev.vm: the uplink's consent does not open: none");
+	monitor_uplink_consent = i == 0;
 	/* The NICs measured here, before the gate says which has none. */
 	monitor_nic_here();
 	monitor_gpu_gate();
