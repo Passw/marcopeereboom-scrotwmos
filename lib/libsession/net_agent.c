@@ -266,8 +266,8 @@ join_down(struct net_agent *a, const struct bus_net_wifi_join *j)
 }
 
 /*
- * The uplink's mode to PID 1, which picks between a wired NIC and a
- * radio: with no radio, there is nothing to pick.  0, or -1 when the
+ * The uplink's mode to PID 1, which picks between a wired link and a
+ * radio, and dev.vm's place among the wired links.  0, or -1 when the
  * socket fails.
  */
 static int
@@ -279,8 +279,6 @@ mode_down(struct net_agent *a, const struct bus_net_uplink_mode *m)
 		a->say("net: uplink: a mode refused\n");
 		return (0);
 	}
-	if (!a->card)
-		return (0);
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_UPLINK_MODE;
 	r.u.mode = *m;
@@ -481,18 +479,24 @@ net_agent_links(int s, struct net_links *l)
 }
 
 const char *
-net_agent_wired(const struct net_links *l, const char *cur, int *out)
+net_agent_wired(const struct net_links *l, const char *cur, int *out,
+    int devvm_first)
 {
-	int	i;
+	int	i, on_dev, is_dev, first;
 
-	/* dev.vm's link, ranked last, holds nothing against a NIC up. */
-	if (strcmp(cur, NET_UPLINK_DEV) == 0)
-		for (i = 0; i < l->nwired; i++)
-			if (strcmp(l->wired[i], NET_UPLINK_DEV) != 0 &&
-			    net_dhcp_carrier(l->wired[i]) == 1) {
-				*out = 0;
-				return (l->wired[i]);
-			}
+	/*
+	 * The rank: dev.vm's link last, a NIC with carrier takes the uplink
+	 * from it at once; first, it takes the uplink from a NIC at once.
+	 */
+	first = devvm_first != 0;
+	on_dev = strcmp(cur, NET_UPLINK_DEV) == 0;
+	for (i = 0; on_dev != first && i < l->nwired; i++) {
+		is_dev = strcmp(l->wired[i], NET_UPLINK_DEV) == 0;
+		if (is_dev == first && net_dhcp_carrier(l->wired[i]) == 1) {
+			*out = 0;
+			return (l->wired[i]);
+		}
+	}
 	if (cur[0] != '\0' && net_dhcp_carrier(cur) != 0) {
 		*out = 0;
 		return (cur);

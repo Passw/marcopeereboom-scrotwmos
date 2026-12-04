@@ -644,13 +644,12 @@ radio_off(struct guest_wifi *w)
 }
 
 /*
- * The uplink's mode (UPLINK_MODE), kept for uplink_pick.  The dom0's
- * choice: RADIO_OFF, the radio off (radio_off); any other
- * while it is off, the radio on, the supplicant started at the next tick
- * and the choice the dom0's again at its first scan.  Else made the
- * supplicant's one network: any before it removed, then added, said and
- * selected; none, removed alone.  The key in its own buffers wiped; r
- * is the caller's to wipe.
+ * The dom0's JOIN (the mode is agent_rec's, guest.c): RADIO_OFF, the
+ * radio off (radio_off); any other while it is off, the radio on, the
+ * supplicant started at the next tick and the choice the dom0's again at
+ * its first scan.  Else made the supplicant's one network: any before it
+ * removed, then added, said and selected; none, removed alone.  The key
+ * in its own buffers wiped; r is the caller's to wipe.
  */
 void
 guest_wifi_agent(struct guest_wifi *w, const struct net_agent_rec *r)
@@ -660,14 +659,6 @@ guest_wifi_agent(struct guest_wifi *w, const struct net_agent_rec *r)
 	size_t				 i, n = 0;
 	int				 ok, id;
 
-	if (r->type == BUS_MSG_NET_UPLINK_MODE &&
-	    bus_msg_validate_net_uplink_mode(&r->u.mode) == 0) {
-		w->mode = r->u.mode.mode;
-		(void)snprintf(re, sizeof(re), "net: uplink: %s\n",
-		    bus_net_mode_name(w->mode));
-		guest_say(re);
-		goto out;
-	}
 	if (r->type != BUS_MSG_NET_WIFI_JOIN ||
 	    bus_msg_validate_net_wifi_join(&r->u.join) != 0 ||
 	    w->ifname[0] == '\0')

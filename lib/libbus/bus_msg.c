@@ -813,7 +813,8 @@ bus_msg_validate_net_uplink(const struct bus_net_uplink *u)
 int
 bus_msg_validate_net_uplink_mode(const struct bus_net_uplink_mode *m)
 {
-	return (m != NULL && m->mode <= BUS_NET_MODE_MAX ? 0 : -1);
+	return (m != NULL && m->mode <= BUS_NET_MODE_MAX && m->devvm <= 1 ? 0 :
+	    -1);
 }
 
 /* A count held has its ifindex; one not held is zeros. */

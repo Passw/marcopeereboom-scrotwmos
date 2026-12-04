@@ -2617,6 +2617,7 @@ f5_world(struct f5_view *v)
 	v->ok = true;
 	v->wifi_off = false;
 	v->mode = BUS_NET_MODE_WIRED;
+	v->devvm = -1;
 	v->run = "host";
 }
 
@@ -2627,7 +2628,7 @@ f5_state_of(const struct f5_view *v, size_t pick)
 	return (f5_keys_state(true, f5n[pick].other || (f5n[pick].seen &&
 	    (f5n[pick].net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE))),
 	    f5n[pick].known,
-	    v->r->wifi_link.state != 0, v->wifi_off, false));
+	    v->r->wifi_link.state != 0, v->wifi_off, false, v->devvm));
 }
 
 /* wl_panel.c's frame, F5 open. */
@@ -2916,6 +2917,18 @@ test_f5(void)
 	tally_check(f5_heads(&v, (enum f5_head[F5_HEADS]){ 0 }) == 4 &&
 	    strcmp(raw, "  Internet        no address: asking for one") == 0,
 	    "f5: no lease: no Address, Route, DNS; Internet says why");
+
+	f5_world(&v);
+	v.devvm = 1;
+	f5_head_line(raw, sizeof(raw), &v, F5_DEVVM);
+	tally_check(f5_heads(&v, (enum f5_head[F5_HEADS]){ 0 }) == 8 &&
+	    strcmp(raw, "  dev.vm          link first") == 0 &&
+	    (f5_state_of(&v, 0) & F5_S_DVFIRST) != 0,
+	    "f5: dev.vm's link consented to: its line, first, and v");
+	v.devvm = -1;
+	tally_check(f5_heads(&v, (enum f5_head[F5_HEADS]){ 0 }) == 7 &&
+	    (f5_state_of(&v, 0) & (F5_S_DVFIRST | F5_S_DVLAST)) == 0,
+	    "f5: no consent: no dev.vm line, no v");
 }
 
 /* F6's title and tab, over frame's F2's. */
@@ -3688,7 +3701,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(161);
+	tally_plan(163);
 	test_keys();
 	test_help();
 	test_popup();

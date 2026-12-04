@@ -39,6 +39,8 @@ static const struct panel_key	f5_key[] = {
 	{ "w", "Wi-Fi off", "turn Wi-Fi off", F5_S_ON },
 	{ "w", "Wi-Fi on", "turn Wi-Fi on", F5_S_OFF },
 	{ "u", "next uplink", "change to next uplink mode", F5_S_CARD },
+	{ "v", "dev.vm last", "put dev.vm's link last", F5_S_DVFIRST },
+	{ "v", "dev.vm first", "put dev.vm's link first", F5_S_DVLAST },
 };
 
 static const char *const	f5_note[] = {
@@ -53,17 +55,20 @@ static const char *const	f5_note[] = {
 	"  wired only    Wi-Fi not used",
 	"  Wi-Fi only    wired not used",
 	"  both          wired carries, Wi-Fi on standby",
+	"dev.vm's link, in order of v:",
+	"  first   before wired and Wi-Fi",
+	"  last    after wired and Wi-Fi",
 	"Other network joins a hidden WPA2 network by its name.",
 	"If a card shows \"not measured\", measure it on F9.",
-	"F5 keeps the saved networks and the uplink mode in the world "
-	    "settings.",
+	"F5 keeps the saved networks, the uplink mode and dev.vm's order "
+	    "in the world settings.",
 };
 
 const struct panel_keys	f5_keys = { f5_key,
 	(int)(sizeof(f5_key) / sizeof(f5_key[0])), f5_note,
 	(int)(sizeof(f5_note) / sizeof(f5_note[0])),
 	PANEL_S_ROWS | PANEL_S_SCROLLS | F5_S_JOIN | F5_S_SAVED | F5_S_CARD |
-	F5_S_ON | F5_S_OFF };
+	F5_S_ON | F5_S_OFF | F5_S_DVFIRST | F5_S_DVLAST };
 
 /* An IPv4 address, network byte order, into a (INET_ADDRSTRLEN). */
 static const char *
@@ -116,6 +121,8 @@ f5_heads(const struct f5_view *v, enum f5_head *kind)
 	if (v->r->wifi_link.state != 0 ||
 	    v->s->uplink == HELPER_NET_UPLINK_HELD)
 		kind[n++] = F5_UPLINK;
+	if (v->devvm >= 0)
+		kind[n++] = F5_DEVVM;
 	if (v->mode == BUS_NET_MODE_BOTH)
 		kind[n++] = F5_STANDBY;
 	kind[n++] = F5_SESSIONS;
@@ -275,8 +282,8 @@ f5_head_line(char *raw, size_t len, const struct f5_view *v,
 {
 	static const char *const	 label[F5_HEADS] = { "Internet",
 					    "Address", "Route", "DNS", "Wi-Fi",
-					    "Uplink", "Standby", "Sessions",
-					    "Offline" };
+					    "Uplink", "dev.vm", "Standby",
+					    "Sessions", "Offline" };
 	const struct bus_net_uplink	*u = &v->r->uplink;
 	const struct helper_net_status	*s = v->s;
 	char				 val[128], a[INET_ADDRSTRLEN];
@@ -316,6 +323,10 @@ f5_head_line(char *raw, size_t len, const struct f5_view *v,
 		else
 			(void)snprintf(val, sizeof(val), "%s %s", s->up.name,
 			    gpu_kind(s->up.cls));
+		break;
+	case F5_DEVVM:
+		(void)snprintf(val, sizeof(val), "link %s", v->devvm == 1 ?
+		    "first" : "last");
 		break;
 	case F5_STANDBY:
 		f5_standby(val, sizeof(val), v);
@@ -526,12 +537,13 @@ f5_stop_box(struct f5_pop *e, const struct f5_view *v, int mode)
 
 int
 f5_keys_state(bool rows, bool join, bool saved, bool card, bool off,
-    bool scrolls)
+    bool scrolls, int devvm)
 {
 	return ((rows ? PANEL_S_ROWS : 0) | (scrolls ? PANEL_S_SCROLLS : 0) |
 	    (rows && join ? F5_S_JOIN : 0) |
 	    (rows && saved ? F5_S_SAVED : 0) |
-	    (card ? F5_S_CARD | (off ? F5_S_OFF : F5_S_ON) : 0));
+	    (card ? F5_S_CARD | (off ? F5_S_OFF : F5_S_ON) : 0) |
+	    (devvm == 1 ? F5_S_DVFIRST : devvm == 0 ? F5_S_DVLAST : 0));
 }
 
 void

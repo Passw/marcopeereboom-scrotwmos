@@ -2886,9 +2886,9 @@ trunk_wifi_asked_off(void)
 static int	devvm_link_send(void);
 
 /*
- * F5's uplink mode, the world's settings', to the net VM: at its
- * handshake and each time the settings are saved; none to a net VM
- * below BUS_MINOR_NET_MODE.  0, or -1 when the send fails.
+ * F5's uplink mode and dev.vm's place, the world's settings', to the
+ * net VM: at its handshake and each time the settings are saved; none to
+ * a net VM below BUS_MINOR_NET_MODE.  0, or -1 when the send fails.
  */
 static int
 trunk_mode(void)
@@ -2896,13 +2896,15 @@ trunk_mode(void)
 	struct keys_settings	s;
 	struct bus_msg		out;
 
-	if (!trunk.relay.ready || trunk.conn.peer_minor < BUS_MINOR_NET_MODE)
+	if (!trunk.relay.ready ||
+	    trunk.conn.peer_minor < BUS_MINOR_NET_MODE)
 		return (0);
 	settings_now(&s);
 	memset(&out, 0, sizeof(out));
 	out.hdr.type = BUS_MSG_NET_UPLINK_MODE;
 	out.hdr.len = sizeof(out.u.net_uplink_mode);
 	out.u.net_uplink_mode.mode = (uint64_t)(s.uplink - 1);
+	out.u.net_uplink_mode.devvm = s.devvm == KEYS_SET_ON;
 	return (bus_conn_send(&trunk.conn, &out));
 }
 
@@ -3338,6 +3340,48 @@ devvm_uplink_heard(const struct helper_devvm_uplink *b)
 	    b->dev.attr[BUS_DEV_VENDOR] : "", sizeof(devvm.up_vendor));
 	(void)strlcpy(devvm.up_product, b->consent ?
 	    b->dev.attr[BUS_DEV_PRODUCT] : "", sizeof(devvm.up_product));
+}
+
+bool
+devvm_uplink_consented(void)
+{
+	return (devvm.up_vendor[0] != '\0');
+}
+
+/*
+ * The monitor asked of dev.vm's uplink (DEVVM_UPLINK GET), F5's and
+ * F9's, one out at most; its answer kept (devvm_uplink_word), heard as
+ * any (devvm_uplink_heard).  None: no consent known, none kept.
+ */
+static struct helper_devvm_uplink	devvm_get;
+static bool				devvm_get_ok;
+
+static void
+devvm_get_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	devvm_get_ok = rc == 0;
+	if (devvm_get_ok)
+		devvm_uplink_heard(&devvm_get);
+	else
+		devvm.up_vendor[0] = devvm.up_product[0] = '\0';
+}
+
+void
+devvm_uplink_ask(void)
+{
+	if (privsep_async_pending(devvm_get_done))
+		return;
+	memset(&devvm_get, 0, sizeof(devvm_get));
+	devvm_get.mode = HELPER_UPLINK_GET;
+	privsep_async_devvm_uplink(&devvm_get, NULL, devvm_get_done, NULL);
+}
+
+const struct helper_devvm_uplink *
+devvm_uplink_word(void)
+{
+	return (devvm_get_ok ? &devvm_get : NULL);
 }
 
 /*

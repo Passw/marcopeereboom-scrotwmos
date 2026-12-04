@@ -1251,14 +1251,19 @@ links_cable(int home, int far, const char *p, int in)
 	return (rc);
 }
 
-/* net_agent_wired asked ticks times in a row, cur kept as it says. */
+/*
+ * net_agent_wired asked ticks times in a row, cur kept as it says,
+ * dev.vm's link first while links_first.
+ */
+static int	links_first;
+
 static const char *
 links_ticks(const struct net_links *l, const char *cur, int ticks)
 {
 	int	out = 0;
 
 	while (ticks-- > 0)
-		cur = net_agent_wired(l, cur, &out);
+		cur = net_agent_wired(l, cur, &out, links_first);
 	return (cur);
 }
 
@@ -1339,6 +1344,14 @@ test_links(void)
 	tally_check(links_up(fd, "eth1", 1) == 0 &&
 	    strcmp(links_ticks(&l, NET_UPLINK_DEV, 1), "eth2") == 0,
 	    "links: dev.vm's carries: a NIC with carrier takes it at once");
+	links_first = 1;
+	tally_check(strcmp(links_ticks(&l, "eth2", 1), NET_UPLINK_DEV) == 0 &&
+	    strcmp(links_ticks(&l, NET_UPLINK_DEV, NET_AGENT_HOLD),
+	    NET_UPLINK_DEV) == 0 && strcmp(links_ticks(&l, "", 1),
+	    NET_UPLINK_DEV) == 0,
+	    "links: dev.vm's first: it takes the uplink from a NIC at once, "
+	    "and holds");
+	links_first = 0;
 	tally_check(links_cable(home, far, "p2", 0) == 0 &&
 	    strcmp(links_ticks(&l, "eth2", NET_AGENT_HOLD), NET_UPLINK_DEV) ==
 	    0 && strcmp(links_ticks(&l, NET_UPLINK_DEV, NET_AGENT_HOLD),

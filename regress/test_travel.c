@@ -97,8 +97,10 @@
  *   devnet    boot 32, dev_vm still on: a USB network adapter
  *             (--usb-net) plugged into dev.vm's xHCI, let in by F7,
  *             its frames redirected to its port; F9's consent under the
- *             password, the monitor's gate open; the PCI NIC's cable
- *             out, and the net VM's lease on dev.vm's link
+ *             password, the monitor's gate open, the lease still on the
+ *             PCI NIC; F5's v: dev.vm's link first, the lease on it; v
+ *             again: on the NIC; the NIC's cable out, the lease on
+ *             dev.vm's link
  *   hotdisk   boot 33, a blank USB disk plugged past the boot's window:
  *             F6 (MOD+F6), the disk, a (no how: it cannot be more space),
  *             the password: "made a hot-plug disk"; g, 1: "given to vm1,
@@ -243,6 +245,15 @@
 #define DEVNET_CONSENT	"dev.vm: the uplink's consent given in F9"
 #define DEVNET_GATE	"dev.vm: its uplink 0525:a4a2 on the switch"
 #define DEVNET_LEASE	"trunk: uplink: lease on wired NIC 00:00.0"
+/* The PCI NIC's lease, the proof machine's 00:02.0. */
+#define DEVNET_NIC	"trunk: uplink: lease on wired NIC 00:02.0"
+/*
+ * F5's v: dev.vm's link first, as PID 1 takes it; then last, the uplink
+ * back on the PCI NIC.  A key's step reads the serial until the screen
+ * is still, its reply with it, so each is a line said once.
+ */
+#define DEVNET_FIRST	"dev.vm's link first"
+#define DEVNET_BACK	"net: uplink: wired (eth1)"
 /*
  * Down presses on F9's table to 00:1d.0 on the proof machine: its three
  * ROM records, then the NVMe, the stick's xHCI and the GPU before it.
@@ -1679,20 +1690,23 @@ devvm_why(char *why, size_t len)
  * its port.  F9 (MOD+F9), down to 00:1d.0 (DEVNET_F9_DOWNS on the proof
  * machine's table), Enter on it, Enter on its uplink, the world's
  * password: the consent recorded; the monitor ends the trunk, the next
- * takes dev.vm's link, the gate adds the port; the PCI NIC's cable out,
- * the net VM leases on dev.vm's link.  F9's screens kept:
- * devnet-f9*.ppm.
+ * takes dev.vm's link, the gate adds the port, the uplink stays on the
+ * PCI NIC.  F5 (MOD+F5), v: dev.vm's link first, the lease on it; v
+ * again: last, the uplink on the NIC.  The NIC's cable out: the lease on
+ * dev.vm's link.  F9's and F5's screens kept: devnet-f9*.ppm,
+ * devnet-f5.ppm.
  */
 static void
 devnet_boot(void)
 {
-	static char	 shot[3][PATH_MAX + 32];
+	static char	 shot[4][PATH_MAX + 32];
 	const char	*av[96];
 	int		 i, n = 0;
 
 	for (i = 0; i < 3; i++)
 		(void)snprintf(shot[i], sizeof(shot[i]), "%s/devnet-f9-%d.ppm",
 		    outdir, i);
+	(void)snprintf(shot[3], sizeof(shot[3]), "%s/devnet-f5.ppm", outdir);
 	av[n++] = "--usb-hcd";
 	av[n++] = "--until";
 	av[n++] = "dev: on the bus";
@@ -1747,16 +1761,36 @@ devnet_boot(void)
 	av[n++] = DEVNET_CONSENT;
 	av[n++] = "--until";
 	av[n++] = DEVNET_GATE;
-	av[n++] = "--cable-out";
+	av[n++] = "--until-next";
+	av[n++] = DEVNET_NIC;
+	av[n++] = "--key";
+	av[n++] = "meta_l f5";
+	av[n++] = "--wait";
+	av[n++] = "3";
+	av[n++] = "--keyshot";
+	av[n++] = shot[3];
+	av[n++] = "--key";
+	av[n++] = "v";
 	av[n++] = "--until";
+	av[n++] = DEVNET_FIRST;
+	av[n++] = "--until";
+	av[n++] = DEVNET_LEASE;
+	av[n++] = "--key";
+	av[n++] = "v";
+	av[n++] = "--until";
+	av[n++] = DEVNET_BACK;
+	av[n++] = "--key";
+	av[n++] = "esc";
+	av[n++] = "--cable-out";
+	av[n++] = "--until-next";
 	av[n++] = DEVNET_LEASE;
 	av[n++] = "--powerdown";
 	av[n] = NULL;
 	boot(DEVNET_BOOT, WORLD, pass1, "session ab: launched", 0, av,
 	    (const char *[]){ "dev.vm: started", DEVNET_ADAPTER, DEVNET_AUTH,
-	    DEVNET_REDIRECT, DEVNET_CONSENT, DEVNET_GATE,
-	    "net: dev.vm: its link up", "qemu_console: the cable out",
-	    DEVNET_LEASE, NULL },
+	    DEVNET_REDIRECT, DEVNET_CONSENT, DEVNET_GATE, DEVNET_NIC,
+	    "net: dev.vm: its link up", DEVNET_FIRST, DEVNET_BACK,
+	    "qemu_console: the cable out", DEVNET_LEASE, NULL },
 	    (const char *[]){ "MAC refused", "a link refused",
 	    "dev.vm: no uplink port", "uplink: refused",
 	    "sent what is not dev.vm's", NULL });
@@ -3417,8 +3451,9 @@ devvm_leg:
 	    why[0] != '\0' ? ": " : "", why);
 	tally_check(boot_why(DEVNET_BOOT)[0] == '\0', "devnet: a USB network "
 	    "adapter in dev.vm let in by F7, its frames to its port; F9's "
-	    "consent under the password; the gate open; the PCI NIC's cable "
-	    "out, and the net VM's lease on dev.vm's link%s%s",
+	    "consent under the password; the gate open; F5's v puts its link "
+	    "first and last, the lease follows; the PCI NIC's cable out, and "
+	    "the net VM's lease on dev.vm's link%s%s",
 	    boot_why(DEVNET_BOOT)[0] != '\0' ? ": " : "",
 	    boot_why(DEVNET_BOOT));
 

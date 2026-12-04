@@ -39,6 +39,8 @@ extern const struct panel_keys	f5_keys;
 #define F5_S_ON		PANEL_S_OWN(2)	/* its radio on: w Wi-Fi off */
 #define F5_S_OFF	PANEL_S_OWN(3)	/* its radio asked off: w Wi-Fi on */
 #define F5_S_JOIN	PANEL_S_OWN(4)	/* Enter joins the selection */
+#define F5_S_DVFIRST	PANEL_S_OWN(5)	/* dev.vm's link first: v last */
+#define F5_S_DVLAST	PANEL_S_OWN(6)	/* dev.vm's link last: v first */
 
 /* A WPA2 or WPA3 passphrase's characters, at least. */
 #define F5_PASS_MIN	8
@@ -50,6 +52,8 @@ struct f5_view {
 	bool				 ok;	/* s answered */
 	bool				 wifi_off;	/* asked off */
 	int				 mode;	/* the world's BUS_NET_MODE */
+	int				 devvm;	/* dev.vm's link: -1 no consent,
+						 * else 1 first, 0 last */
 	const char			*run;	/* the host's, privsep_run */
 };
 
@@ -61,6 +65,7 @@ enum f5_head {
 	F5_DNS,
 	F5_WIFI,
 	F5_UPLINK,
+	F5_DEVVM,
 	F5_STANDBY,
 	F5_SESSIONS,
 	F5_OFFLINE,
@@ -71,10 +76,11 @@ enum f5_head {
  * F5's state for its keys (wl_fscreen.h): rows, a network list with a
  * row; join, Enter joins the selected row; saved, the selected row's;
  * card, a Wi-Fi card; off, its radio asked off; scrolls, the top more
- * than the body holds.
+ * than the body holds; devvm, dev.vm's link: -1 no consent, 1 first,
+ * 0 last.
  */
 int	f5_keys_state(bool rows, bool join, bool saved, bool card,
-	    bool off, bool scrolls);
+	    bool off, bool scrolls, int devvm);
 
 /*
  * F5's lines, as panel_words numbers them: the head's from 1, a line

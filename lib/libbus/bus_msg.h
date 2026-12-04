@@ -40,7 +40,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	22	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	23	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -63,13 +63,17 @@
 					 * SPAWN_OWN; 21:
 					 * NET_STATS a port more,
 					 * dev.vm's; 22: DEV_LINK,
-					 * NET_DEVVM_LINK */
+					 * NET_DEVVM_LINK; 23:
+					 * NET_UPLINK_MODE's devvm */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
 #define BUS_MINOR_NET_UPLINK	10
-/* The minor NET_UPLINK_MODE needs from the net VM (see below). */
-#define BUS_MINOR_NET_MODE	11
+/*
+ * The minor NET_UPLINK_MODE needs from the net VM, its size with devvm
+ * (see below): the relay takes no net VM below it.
+ */
+#define BUS_MINOR_NET_MODE	23
 /*
  * The minor NET_STATS needs from the compositor, and its size, a count
  * for each of its ports, dev.vm's too, from the net VM (see below).
@@ -1188,8 +1192,8 @@ struct bus_net_wifi_link {
  * kind, address, mask and router, all 0 when it holds none.  at and
  * sb_at: the NIC each lease is on, its PCI function in the net VM, as
  * NET_STATS names it (slot << 3 | function), 0 not known; sb_at 0 with
- * no standby.  At minor BUS_MINOR_NET_MODE the message is this long;
- * the relay takes no net VM below it, the two one release.
+ * no standby.  At minor 11 the message is this long; the relay takes
+ * no net VM below it, the two one release.
  */
 #define BUS_NET_UPLINK_NONE	1
 #define BUS_NET_UPLINK_LEASE	2
@@ -1361,6 +1365,8 @@ _Static_assert(sizeof(struct bus_dev_link) == 16, "the link is packed");
  * it is joined, else wired; WIRED_ONLY and WIFI_ONLY, that one alone;
  * BOTH, multihome: each holds a lease, wired carries while its cable
  * has carrier, else Wi-Fi at once, with no new lease to wait for.
+ * devvm 1: dev.vm's link, when the net VM has it, is the first of the
+ * wired links and counts as one; 0, the last, after Wi-Fi too.
  */
 #define BUS_NET_MODE_WIRED	0
 #define BUS_NET_MODE_WIFI	1
@@ -1370,6 +1376,7 @@ _Static_assert(sizeof(struct bus_dev_link) == 16, "the link is packed");
 #define BUS_NET_MODE_MAX	BUS_NET_MODE_BOTH
 struct bus_net_uplink_mode {
 	uint64_t	mode;
+	uint64_t	devvm;
 };
 
 /*

@@ -84,18 +84,17 @@ int	net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
 /*
  * A message the trunk's bus received (bus_conn_recv_nb on c): before
  * READY, only a HELLO_ACK that bus_conn_hello_take takes, from a peer at
- * minor 13 (BUS_MINOR_NET_STATS: its NET_STATS has the NICs) or more,
- * which gives READY; after, only
- * a NET_PORT_DROPPED of a tag in dels, which is cleared and gives
- * DROPPED; or a NET_TIME that bus_msg_validate_net_time takes (minor 3,
- * which 8 holds), which gives TIME; or a NET_WIFI_SCAN or NET_WIFI_LINK
- * the bus takes, kept in wifi_scan or wifi_link, or a NET_STATS, kept
- * in stats (the one before in stats_was), which give nothing (0)
- * -- one per NET_RELAY_TIME_MS by now
- * (ms of CLOCK_BOOTTIME, the monitor's clock); one sooner is dropped (0) and
- * counted in drops, never queued, so no flood of them fills the sync
- * channel ahead of READY and DROPPED, and a burst after the compositor
- * was away costs nothing but the record.  1 with *out that
+ * minor 19 (BUS_MINOR_NET_MODE: its uplink mode has dev.vm's place) or
+ * more, which gives READY; after, only a NET_PORT_DROPPED of a tag in
+ * dels, which is cleared and gives DROPPED; or a NET_TIME that
+ * bus_msg_validate_net_time takes (minor 3, which 8 holds), which gives
+ * TIME; or a NET_WIFI_SCAN or NET_WIFI_LINK the bus takes, kept in
+ * wifi_scan or wifi_link, or a NET_STATS, kept in stats (the one before
+ * in stats_was), which give nothing (0) -- one per NET_RELAY_TIME_MS by
+ * now (ms of CLOCK_BOOTTIME, the monitor's clock); one sooner is dropped
+ * (0) and counted in drops, never queued, so no flood of them fills the
+ * sync channel ahead of READY and DROPPED, and a burst after the
+ * compositor was away costs nothing but the record.  1 with *out that
  * record for the monitor; 0, nothing; -1 for anything else: close the
  * trunk's bus and send LOST.
  */

@@ -544,7 +544,7 @@ static void
 ready(struct net_relay *r, struct bus_conn *c)
 {
 	struct mon_sync_rec	out;
-	struct bus_msg		a = ack(BUS_MINOR_NET_STATS);
+	struct bus_msg		a = ack(BUS_MINOR_NET_MODE);
 
 	bus_conn_init(c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(r, 3);
@@ -634,7 +634,7 @@ test_relay(void)
 	    "relay: a minor 7 peer, whose ADD has no reach: close, no READY");
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_MODE - 1);
+	m = ack(10);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
 	    "relay: a minor 10 peer, whose NET_UPLINK is shorter: close, no "
 	    "READY");
@@ -642,8 +642,14 @@ test_relay(void)
 	net_relay_trunk(&r, 3);
 	m = ack(BUS_MINOR_NET_STATS - 1);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
-	    "relay: a minor 12 peer, whose NET_STATS has no NICs: close, no "
-	    "READY");
+	    "relay: a minor 16 peer, whose NET_STATS has no dev.vm port: "
+	    "close, no READY");
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
+	m = ack(BUS_MINOR_NET_MODE - 1);
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
+	    "relay: a minor 18 peer, whose uplink mode has no dev.vm place: "
+	    "close, no READY");
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
 	m = dropped(2);
@@ -656,9 +662,9 @@ test_relay(void)
 
 	ready(&r, &c);
 	tally_check(r.ready && c.handshake_done &&
-	    c.peer_minor == BUS_MINOR_NET_STATS,
-	    "relay: the ACK of a minor 13 peer: ready");
-	m = ack(BUS_MINOR_NET_STATS);
+	    c.peer_minor == BUS_MINOR_NET_MODE,
+	    "relay: the ACK of a minor 19 peer: ready");
+	m = ack(BUS_MINOR_NET_MODE);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second ACK: close");
 	in = rec(MON_SYNC_ADD, 3, 2, plan(2));
@@ -759,7 +765,7 @@ test_relay_uplink(void)
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_STATS);
+	m = ack(BUS_MINOR_NET_MODE);
 	(void)net_relay_from_trunk(&r, &c, &m, 0, &out);
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_NET_UPLINK;
@@ -882,7 +888,7 @@ test_relay_stats(void)
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_STATS);
+	m = ack(BUS_MINOR_NET_MODE);
 	(void)net_relay_from_trunk(&r, &c, &m, 0, &out);
 	tally_check(net_relay_rate(&r, 0, &rt) == -1 &&
 	    rt.rx_kib == NET_RATE_NONE && rt.drops == NET_RATE_NONE &&
@@ -1009,7 +1015,7 @@ test_relay_time(void)
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_STATS);
+	m = ack(BUS_MINOR_NET_MODE);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 && r.ready &&
 	    !r.timed, "relay time: a minor 13 peer is ready, nothing timed");
 	m = ntime(0, 1);
@@ -1168,7 +1174,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_plan(181);
+	tally_plan(182);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();

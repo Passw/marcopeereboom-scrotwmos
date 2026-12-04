@@ -821,7 +821,7 @@ test_settings(void)
 		{ offsetof(struct keys_settings, cursor), 2, 15, "cursor 15" },
 		{ offsetof(struct keys_settings, cursor), 2, 49, "cursor 49" },
 		{ offsetof(struct keys_settings, uplink), 1, 6, "uplink 6" },
-		{ offsetof(struct keys_settings, zero), 1, 1, "its zero 1" },
+		{ offsetof(struct keys_settings, devvm), 1, 3, "devvm 3" },
 	};
 	struct keys_place_rec	r, s;
 	struct keys_settings	set;
@@ -840,6 +840,7 @@ test_settings(void)
 	set.delay = KEYS_SET_DELAY_MAX;
 	set.cursor = KEYS_SET_CURSOR_MIN;
 	set.uplink = KEYS_SET_UPLINK_WIFI_ONLY;
+	set.devvm = KEYS_SET_ON;
 	memset(&r, 0, sizeof(r));
 	r.settings = set;
 	tally_check(keys_place_rec_build(&r, buf) == 0 &&

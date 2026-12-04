@@ -1163,11 +1163,18 @@ test_net_uplink_mode(void)
 	    strcmp(bus_msg_type_name(BUS_MSG_NET_UPLINK_MODE),
 	    "NET_UPLINK_MODE") == 0,
 	    "uplink mode: to the net VM, its size and name");
+	m.devvm = 1;
 	for (m.mode = 0; m.mode <= BUS_NET_MODE_MAX; m.mode++)
 		if (bus_msg_validate_net_uplink_mode(&m) != 0)
 			break;
 	tally_check(m.mode == BUS_NET_MODE_MAX + 1,
-	    "uplink mode: each mode taken");
+	    "uplink mode: each mode taken, dev.vm's link first");
+	m.devvm = 2;
+	m.mode = BUS_NET_MODE_WIRED;
+	tally_check(bus_msg_validate_net_uplink_mode(&m) == -1,
+	    "uplink mode: dev.vm's place not 0 or 1, refused");
+	m.devvm = 0;
+	m.mode = BUS_NET_MODE_MAX + 1;
 	tally_check(bus_msg_validate_net_uplink_mode(&m) == -1 &&
 	    bus_msg_validate_net_uplink_mode(NULL) == -1,
 	    "uplink mode: past the last, NULL, refused");
@@ -3020,7 +3027,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(570);
+	tally_plan(571);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

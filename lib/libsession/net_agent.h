@@ -181,11 +181,11 @@ int	net_agent_links(int s, struct net_links *l);
  * (*out, the caller's, 0 at the start): a cable that blips, or a NIC
  * still negotiating, keeps its lease.  With none, cur.  dev.vm's link
  * (NET_UPLINK_DEV), the last of l's, gives way at once to a NIC that
- * has carrier.
+ * has carrier; with devvm_first (F5's), a NIC gives way to it.
  */
 #define NET_AGENT_HOLD	5
 const char	*net_agent_wired(const struct net_links *l, const char *cur,
-		    int *out);
+		    int *out, int devvm_first);
 
 /*
  * PID 1's counters for F5's network top (BUS_MSG_NET_STATS), asked of

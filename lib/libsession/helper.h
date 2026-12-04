@@ -53,7 +53,7 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		72	/* v72: DEVVM_UPLINK;
+#define HELPER_VERSION		72	/* v72: DEVVM_UPLINK, SETTINGS' devvm;
 					 * v71: NET_STATUS's port_name
 					 * a port more, dev.vm's;
 					 * v70: DISK_STATUS's hot-plug use

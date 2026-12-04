@@ -2925,6 +2925,7 @@ f5_view(struct f5_view *v)
 	v->ok = f5_ok;
 	v->wifi_off = trunk_wifi_asked_off();
 	v->mode = (int)s.uplink - 1;
+	v->devvm = !devvm_uplink_consented() ? -1 : s.devvm == KEYS_SET_ON;
 	v->run = privsep_run();
 }
 
@@ -3032,12 +3033,13 @@ f5_done(int rc, const char *err, void *arg)
 		panel_draw();
 }
 
-/* The network and the saved names asked, never waited on. */
+/* The network, the saved names and dev.vm's consent asked, never waited on. */
 static void
 f5_sample(void)
 {
 	if (!privsep_async_pending(f5_done))
 		privsep_async_net_status(&f5_in, f5_done, NULL);
+	devvm_uplink_ask();
 	f5_wifi_sample();
 }
 
@@ -3063,23 +3065,36 @@ f5_type_end(void)
 		panel_pop = NULL;
 }
 
-/* F5's uplink asked: its save answered. */
-static uint8_t	f5_uplink_asked;
+/*
+ * F5's settings, the world's, saved and sent (settings_set): s whole,
+ * what it is in words for the answer ("uplink", "dev.vm order"); a save
+ * still out, "busy".  The answer said, or why not.
+ */
+static uint8_t		 f5_uplink_asked;	/* u's mode, asked first */
+static const char	*f5_saving;
 
 static void
-f5_uplink_told(int rc, const char *err)
+f5_told(int rc, const char *err)
 {
 	if (rc != 0)
-		(void)snprintf(f5_msg, sizeof(f5_msg), "uplink not saved: "
-		    "%.80s", err);
+		(void)snprintf(f5_msg, sizeof(f5_msg), "%s not saved: %.80s",
+		    f5_saving, err);
 	else
-		warnx("panel 5: uplink %s",
-		    bus_net_mode_name(f5_uplink_asked - 1));
+		warnx("panel 5: %s saved", f5_saving);
 	if (panel_open == 5)
 		panel_draw();
 }
 
-/* Uplink mode, a KEYS_SET_UPLINK_*, saved in the world's settings, sent. */
+static void
+f5_save(const struct keys_settings *s, const char *what)
+{
+	f5_saving = what;
+	if (settings_set(s, f5_told) != 0)
+		(void)snprintf(f5_msg, sizeof(f5_msg), "%s not saved: busy",
+		    what);
+}
+
+/* Uplink mode, a KEYS_SET_UPLINK_*, saved. */
 static void
 f5_uplink_set(uint8_t mode)
 {
@@ -3087,10 +3102,7 @@ f5_uplink_set(uint8_t mode)
 
 	settings_now(&s);
 	s.uplink = mode;
-	f5_uplink_asked = mode;
-	if (settings_set(&s, f5_uplink_told) != 0)
-		(void)snprintf(f5_msg, sizeof(f5_msg), "uplink not saved: "
-		    "busy");
+	f5_save(&s, "uplink");
 }
 
 /*
@@ -3289,7 +3301,8 @@ f5_busy(void)
  * its cap (mon_wifi_given); on another it asks its passphrase, on a
  * hidden one its name first; d asks, then deletes a saved one; w turns
  * the radio off or on, u saves the next uplink mode, each asking first
- * when it stops the link the Internet is on.
+ * when it stops the link the Internet is on; v, while the consent to
+ * dev.vm's link stands, saves its place, first or last.
  */
 static void
 f5_key(xkb_keysym_t sym, enum key_trust key)
@@ -3385,6 +3398,15 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		}
 		f5_uplink_set(mode);
 		break;
+	case XKB_KEY_v:
+	case XKB_KEY_V:
+		if (v.devvm < 0)
+			return;
+		f5_msg[0] = '\0';
+		settings_now(&s);
+		s.devvm = v.devvm == 1 ? KEYS_SET_OFF : KEYS_SET_ON;
+		f5_save(&s, "dev.vm order");
+		break;
 	default:
 		return;
 	}
@@ -3397,15 +3419,17 @@ static int
 f5_state(void)
 {
 	const struct f5_net	*n = &f5_net[f5_sel];
+	struct f5_view		 v;
 	bool			 join;
 
+	f5_view(&v);
 	/* Enter joins Other, or one seen that is WPA2 or WPA3. */
 	join = f5_sel < f5_nnet && (n->other || (n->seen &&
 	    (n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE))));
 	return (f5_keys_state(f5_list_line() > 0 && f5_nnet > 0, join,
 	    f5_sel < f5_nnet && f5_net[f5_sel].known,
 	    trunk_relay()->wifi_link.state != 0, trunk_wifi_asked_off(),
-	    f5_ok && f5_cut()));
+	    f5_ok && f5_cut(), v.devvm));
 }
 
 /* The selected network's line, drawn inverse; -1 none. */
@@ -3665,23 +3689,6 @@ f9_roms_done(int rc, const char *err, void *arg)
 		memset(&f9_roms, 0, sizeof(f9_roms));
 }
 
-/* DEVVM_UPLINK GET's: dev.vm's uplink, for a dev.vm xHCI's lines. */
-static struct helper_devvm_uplink	f9_up_in, f9_up;
-static bool				f9_up_ok;
-
-static void
-f9_up_get_done(int rc, const char *err, void *arg)
-{
-	(void)err;
-	(void)arg;
-	f9_up_ok = rc == 0;
-	if (f9_up_ok) {
-		f9_up = f9_up_in;
-		devvm_uplink_heard(&f9_up);
-	} else
-		memset(&f9_up, 0, sizeof(f9_up));
-}
-
 /* NET_STATUS's, the last of the four: the table on all four. */
 static void
 f9_ns_done(int rc, const char *err, void *arg)
@@ -3703,7 +3710,7 @@ f9_ns_done(int rc, const char *err, void *arg)
 
 /*
  * GPU_STATUS, GPU_ROMS, DEVVM_UPLINK and NET_STATUS asked, never waited
- * on; their replies in order (f9_gs_done, f9_roms_done, f9_up_get_done,
+ * on; their replies in order (f9_gs_done, f9_roms_done, devvm_uplink_ask's,
  * f9_ns_done), the table filled on the last.  Four still out: asked
  * again once they are in.
  */
@@ -3716,9 +3723,7 @@ f9_gpu_sample(void)
 	}
 	privsep_async_gpu_status(&f9_gs_in, f9_gs_done, NULL);
 	privsep_async_gpu_roms(&f9_roms_in, f9_roms_done, NULL);
-	memset(&f9_up_in, 0, sizeof(f9_up_in));
-	f9_up_in.mode = HELPER_UPLINK_GET;
-	privsep_async_devvm_uplink(&f9_up_in, NULL, f9_up_get_done, NULL);
+	devvm_uplink_ask();
 	privsep_async_net_status(&f9_ns_in, f9_ns_done,
 	    (void *)(uintptr_t)ans_f9_sample(&f9_ans));
 }
@@ -3737,8 +3742,9 @@ f9_appr_build(void)
 static void
 f9_detail_sample(void)
 {
-	static struct f9_usbs	usb;
-	struct f9_uplink	up;
+	static struct f9_usbs		 usb;
+	const struct helper_devvm_uplink	*w;
+	struct f9_uplink		 up;
 
 	if (f9d.addr[0] == '\0')
 		return;
@@ -3746,8 +3752,10 @@ f9_detail_sample(void)
 	f9_usb_read(&usb, "/sys", f9d.addr, f9_gs_ok ? &f9_gs : NULL);
 	/* dev.vm's uplink, the monitor's word and what dev.vm let in. */
 	memset(&up, 0, sizeof(up));
-	up.read = f9_up_ok;
-	up.m = f9_up;
+	if ((w = devvm_uplink_word()) != NULL) {
+		up.read = true;
+		up.m = *w;
+	}
 	up.let_in = devvm_let_in(devvm_devices(), &up.one);
 	f9_detail_fill(&f9d, &f9t, f9_gs_ok ? &f9_gs : NULL, f9_roms_ok ?
 	    &f9_roms : NULL, &usb, &up, f9_preempt, strcmp(f9_answer_at,

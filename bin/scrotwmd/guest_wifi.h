@@ -60,6 +60,7 @@ struct guest_wifi {
 	int			 off;		/* the radio off, as F5 asked */
 	pid_t			 killed;	/* the supplicant radio_off killed; -1 */
 	uint64_t		 mode;		/* the uplink's, BUS_NET_MODE_* */
+	int			 devvm_first;	/* and dev.vm's link first */
 	struct bus_net_wifi_link link;		/* the state last sent */
 	struct bus_wifi_net	 want;		/* the network chosen */
 };

@@ -6987,7 +6987,7 @@ settings_set_done(int rc, const char *err, void *arg)
 	(void)arg;
 	settings_told = NULL;
 	if (rc == 0) {
-		mode = w.uplink != settings.uplink;
+		mode = w.uplink != settings.uplink || w.devvm != settings.devvm;
 		settings = w;
 		settings_devices();
 		cursor_size(settings_cursor());

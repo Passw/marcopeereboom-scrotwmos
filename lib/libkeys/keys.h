@@ -1470,7 +1470,7 @@ struct keys_settings {
 	uint16_t	delay;		/* KEYS_SET_DELAY_MIN to _MAX */
 	uint16_t	cursor;		/* KEYS_SET_CURSOR_MIN to _MAX */
 	uint8_t		uplink;		/* KEYS_SET_UPLINK_*: F5's mode */
-	uint8_t		zero;
+	uint8_t		devvm;		/* KEYS_SET_ON: dev.vm's link first */
 };
 int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_PLACE_NONE		0

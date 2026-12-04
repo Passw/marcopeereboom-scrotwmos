@@ -2543,7 +2543,8 @@ stats_say(const struct guest_wifi *wf, const char *trunk, const char *uplink)
  * NIC and a radio, by F5's mode (BUS_NET_MODE_*): WIRED_ONLY or
  * WIFI_ONLY, that one at once; WIRED or WIFI, that one, the first, while
  * it has carrier (or it cannot be read), else the other -- the fallback.
- * dev.vm's link, ranked after every NIC, is never the first.
+ * dev.vm's link, ranked after every NIC, is never the first unless F5
+ * put it first (devvm_first).
  * The first's carrier must have held GUEST_UPLINK_HOLD ticks with no flap
  * (its carrier_up_count the same): a flapping link does not switch each
  * second, and a boot's wired NIC, still negotiating, is not left.  A
@@ -2584,8 +2585,9 @@ uplink_move(struct net_dhcp *nd, char *uplink, const char *want,
 
 static void
 uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
-    const char *radio, uint64_t mode, struct net_carrier_line *lim,
-    uint64_t *next, uint32_t *in_force, struct uplink_hold *h)
+    const char *radio, uint64_t mode, int devvm_first,
+    struct net_carrier_line *lim, uint64_t *next, uint32_t *in_force,
+    struct uplink_hold *h)
 {
 	const char	*first, *want;
 	long		 ups;
@@ -2596,8 +2598,8 @@ uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
 	if (mode == BUS_NET_MODE_WIRED_ONLY || mode == BUS_NET_MODE_WIFI_ONLY)
 		want = mode == BUS_NET_MODE_WIRED_ONLY ? wired : radio;
 	else {
-		first = mode == BUS_NET_MODE_WIFI ||
-		    strcmp(wired, NET_UPLINK_DEV) == 0 ? radio : wired;
+		first = mode == BUS_NET_MODE_WIFI || (!devvm_first &&
+		    strcmp(wired, NET_UPLINK_DEV) == 0) ? radio : wired;
 		up = net_dhcp_carrier(first) != 0;
 		ups = net_dhcp_ups(first);
 		if (strcmp(first, h->first) != 0 || up != h->up ||
@@ -2742,11 +2744,12 @@ both_pick(struct net_dhcp *nd, struct net_dhcp *sb, char *uplink,
  * new one (both_pick).  0, or -1 when the standby's rules do not commit.
  */
 static int
-wired_pick(const struct net_links *nl, char *wired, int *out, char *uplink,
-    struct net_dhcp *nd, struct net_dhcp *sb, const struct lease_rules *lr,
-    struct net_carrier_line *lim, uint64_t *next, uint32_t *in_force)
+wired_pick(const struct net_links *nl, int devvm_first, char *wired,
+    int *out, char *uplink, struct net_dhcp *nd, struct net_dhcp *sb,
+    const struct lease_rules *lr, struct net_carrier_line *lim,
+    uint64_t *next, uint32_t *in_force)
 {
-	const char	*want = net_agent_wired(nl, wired, out);
+	const char	*want = net_agent_wired(nl, wired, out, devvm_first);
 	char		 line[64];
 
 	if (strcmp(want, wired) == 0)
@@ -2879,10 +2882,24 @@ devvm_take(int s, const struct net_links *nl, const char *radio,
 	devvm_apply(s);
 }
 
+/* The uplink's mode and dev.vm's place, F5's, kept in wf, said. */
+static void
+mode_take(struct guest_wifi *wf, const struct bus_net_uplink_mode *m)
+{
+	char	line[80];
+
+	wf->mode = m->mode;
+	wf->devvm_first = m->devvm == 1;
+	(void)snprintf(line, sizeof(line), "net: uplink: %s, dev.vm's link "
+	    "%s\n", bus_net_mode_name(wf->mode), wf->devvm_first ? "first" :
+	    "last");
+	guest_say(line);
+}
+
 /*
- * The agent's record on wf's afd: dev.vm's link (devvm_take), or the
- * Wi-Fi's, for a card (guest_wifi_agent); any other dropped.  Each wiped:
- * a JOIN holds a key.
+ * The agent's record on wf's afd: dev.vm's link (devvm_take); the
+ * uplink's mode (mode_take); the Wi-Fi's, for a card (guest_wifi_agent);
+ * any other dropped.  Each wiped: a JOIN holds a key.
  */
 static void
 agent_rec(struct guest_wifi *wf, int s, const struct net_links *nl,
@@ -2894,6 +2911,9 @@ agent_rec(struct guest_wifi *wf, int s, const struct net_links *nl,
 		if (r.type == BUS_MSG_NET_DEVVM_LINK &&
 		    bus_msg_validate_dev_link(&r.u.devvm) == 0)
 			devvm_take(s, nl, radio, &r.u.devvm);
+		else if (r.type == BUS_MSG_NET_UPLINK_MODE &&
+		    bus_msg_validate_net_uplink_mode(&r.u.mode) == 0)
+			mode_take(wf, &r.u.mode);
 		else if (wf->ifname[0] != '\0')
 			guest_wifi_agent(wf, &r);
 	}
@@ -2902,13 +2922,14 @@ agent_rec(struct guest_wifi *wf, int s, const struct net_links *nl,
 
 /*
  * Multihome: the mode both, with a wired NIC and a radio to hold it;
- * dev.vm's link holds no standby beside a radio.
+ * dev.vm's link holds no standby beside a radio unless F5 put it first.
  */
 static int
 both(const struct guest_wifi *wf, const char *wired, const char *radio)
 {
 	return (wf->mode == BUS_NET_MODE_BOTH && wired[0] != '\0' &&
-	    strcmp(wired, NET_UPLINK_DEV) != 0 && radio[0] != '\0');
+	    (wf->devvm_first || strcmp(wired, NET_UPLINK_DEV) != 0) &&
+	    radio[0] != '\0');
 }
 
 /*
@@ -2963,14 +2984,15 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 			return (-1);
 		if (uplink[0] != '\0' && session_now_ms() >= tick) {
 			tick = session_now_ms() + GUEST_UPLINK_TICK_MS;
-			if (wired_pick(nl, wired, &wout, uplink, &nd, &sb, &lr,
-			    &lim, &next, &in_force) != 0)
+			if (wired_pick(nl, wf->devvm_first, wired, &wout, uplink,
+			    &nd, &sb, &lr, &lim, &next, &in_force) != 0)
 				return (-1);
 			if (!both(wf, wired, radio)) {
 				if (standby_stop(&sb, &nd, &lr) != 0)
 					return (-1);
 				uplink_pick(&nd, uplink, wired, radio,
-				    wf->mode, &lim, &next, &in_force, &hold);
+				    wf->mode, wf->devvm_first, &lim, &next,
+				    &in_force, &hold);
 			}
 			uplink_tick(&nd, uplink, &lim);
 		}

@@ -504,7 +504,8 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
  *     hdr[KEYS_PLACE_HDR_LEN]: the current header, zeros in a record
  *     made before it was kept
  *     the settings, KEYS_SETTINGS_LEN: speed, profile, natural, tap,
- *     left, rate u8  delay u16  cursor u16  uplink u8, zeros to 16,
+ *     left, rate u8  delay u16  cursor u16  uplink u8  devvm u8, zeros
+ *     to 16,
  *     the phrase's time s64 (SET_PHRASE), then zeros
  *     old_manifest, old_names [KEYS_PLACE_KEY_LEN each] (version 3)
  *     the Wi-Fi networks, KEYS_WIFI_LEN (WIFI_OFF, version 4)
@@ -514,7 +515,7 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
  */
 #define SET_OFF		(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN)
 #define OLD_OFF		KEYS_PLACE_REC_V2_LEN
-#define SET_USED	11
+#define SET_USED	12
 #define SET_PHRASE	16	/* the block's room: the phrase's time */
 #define SET_PHRASE_LEN	8
 /*
@@ -610,7 +611,7 @@ keys_settings_ok(const struct keys_settings *s)
 	    s->delay <= KEYS_SET_DELAY_MAX)) && (s->cursor == 0 ||
 	    (s->cursor >= KEYS_SET_CURSOR_MIN &&
 	    s->cursor <= KEYS_SET_CURSOR_MAX)) &&
-	    s->uplink <= KEYS_SET_UPLINK_MAX && s->zero == 0);
+	    s->uplink <= KEYS_SET_UPLINK_MAX && s->devvm <= KEYS_SET_ON);
 }
 
 /* The settings into their block, zeroed first; 1 when one is set. */
@@ -631,6 +632,7 @@ settings_build(const struct keys_settings *s, uint8_t *p)
 	p[8] = (uint8_t)s->cursor;
 	p[9] = (uint8_t)(s->cursor >> 8);
 	p[10] = s->uplink;
+	p[11] = s->devvm;
 	return (memcmp(p, zero, sizeof(zero)) != 0);
 }
 
@@ -649,7 +651,7 @@ settings_parse(const uint8_t *p, struct keys_settings *s)
 	s->delay = (uint16_t)(p[6] | p[7] << 8);
 	s->cursor = (uint16_t)(p[8] | p[9] << 8);
 	s->uplink = p[10];
-	s->zero = 0;
+	s->devvm = p[11];
 	if (memcmp(p + SET_USED, zero, SET_PHRASE - SET_USED) != 0 ||
 	    memcmp(p + SET_PHRASE + SET_PHRASE_LEN, zero, sizeof(zero)) != 0 ||
 	    !keys_settings_ok(s))

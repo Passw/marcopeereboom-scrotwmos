@@ -484,6 +484,14 @@ int			 devvm_set(const struct bus_dev_usb *, int);
 /* The monitor's word on dev.vm's uplink's consent (wl_session.c). */
 struct helper_devvm_uplink;
 void			 devvm_uplink_heard(const struct helper_devvm_uplink *);
+/* Whether the owner's consent to it stands, as the monitor last said. */
+bool			 devvm_uplink_consented(void);
+/*
+ * The monitor asked of it again (none out) and its last answer, NULL
+ * when it did not answer.
+ */
+void			 devvm_uplink_ask(void);
+const struct helper_devvm_uplink	*devvm_uplink_word(void);
 void			 trunk_wifi_again(void);
 struct bus_wifi_net;
 void			 trunk_wifi_pick(const struct bus_wifi_net *);
