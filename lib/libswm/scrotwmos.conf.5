@@ -1602,11 +1602,16 @@ It runs
 takes no
 .Ic session_uid
 (the monitor gives each start its own),
-no
-.Ic session_gpu ,
 and no
+.Ic session_gpu .
+Its
 .Ic session_net
-but
+is cut to its starter's, which hands it data: the session that started
+it, or the host for a job's, which is all.
+.Li guest
+and
+.Li lan
+cut each other to
 .Li none .
 Its disk is read-only: what it writes is kept in its memory and ends
 with it.

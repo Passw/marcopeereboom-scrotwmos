@@ -4086,6 +4086,33 @@ test_share(void)
  * until resume clears it.  The image lives in the cwd, not /tmp, because
  * user xattrs need a real filesystem (as test_vblk does for O_DIRECT).
  */
+/*
+ * A disposable's reach cut to its starter's (session_reach_cap): all
+ * leaves its own, none leaves none, guest and lan share nothing, and a
+ * value not a reach is none.
+ */
+static void
+test_reach_cap(void)
+{
+	TEST(reach_cap);
+	ASSERT(session_reach_cap(SESSION_REACH_GUEST, SESSION_REACH_FULL) ==
+	    SESSION_REACH_GUEST, "reach cap: a job's, the host's all, its own");
+	ASSERT(session_reach_cap(SESSION_REACH_FULL, SESSION_REACH_GUEST) ==
+	    SESSION_REACH_GUEST, "reach cap: a full shape of a guest: guest");
+	ASSERT(session_reach_cap(SESSION_REACH_FULL, SESSION_REACH_NONE) ==
+	    SESSION_REACH_NONE, "reach cap: of a session with none: none");
+	ASSERT(session_reach_cap(SESSION_REACH_LAN, SESSION_REACH_LAN) ==
+	    SESSION_REACH_LAN, "reach cap: lan of lan: lan");
+	ASSERT(session_reach_cap(SESSION_REACH_GUEST, SESSION_REACH_LAN) ==
+	    SESSION_REACH_NONE && session_reach_cap(SESSION_REACH_LAN,
+	    SESSION_REACH_GUEST) == SESSION_REACH_NONE,
+	    "reach cap: guest and lan share nothing: none");
+	ASSERT(session_reach_cap(0, SESSION_REACH_FULL) == SESSION_REACH_NONE &&
+	    session_reach_cap(SESSION_REACH_FULL, 9) == SESSION_REACH_NONE,
+	    "reach cap: a value not a reach: none");
+	PASS();
+}
+
 static void
 test_template(void)
 {
@@ -10556,6 +10583,7 @@ main(int argc, char *argv[])
 	test_flip_helpers();
 	test_session_uid();
 	test_share();
+	test_reach_cap();
 	test_template();
 	test_vm_ram();
 	test_vm_vcpus();

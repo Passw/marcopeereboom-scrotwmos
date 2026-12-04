@@ -165,6 +165,25 @@ session_reach_name(int reach)
 	}
 }
 
+/*
+ * A disposable's reach: its own, cut to its starter's, which hands it
+ * data (no more network than the data's source).  The internet alone
+ * (guest) and the LAN alone (lan) share nothing: either cut by the
+ * other is none.  Any value not a reach is none.
+ */
+static inline int
+session_reach_cap(int own, int starter)
+{
+	if (own < SESSION_REACH_NONE || own > SESSION_REACH_FULL ||
+	    starter < SESSION_REACH_NONE || starter > SESSION_REACH_FULL)
+		return (SESSION_REACH_NONE);
+	if (starter == SESSION_REACH_FULL || own == starter)
+		return (own);
+	if (own == SESSION_REACH_FULL)
+		return (starter);
+	return (SESSION_REACH_NONE);
+}
+
 /* The net a reach asks of the monitor: none, or nat; -1 for no reach. */
 static inline int
 session_reach_net(int reach)

@@ -4326,6 +4326,26 @@ bus_session_starting(const char *name)
 }
 
 /*
+ * A session_net's reach.  Translated explicitly: SWM_SESSION_NET_* and
+ * SESSION_REACH_* agree numerically today, but so did the mount flags
+ * until they didn't.  Unknown values fail closed.
+ */
+static int
+bus_reach(int net)
+{
+	switch (net) {
+	case SWM_SESSION_NET_GUEST:
+		return (SESSION_REACH_GUEST);
+	case SWM_SESSION_NET_LAN:
+		return (SESSION_REACH_LAN);
+	case SWM_SESSION_NET_FULL:
+		return (SESSION_REACH_FULL);
+	default:
+		return (SESSION_REACH_NONE);
+	}
+}
+
+/*
  * Launch ss under name: a configured session under its own, a
  * disposable under one of its own for each start, owned by the session
  * that asked (owner, else NULL).
@@ -4475,24 +4495,18 @@ session_bus_launch_as(struct swm_session *ss, const char *name,
 	    SESSION_GPU_GRAPHICS : ss->gpu == SWM_SESSION_GPU_COMPUTE ?
 	    SESSION_GPU_COMPUTE : SESSION_GPU_NONE;
 	/*
-	 * Translate the reach explicitly.  SWM_SESSION_NET_* and
-	 * SESSION_REACH_* agree numerically today, but so did the mount
-	 * flags until they didn't.  Unknown values fail closed.  The
-	 * monitor picks the path; the net asked is none or nat.
+	 * A disposable's reach is cut to its starter's (session_reach_cap):
+	 * its owner's as it runs, which a reload does not change, or, a
+	 * job's with none, the host's, which is all.  An owner that does
+	 * not run gets it none.  The monitor picks the path; the net asked
+	 * is none or nat.
 	 */
-	switch (ss->net) {
-	case SWM_SESSION_NET_GUEST:
-		bs->cfg.reach = SESSION_REACH_GUEST;
-		break;
-	case SWM_SESSION_NET_LAN:
-		bs->cfg.reach = SESSION_REACH_LAN;
-		break;
-	case SWM_SESSION_NET_FULL:
-		bs->cfg.reach = SESSION_REACH_FULL;
-		break;
-	default:
-		bs->cfg.reach = SESSION_REACH_NONE;
-		break;
+	bs->cfg.reach = bus_reach(ss->net);
+	if (owner != NULL) {
+		struct bus_session	*os = bus_session_for_name(owner);
+
+		bs->cfg.reach = session_reach_cap(bs->cfg.reach,
+		    os != NULL ? os->cfg.reach : SESSION_REACH_NONE);
 	}
 	bs->cfg.net = session_reach_net(bs->cfg.reach);
 	/*
@@ -4576,7 +4590,8 @@ session_bus_launch_as(struct swm_session *ss, const char *name,
 	}
 	bs->cfg.nenvp = i;
 
-	warnx("session %s: launching (driver=%s)", name, driver_name);
+	warnx("session %s: launching (driver=%s), reach %s", name, driver_name,
+	    session_reach_name(bs->cfg.reach));
 	bs->vm = ss->isolation == SWM_SESSION_VM;
 	bs->boot = bus_launch_boot;
 
@@ -4744,10 +4759,6 @@ session_check_shapes(struct swm_screen *s, struct swm_session *ss)
 		if (strlen(ss->name) > BUS_DISP_NAME_MAX)
 			config_fatal("session %s: a disposable's name is %d "
 			    "bytes at most", ss->name, BUS_DISP_NAME_MAX);
-		/* XXX the owner's network, cut down to the shape's */
-		if (ss->net != SWM_SESSION_NET_NONE)
-			config_fatal("session %s: a disposable has no network "
-			    "yet", ss->name);
 		if (ss->program == NULL || spawn_find(ss->program) == NULL)
 			config_fatal("session %s: a disposable needs a "
 			    "session_program that names a program", ss->name);
