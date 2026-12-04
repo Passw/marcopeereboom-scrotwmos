@@ -875,12 +875,14 @@ struct bus_spawn_id {
 /*
  * BUS_MSG_SPAWN_EXIT, BUS_MSG_CTL_EXIT -- the job is over: its wait(2)
  * status, or none (0) when it never ran (REFUSED) or its session went
- * away (LOST, the compositor's alone).  A session sends REFUSED and no
- * other flag.
+ * away (LOST, the compositor's alone).  TIMEOUT, the compositor's alone:
+ * its shape's session_timeout ended it; the status is its own, if any.
+ * A session sends REFUSED and no other flag.
  */
 #define BUS_SPAWN_REFUSED	0x1
 #define BUS_SPAWN_LOST		0x2
-#define BUS_SPAWN_FLAGS		0x3
+#define BUS_SPAWN_TIMEOUT	0x4
+#define BUS_SPAWN_FLAGS		0x7
 struct bus_spawn_exit {
 	uint64_t	id;
 	uint64_t	status;	/* 0 to 0xffff */

@@ -300,6 +300,7 @@ struct swm_session {
 	int			 resume;	/* clear a crash-dirty template */
 	int			 gpu;		/* SWM_SESSION_GPU_* */
 	int			 jobs;		/* session_jobs: takes scrotwmctl's jobs */
+	uint32_t		 timeout;	/* session_timeout, s; 0 none */
 	char			*rootfs;
 	char			*image;		/* encrypted session image */
 	char			*home;		/* the world's home image */
@@ -361,6 +362,7 @@ enum {
 	SWM_S_SESSION_RAM,
 	SWM_S_SESSION_VCPUS,
 	SWM_S_SESSION_JOBS,
+	SWM_S_SESSION_TIMEOUT,
 	SWM_S_SESSION_PROGRAM,
 	SWM_S_SESSION_DISPOSABLE
 };

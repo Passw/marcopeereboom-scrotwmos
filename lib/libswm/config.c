@@ -2198,6 +2198,7 @@ struct config_option configopt[] = {
 	{ "session_initrd",			setconfsession,		SWM_S_SESSION_INITRD },
 	{ "session_isolation",			setconfsession,		SWM_S_SESSION_ISOLATION },
 	{ "session_jobs",			setconfsession,		SWM_S_SESSION_JOBS },
+	{ "session_timeout",			setconfsession,		SWM_S_SESSION_TIMEOUT },
 	{ "session_kernel",			setconfsession,		SWM_S_SESSION_KERNEL },
 	{ "session_mem_high",			setconfsession,		SWM_S_SESSION_MEM_HIGH },
 	{ "session_mem_max",			setconfsession,		SWM_S_SESSION_MEM_MAX },

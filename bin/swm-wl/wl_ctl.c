@@ -124,6 +124,7 @@ struct ctl_job {
 	int			 stops;		/* asked for */
 	int			 stops_owed;	/* not yet on the bus */
 	uint64_t		 term_ms;	/* its TERM went then */
+	bool			 timed_out;	/* its shape's timeout */
 
 	bool			 exited;
 	struct bus_spawn_exit	 exit;
@@ -424,12 +425,16 @@ ctl_job_over(struct ctl_job *job, const struct bus_spawn_exit *e)
 	/* A disposable started for it ends with it. */
 	if (job->bs != NULL)
 		session_bus_dispose_end(job->bs, "its job ended");
-	(void)ctl_rec_putf(job->id, JREC_EXIT, "status 0x%llx flags 0x%llx%s%s",
-	    (unsigned long long)e->status, (unsigned long long)e->flags,
-	    e->flags & BUS_SPAWN_REFUSED ? " refused" : "",
-	    e->flags & BUS_SPAWN_LOST ? " lost" : "");
 	job->exited = true;
 	job->exit = *e;
+	if (job->timed_out)
+		job->exit.flags |= BUS_SPAWN_TIMEOUT;
+	(void)ctl_rec_putf(job->id, JREC_EXIT, "status 0x%llx flags "
+	    "0x%llx%s%s%s", (unsigned long long)job->exit.status,
+	    (unsigned long long)job->exit.flags,
+	    job->exit.flags & BUS_SPAWN_REFUSED ? " refused" : "",
+	    job->exit.flags & BUS_SPAWN_LOST ? " lost" : "",
+	    job->exit.flags & BUS_SPAWN_TIMEOUT ? " timeout" : "");
 	job->bs = NULL;
 	if (job->cl == NULL)
 		ctl_job_free(job);
@@ -458,7 +463,8 @@ ctl_job_orphan(struct ctl_job *job)
 /*
  * The timer at the soonest orphan's KILL: CTL_KILL_MS after its TERM.
  * Each orphan has its own; none is pushed back by another's.  Once the
- * record is broken, every job is timed so: its TERM now, its KILL after.
+ * record is broken, every job is timed so: its TERM now, its KILL after;
+ * and so is a job its shape's session_timeout ended.
  */
 static void
 ctl_timer_arm(void)
@@ -469,8 +475,8 @@ ctl_timer_arm(void)
 	if (ctl_timer == NULL)
 		return;
 	wl_list_for_each(job, &ctl_jobs, link) {
-		if ((job->cl != NULL && !ctl_rec_broken) || job->exited ||
-		    job->stops >= 2)
+		if ((job->cl != NULL && !ctl_rec_broken && !job->timed_out) ||
+		    job->exited || job->stops >= 2)
 			continue;
 		at = job->stops == 0 ? now : job->term_ms + CTL_KILL_MS;
 		if (due == 0 || at < due)
@@ -489,7 +495,8 @@ ctl_timer_fired(void *data)
 
 	(void)data;
 	wl_list_for_each_safe(job, tmp, &ctl_jobs, link) {
-		if ((job->cl != NULL && !ctl_rec_broken) || job->exited)
+		if ((job->cl != NULL && !ctl_rec_broken && !job->timed_out) ||
+		    job->exited)
 			continue;
 		if (job->stops == 0)
 			ctl_job_stop(job, "the job record cannot be written");
@@ -1334,6 +1341,25 @@ ctl_session_drain(struct bus_session *bs)
 	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
 		if (job->bs == bs)
 			ctl_job_push(job);
+}
+
+int
+ctl_session_timeout(struct bus_session *bs)
+{
+	struct ctl_job	*job, *tmp;
+	int		 n = 0;
+
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
+		if (job->bs == bs && !job->exited) {
+			job->timed_out = true;
+			ctl_job_stop(job, "its shape's session_timeout");
+		}
+	/* A stop may end a job at once, never started: those not counted. */
+	wl_list_for_each(job, &ctl_jobs, link)
+		if (job->bs == bs && !job->exited)
+			n++;
+	ctl_timer_arm();
+	return (n > 0 ? 2 * CTL_KILL_MS : 0);
 }
 
 /*

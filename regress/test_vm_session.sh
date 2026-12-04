@@ -44,8 +44,9 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
 # throttled write; vm_clip 5, the VM's clipboard; vm_disposable 6, a
-# disposable of vm1; vm_shape_job 3, a shape started for a job.
-PLAN=145
+# disposable of vm1; vm_shape_job 5, a shape started for a job, and one
+# its session_timeout ends.
+PLAN=147
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -278,6 +279,14 @@ session_daemon[jb]	= $VMM
 session_kernel[jb]	= $BLOBFILE
 session_disk[jb]	= $DISK3
 session_jobs[jb]	= 1
+# The same with a timeout of 5 s (vm_shape_job): its job ended at it.
+session_class[jbt]	= disposable
+session_isolation[jbt]	= vm
+session_daemon[jbt]	= $VMM
+session_kernel[jbt]	= $BLOBFILE
+session_disk[jbt]	= $DISK3
+session_jobs[jbt]	= 1
+session_timeout[jbt]	= 5
 workspace_session[6]	= vm2
 workspace_session[2]	= vm1
 workspace_session[3]	= vm1
@@ -842,6 +851,36 @@ vm_shape_job() {
 		pass "the record says the shape and its start ($_leg)"
 	else
 		fail "the record has no job of jb ($_leg)"
+	fi
+	# A job past its shape's session_timeout: TERM, its end TIMEOUT,
+	# scrotwmctl's 124, the start gone.  The boot counts in the 5 s.
+	( while :; do
+		XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" waiting 2>/dev/null |
+		    while read -r _id _; do
+			XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" approve "$_id" \
+			    > /dev/null 2>&1
+		done
+		sleep 0.2
+	done ) &
+	_ap=$!
+	XDG_RUNTIME_DIR="$WORKDIR" timeout 300 "$_ctl" spawn jbt -- \
+	    sleep 600 > /dev/null 2> "$WORKDIR/jbt.err"
+	_rc=$?
+	kill "$_ap" 2>/dev/null
+	wait "$_ap" 2>/dev/null
+	if [ "$_rc" = 124 ] && grep -q "session_timeout ended it" \
+	    "$WORKDIR/jbt.err"; then
+		pass "a job past its shape's session_timeout: 124, said ($_leg)"
+	else
+		sed 's/^/    /' "$WORKDIR/jbt.err"
+		fail "a job past its timeout: rc $_rc ($_leg)"
+	fi
+	_gone="its session_timeout ran out, session gone"
+	if wait_log "session jbt-[0-9]*: $_gone" "$LOG" 300; then
+		pass "the timed-out start is gone ($_leg)"
+	else
+		grep -E "jbt" "$LOG" | tail -4 | sed 's/^/    /'
+		fail "the timed-out start not ended ($_leg)"
 	fi
 }
 

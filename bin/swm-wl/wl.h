@@ -705,6 +705,11 @@ int	ctl_session_msg(struct bus_session *, const struct bus_msg *);
 int	ctl_session_owed(const struct bus_session *);
 void	ctl_session_drain(struct bus_session *);
 void	ctl_session_gone(struct bus_session *);
+/*
+ * A disposable's session_timeout: each job of it stopped, TERM, then
+ * KILL, its end TIMEOUT; how long to wait for them, in ms (0: none).
+ */
+int	ctl_session_timeout(struct bus_session *);
 const char *ctl_bar_mark(void);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */

@@ -26,6 +26,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <xkbcommon/xkbcommon.h>
 
 /*
@@ -492,6 +493,22 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 		case SWM_S_SESSION_JOBS:
 			ss->jobs = (atoi(value) != 0);
 			break;
+		case SWM_S_SESSION_TIMEOUT: {
+			unsigned long	 v;
+
+			/*
+			 * Seconds, as many as a timer's milliseconds hold
+			 * (24 days); 0 none, the default.
+			 */
+			if (conf_ulong(value, 0, INT_MAX / 1000, &v) != 0) {
+				ALLOCSTR(emsg, "invalid session_timeout: %s "
+				    "(seconds, 0 for none, %d at most)", value,
+				    INT_MAX / 1000);
+				return (1);
+			}
+			ss->timeout = (uint32_t)v;
+			break;
+		}
 		case SWM_S_SESSION_GPU:
 			if (strcasecmp(value, "none") == 0)
 				ss->gpu = SWM_SESSION_GPU_NONE;

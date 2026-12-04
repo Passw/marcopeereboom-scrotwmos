@@ -1631,6 +1631,17 @@ set may have none: each
 .Cm spawn
 on it starts one of its own for that job alone, with no owner and no
 window, and it ends with the job.
+.It Ic session_timeout Ns Bq Ar s
+A disposable's most time, in seconds, from its start, up to 2147483
+(24 days); 0, the default, for none.
+At it, each job in it gets
+.Dv SIGTERM ,
+then
+.Dv SIGKILL
+five seconds later, and it ends; the job's end says so.
+With none, it runs until its last window ends, or, a job's, until its
+job and the pack of what it wrote end.
+Only a disposable takes it.
 .It Ic session_disposable Ns Bq Ar s
 A disposable this session may start, by name.
 Repeat it for more, up to 8.

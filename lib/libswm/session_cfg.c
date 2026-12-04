@@ -307,8 +307,9 @@ session_cfg_reload_reset(struct swm_screen *s)
 	TAILQ_FOREACH(ss, &s->sessions, entry) {
 		ss->nmounts = 0;
 		ss->nenvp = 0;
-		/* The re-parse restores it; a reload that drops it revokes it. */
+		/* The re-parse restores them; a reload that drops one: none. */
 		ss->jobs = 0;
+		ss->timeout = 0;
 		/* No daemon holds these: the re-parse sets them again. */
 		for (i = 0; i < ss->nshapes; i++)
 			free(ss->shapes[i]);

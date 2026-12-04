@@ -176,6 +176,7 @@ struct bus_session {
 	 */
 	char			 owner[BUS_SESSION_NAME_MAX];
 	const char		*end_why;
+	struct wl_event_source	*timeout_timer;	/* its session_timeout */
 	/*
 	 * Its CREATE out to the monitor (session_bus_launch): on bus_creating,
 	 * not bus_sessions, till the answer (bus_session_created); dropped,
@@ -2373,16 +2374,51 @@ bus_session_reap(void *data)
 
 /*
  * End disposable bs, for why: from its timer, never inside a caller
- * that may be its own bus reader.  A session that is not a disposable,
- * or one ending already, is left as it is.
+ * that may be its own bus reader.  One ending already keeps its first
+ * why, and ends now.  A session that is not a disposable is left as it
+ * is.
  */
 void
 session_bus_dispose_end(struct bus_session *bs, const char *why)
 {
-	if (bs->cfg.sclass != SESSION_CLASS_DISPOSABLE || bs->end_why != NULL)
+	if (bs->cfg.sclass != SESSION_CLASS_DISPOSABLE)
 		return;
-	bs->end_why = why;
+	if (bs->end_why == NULL)
+		bs->end_why = why;
 	(void)wl_event_source_timer_update(bs->reap_timer, 1);
+}
+
+/*
+ * A disposable's session_timeout: its jobs stopped (ctl_session_timeout,
+ * TERM, KILL) and it ends once they are, or at the stop's end at the
+ * latest; with no job, it ends now.
+ */
+static int
+bus_session_timeout(void *data)
+{
+	struct bus_session	*bs = data;
+	int			 ms;
+
+	warnx("session %s: its session_timeout ran out", bs->name);
+	if (bs->end_why == NULL)
+		bs->end_why = "its session_timeout ran out";
+	ms = ctl_session_timeout(bs);
+	(void)wl_event_source_timer_update(bs->reap_timer, ms > 0 ? ms : 1);
+	return (0);
+}
+
+/* A disposable's timers let go. */
+static void
+bus_session_timers_free(struct bus_session *bs)
+{
+	if (bs->reap_timer != NULL) {
+		wl_event_source_remove(bs->reap_timer);
+		bs->reap_timer = NULL;
+	}
+	if (bs->timeout_timer != NULL) {
+		wl_event_source_remove(bs->timeout_timer);
+		bs->timeout_timer = NULL;
+	}
 }
 
 /*
@@ -3996,10 +4032,7 @@ bus_session_destroy(struct bus_session *bs)
 		wl_event_source_remove(bs->hello_timer);
 		bs->hello_timer = NULL;
 	}
-	if (bs->reap_timer != NULL) {
-		wl_event_source_remove(bs->reap_timer);
-		bs->reap_timer = NULL;
-	}
+	bus_session_timers_free(bs);
 
 	bus_session_send_shutdown(bs);
 	(void)bus_conn_flush(&bs->conn);	/* once, never waiting */
@@ -4281,8 +4314,7 @@ static void
 bus_session_free_unstarted(struct bus_session *bs)
 {
 	ctl_session_gone(bs);
-	if (bs->reap_timer != NULL)
-		wl_event_source_remove(bs->reap_timer);
+	bus_session_timers_free(bs);
 	free(bs);
 }
 
@@ -4456,11 +4488,25 @@ session_bus_launch_as(struct swm_session *ss, const char *name,
 	strlcpy(bs->name, name, sizeof(bs->name));
 	if (owner != NULL)
 		strlcpy(bs->owner, owner, sizeof(bs->owner));
+	/*
+	 * A disposable's reap timer, and its session_timeout's, armed
+	 * now: the boot counts in it.
+	 */
 	if (ss->sclass == SWM_SESSION_CLASS_DISPOSABLE) {
-		bs->reap_timer = wl_event_loop_add_timer(
-		    wl_display_get_event_loop(session_dpy), bus_session_reap, bs);
-		if (bs->reap_timer == NULL) {
-			warnx("session %s: no reap timer", name);
+		struct wl_event_loop	*loop;
+		int			 ms;
+
+		loop = wl_display_get_event_loop(session_dpy);
+		ms = (int)ss->timeout * 1000;	/* INT_MAX / 1000 s at most */
+		bs->reap_timer = wl_event_loop_add_timer(loop,
+		    bus_session_reap, bs);
+		if (ss->timeout > 0)
+			bs->timeout_timer = wl_event_loop_add_timer(loop,
+			    bus_session_timeout, bs);
+		if (bs->reap_timer == NULL || (ss->timeout > 0 &&
+		    (bs->timeout_timer == NULL || wl_event_source_timer_update(
+		    bs->timeout_timer, ms) != 0))) {
+			warnx("session %s: no timer", name);
 			bus_session_free_unstarted(bs);
 			return (-1);
 		}
@@ -4825,6 +4871,9 @@ session_check_shapes(struct swm_screen *s, struct swm_session *ss)
 		}
 	} else if (ss->program != NULL)
 		config_fatal("session %s: session_program is a "
+		    "disposable's", ss->name);
+	else if (ss->timeout != 0)
+		config_fatal("session %s: session_timeout is a "
 		    "disposable's", ss->name);
 	for (k = 0; k < ss->nshapes; k++) {
 		sh = session_lookup(s, ss->shapes[k]);

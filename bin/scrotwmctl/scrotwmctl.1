@@ -325,7 +325,9 @@ The bus socket of a test command without
 .Sh EXIT STATUS
 For
 .Cm spawn ,
-the job's exit status, as above; 1 when
+the job's exit status, as above, or 124 when its shape's
+.Ic session_timeout
+ended it; 1 when
 .Nm
 fails before it asks for the job, for words past a megabyte or a
 socket it cannot reach.

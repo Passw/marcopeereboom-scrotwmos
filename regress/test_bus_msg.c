@@ -2570,7 +2570,13 @@ test_spawn_job(void)
 	    "spawn exit: a session that says LOST refused");
 	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_FLAGS) == 0,
 	    "spawn exit: the compositor's LOST to its client");
-	e.flags = 0x4;
+	e.flags = BUS_SPAWN_TIMEOUT;
+	e.status = 0x9;		/* SIGKILL */
+	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_FLAGS) == 0 &&
+	    bus_msg_validate_spawn_exit(&e, BUS_SPAWN_REFUSED) == -1,
+	    "spawn exit: TIMEOUT with a status, the compositor's alone");
+	e.status = 0;
+	e.flags = 0x8;
 	tally_check(bus_msg_validate_spawn_exit(&e, BUS_SPAWN_FLAGS) == -1,
 	    "spawn exit: an unknown flag refused");
 	e.flags = 0;
@@ -2765,7 +2771,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(516);
+	tally_plan(517);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

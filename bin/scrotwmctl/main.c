@@ -132,6 +132,8 @@ cmd_shutdown(struct bus_conn *conn)
  * went away: no status of its own to give.
  */
 #define CTL_EXIT_NONE	125
+/* A job its shape's session_timeout ended: timeout(1)'s exit. */
+#define CTL_EXIT_TIMEOUT	124
 
 /* Connect to the compositor's control socket and say hello. */
 static void
@@ -270,7 +272,8 @@ write_all(int fd, const uint8_t *p, size_t n)
 }
 
 /*
- * A job's end as this program's status: its own exit status, 128 and
+ * A job's end as this program's status: CTL_EXIT_TIMEOUT when its
+ * shape's session_timeout ended it, else its own exit status, 128 and
  * its signal, or CTL_EXIT_NONE when it never ran or its session went.
  */
 static int
@@ -278,6 +281,11 @@ spawn_status(const struct bus_spawn_exit *e)
 {
 	int	st = (int)e->status;
 
+	if (e->flags & BUS_SPAWN_TIMEOUT) {
+		warnx("job %llu: its shape's session_timeout ended it",
+		    (unsigned long long)e->id);
+		return (CTL_EXIT_TIMEOUT);
+	}
 	if (e->flags & BUS_SPAWN_REFUSED) {
 		warnx("job %llu: its session refused it",
 		    (unsigned long long)e->id);
