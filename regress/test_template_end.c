@@ -201,6 +201,7 @@ volume(const char *rootfs)
 	char			 vlog[PATH_MAX];
 	char			*argv[9], *envp[2];
 	struct e2e_child	 c;
+	struct e2e_log		 l;
 	pid_t			 pid;
 	int			 fd, st = -1;
 
@@ -215,7 +216,7 @@ volume(const char *rootfs)
 	argv[4] = root;
 	argv[5] = (char *)rootfs;
 	argv[6] = img;
-	argv[7] = (char *)"2G";
+	argv[7] = (char *)"4G";
 	argv[8] = NULL;
 	envp[0] = (char *)"PATH=/usr/sbin:/usr/bin:/sbin:/bin";
 	envp[1] = NULL;
@@ -231,7 +232,11 @@ volume(const char *rootfs)
 		while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
 			;
 	if (pid <= 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-		printf("    make volume failed; its log %s\n", vlog);
+		printf("    make volume failed; its log %s ends:\n", vlog);
+		if (e2e_log_open(&l, vlog) == 0) {
+			e2e_log_show(&l, ".", 0, 6);
+			e2e_log_close(&l);
+		}
 		return (-1);
 	}
 	/* The launcher opens it as the session's uid; the dir passable. */
