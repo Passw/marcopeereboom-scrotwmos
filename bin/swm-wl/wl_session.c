@@ -4728,15 +4728,31 @@ bus_session_pid_reaped(pid_t pid, int status)
 }
 
 /*
- * Launch all configured sessions.  Called once after load_config().
- * Iterates the session list; sessions with a daemon_path get launched
- * via session_bus_launch().  Sessions without a daemon_path are config
- * stubs (workspace coloring, move restrictions) and are skipped.
- *
- * If a container session fails to launch, the compositor MUST exit.
- * Silent fallback to no isolation is a false sense of security —
- * the user thinks they are protected when they are not.
+ * A disposable runs what it is not trusted with on a core's other
+ * thread, beside the sessions: with SMT on, the box's owner is told,
+ * once, to turn it off in the firmware.  Nothing here changes it.
  */
+static void
+session_smt_note(void)
+{
+	static bool	said;
+	char		c = '0';
+	int		fd;
+
+	if (said)
+		return;
+	said = true;
+	if ((fd = open("/sys/devices/system/cpu/smt/active",
+	    O_RDONLY | O_CLOEXEC)) < 0)
+		return;
+	if (read(fd, &c, 1) != 1)
+		c = '0';
+	(void)close(fd);
+	if (c == '1')
+		warnx("SMT on: a disposable shares cores with the sessions; "
+		    "turn SMT off in the firmware (scrotwmos.conf(5))");
+}
+
 static void
 session_check_shapes(struct swm_screen *s, struct swm_session *ss)
 {
@@ -4749,6 +4765,7 @@ session_check_shapes(struct swm_screen *s, struct swm_session *ss)
 	 * for a session that lists it.
 	 */
 	if (ss->sclass == SWM_SESSION_CLASS_DISPOSABLE) {
+		session_smt_note();
 		if (ss->isolation != SWM_SESSION_VM)
 			config_fatal("session %s: a disposable is a vm",
 			    ss->name);
@@ -4868,6 +4885,16 @@ session_bus_check_spawnable(void)
 
 static void	session_bus_launch_each(void);
 
+/*
+ * Launch all configured sessions.  Called once after load_config().
+ * Iterates the session list; sessions with a daemon_path get launched
+ * via session_bus_launch().  Sessions without a daemon_path are config
+ * stubs (workspace coloring, move restrictions) and are skipped.
+ *
+ * If a container session fails to launch, the compositor MUST exit.
+ * Silent fallback to no isolation is a false sense of security —
+ * the user thinks they are protected when they are not.
+ */
 void
 session_bus_launch_configured(void)
 {
