@@ -1328,31 +1328,63 @@ session_pin_line(const char *key, const char *sel, const char *val,
 		p->pin[i].kind = strcasecmp(val, "vm") == 0 ? SESSION_KIND_VM :
 		    strcasecmp(val, "container") == 0 ? SESSION_KIND_CONTAINER :
 		    SESSION_KIND_DAEMON;	/* as the compositor reads it */
+	else if (strcasecmp(key, "session_class") == 0)	/* as above */
+		p->pin[i].sclass = strcasecmp(val, "template") == 0 ?
+		    SESSION_CLASS_TEMPLATE : strcasecmp(val, "disposable") ==
+		    0 ? SESSION_CLASS_DISPOSABLE : SESSION_CLASS_NONE;
 	if (dst != NULL && strlcpy(dst, val, SESSION_PATH_MAX) >=
 	    SESSION_PATH_MAX)
 		p->bad = 1;
 	return (0);
 }
 
+/*
+ * The length of the name a launch's pin has: a disposable's start,
+ * shape-N, its shape's, the name before the dash and the count; any other
+ * launch's, its own.  0 for a start not named so.
+ */
+static size_t
+pin_name_len(const struct session_config *cfg)
+{
+	const char	*dash;
+	size_t		 i;
+
+	if (cfg->sclass != SESSION_CLASS_DISPOSABLE)
+		return (strlen(cfg->name));
+	if ((dash = strrchr(cfg->name, '-')) == NULL || dash == cfg->name ||
+	    dash[1] == '\0')
+		return (0);
+	for (i = 1; dash[i] != '\0'; i++)
+		if (dash[i] < '0' || dash[i] > '9')
+			return (0);
+	return ((size_t)(dash - cfg->name));
+}
+
 int
 session_pin_ok(const struct session_config *cfg,
     const struct session_pins *p, char *errbuf, size_t errlen)
 {
-	size_t	i;
+	size_t	i, len;
+	int	disp;
 
 	if (!p->armed)
 		return (0);
-	/* XXX a disposable's pin, by its shape: till then dom0 refuses one */
-	for (i = 0; !p->bad && cfg->name != NULL && i < p->n; i++)
-		if (strcasecmp(p->pin[i].name, cfg->name) == 0 &&
+	disp = cfg->sclass == SESSION_CLASS_DISPOSABLE;
+	len = cfg->name != NULL ? pin_name_len(cfg) : 0;
+	for (i = 0; !p->bad && len > 0 && i < p->n; i++)
+		if (strncasecmp(p->pin[i].name, cfg->name, len) == 0 &&
+		    p->pin[i].name[len] == '\0' &&
+		    p->pin[i].sclass == cfg->sclass &&
 		    strcmp(p->pin[i].image, cfg->image != NULL ? cfg->image :
 		    "") == 0 && strcmp(p->pin[i].home, cfg->home != NULL ?
-		    cfg->home : "") == 0 && p->pin[i].uid == cfg->session_uid &&
-		    p->pin[i].share == (cfg->share != 0))
+		    cfg->home : "") == 0 && (disp ? p->pin[i].uid == 0 &&
+		    p->pin[i].kind == SESSION_KIND_VM : p->pin[i].uid ==
+		    cfg->session_uid) && p->pin[i].share == (cfg->share != 0))
 			return (0);
 	if (errbuf != NULL)
 		(void)snprintf(errbuf, errlen, "a session only as the sealed "
-		    "config names it: its image, home, uid and share");
+		    "config names it: its class, image, home, uid and share; "
+		    "a disposable as its shape");
 	return (-1);
 }
 

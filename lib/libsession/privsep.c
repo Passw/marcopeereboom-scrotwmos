@@ -3145,7 +3145,8 @@ monitor_disk_unmapped(int sfd, const char *session, const char *label,
  * running session is a pin's (session_pin_ok, pins armed; with none
  * armed, none stopped), so the rows never pass the sessions' bound.
  * Pins gone bad launch nothing (session_pin_ok): none said.  Rescue has
- * no points (monitor_tt_root): no row.
+ * no points (monitor_tt_root), and a shape's pin is its starts', each
+ * used once on a read-only disk: no row.
  */
 static void
 monitor_disk_stopped(struct helper_disk_status *out)
@@ -3164,7 +3165,8 @@ monitor_disk_stopped(struct helper_disk_status *out)
 		for (i = 0, up = 0; i < MONITOR_MAX_SESSIONS && !up; i++)
 			up = msessions[i].active && strcasecmp(
 			    msessions[i].name, privsep_pins.pin[p].name) == 0;
-		if (up || monitor_is_rescue(privsep_pins.pin[p].name))
+		if (up || monitor_is_rescue(privsep_pins.pin[p].name) ||
+		    privsep_pins.pin[p].sclass == SESSION_CLASS_DISPOSABLE)
 			continue;
 		s = &out->s[out->n++];
 		(void)strlcpy(s->name, privsep_pins.pin[p].name,

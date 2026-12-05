@@ -1727,6 +1727,111 @@ rescue_config(struct session_config *cfg)
  * none for one not, none unarmed; a name that would split a record, a
  * session in it with no uid, or more than fit, refused.
  */
+/*
+ * A disposable's start, shape-N, held to its shape's pin: the shape's
+ * class, image, home and share, a vm with no uid; nothing else's.
+ */
+static void
+test_pin_shape(void)
+{
+	static const char *const	line[][3] = {
+	    { "session_class", "viewer", "disposable" },
+	    { "session_isolation", "viewer", "vm" },
+	    { "session_image", "viewer", "/swm/img/viewer" },
+	    { "session_class", "work", "none" },
+	    { "session_isolation", "work", "vm" },
+	    { "session_image", "work", "/swm/img/work" },
+	    { "session_uid", "work", "500001" },
+	    { "session_class", "ct", "disposable" },
+	    { "session_isolation", "ct", "container" },
+	    { "session_class", "own", "disposable" },
+	    { "session_isolation", "own", "vm" },
+	    { "session_uid", "own", "500002" } };
+	static const char *const	bad[] = { "viewer", "viewer-",
+	    "viewer-1x", "-1", "viewer-1-", "viewers-1", "viewe-1",
+	    "Xviewer-1" };
+	static struct session_pins	pins;
+	struct session_config		cfg;
+	char				errbuf[256];
+	size_t				i;
+
+	TEST(pin_shape);
+	memset(&pins, 0, sizeof(pins));
+	for (i = 0; i < sizeof(line) / sizeof(line[0]); i++)
+		(void)session_pin_line(line[i][0], line[i][1], line[i][2],
+		    &pins);
+	pins.armed = 1;
+	ASSERT(!pins.bad && pins.pin[0].sclass == SESSION_CLASS_DISPOSABLE &&
+	    pins.pin[1].sclass == SESSION_CLASS_NONE,
+	    "pin_shape: each pin's class from its session_class");
+	rescue_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.sclass = SESSION_CLASS_DISPOSABLE;
+	cfg.image = "/swm/img/viewer";
+	cfg.home = NULL;
+	cfg.share = 0;
+	cfg.session_uid = SESSION_DISP_UID(7);
+	cfg.name = "viewer-12";
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0,
+	    "pin_shape: a start held to its shape's pin, its uid the slot's");
+	cfg.name = "VIEWER-3";
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0,
+	    "pin_shape: the shape named as session_pin_ok names any, case "
+	    "aside");
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		cfg.name = bad[i];
+		ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) ==
+		    -1 && strstr(errbuf, "shape") != NULL,
+		    "pin_shape: a start not named shape-N refused");
+	}
+	cfg.name = "viewer-1";
+	cfg.image = "/swm/img/work";
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: a start on another image refused");
+	cfg.image = "/swm/img/viewer";
+	cfg.home = "/swm/home/viewer";
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: a start with a home its shape has not refused");
+	cfg.home = NULL;
+	cfg.share = 1;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: a start in the share its shape is not in refused");
+	cfg.share = 0;
+	cfg.sclass = SESSION_CLASS_NONE;
+	cfg.name = "viewer";
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: the shape launched as a session of its own refused");
+	cfg.sclass = SESSION_CLASS_DISPOSABLE;
+	cfg.name = "work-1";
+	cfg.image = "/swm/img/work";
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: a start of a session that is no shape refused");
+	cfg.name = "ct-1";
+	cfg.image = NULL;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: a start of a shape pinned as no vm refused");
+	cfg.name = "own-1";
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: a start of a shape pinned with a uid refused");
+	cfg.sclass = SESSION_CLASS_NONE;
+	cfg.name = "work";
+	cfg.image = "/swm/img/work";
+	cfg.session_uid = 500001;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == 0,
+	    "pin_shape: a session as its pin names it, class and all, taken");
+	cfg.sclass = SESSION_CLASS_TEMPLATE;
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: that session in another class refused");
+	pins.bad = 1;
+	cfg.sclass = SESSION_CLASS_DISPOSABLE;
+	cfg.name = "viewer-1";
+	cfg.image = "/swm/img/viewer";
+	cfg.session_uid = SESSION_DISP_UID(0);
+	ASSERT(session_pin_ok(&cfg, &pins, errbuf, sizeof(errbuf)) == -1,
+	    "pin_shape: pins gone bad start no shape");
+	PASS();
+}
+
 static void
 test_pin_share(void)
 {
@@ -10605,6 +10710,7 @@ main(int argc, char *argv[])
 	test_rescue_ok();
 	test_pin_ok();
 	test_pin_share();
+	test_pin_shape();
 	test_store_stamp();
 	test_caps_keep();
 	test_exec_open();
