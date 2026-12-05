@@ -1117,8 +1117,10 @@ _Static_assert(sizeof(struct helper_device) ==
 /*
  * DEVVM_UPLINK: dev.vm's uplink, its port on the switch only while the
  * owner's consent stands and the adapter it names is the one device of
- * dev.vm's let in.  LET_IN, the compositor's, each time its table
- * changes: n, the devices authorized, and dev the one when n is 1.
+ * dev.vm's let in.  LET_IN, the compositor's, each time its table or
+ * its adapter's speed changes: n, the devices authorized, dev the one
+ * when n is 1, and mbps the speed dev.vm says (DEV_LINK's, 0 unknown),
+ * its port's rate; mbps 0 in every other mode.
  * GET, F9's.  CONSENT: dev the adapter F9 showed, still the one let in,
  * recorded on swmdata under the screen's password pass, both sides
  * wiping it.  REVOKE: the record removed.  The reply a status then this:
@@ -1134,11 +1136,13 @@ struct helper_devvm_uplink {
 	uint32_t		n;	/* LET_IN's */
 	uint32_t		consent;
 	uint32_t		open;
+	uint32_t		mbps;	/* LET_IN's */
+	uint32_t		zero;
 	struct bus_dev_usb	dev;
 	char			pass[HELPER_PASS];
 };
 _Static_assert(sizeof(struct helper_devvm_uplink) ==
-    16 + sizeof(struct bus_dev_usb) + HELPER_PASS,
+    24 + sizeof(struct bus_dev_usb) + HELPER_PASS,
     "helper_devvm_uplink is packed");
 
 /*

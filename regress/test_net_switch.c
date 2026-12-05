@@ -1786,6 +1786,61 @@ test_ctl_add_del(void)
 	net_switch_close(&sw);
 }
 
+/*
+ * RATE: a port's new rate and burst, its tokens kept up to the burst; a
+ * tag with no port ENOENT, a rate port_add refuses EINVAL.
+ */
+static void
+test_ctl_rate(void)
+{
+	struct net_switch	sw;
+	struct net_switch_ctl	r;
+	struct net_switch_port	*p;
+	uint32_t		tag;
+	int			m, t, sv[2];
+
+	net_switch_init(&sw);
+	if (ctl_pair(&m, &t) != 0 || net_switch_pair(sv) != 0) {
+		tally_check(0, "ctl rate: setup");
+		return;
+	}
+	r = rec(NET_SWITCH_CTL_ADD, 1, FREE, FREE);
+	(void)net_switch_ctl_send(m, &r, sv[0]);
+	close(sv[0]);
+	(void)net_switch_ctl(&sw, t, T0, &tag);
+	r = rec(NET_SWITCH_CTL_RATE, 1, 312500000,
+	    NET_SWITCH_BURST(312500000));
+	(void)net_switch_ctl_send(m, &r, -1);
+	p = slot_of(&sw, 1) != -1 ? &sw.port[slot_of(&sw, 1)] : NULL;
+	tally_check(net_switch_ctl(&sw, t, T0 + 1, &tag) == 0 && tag == 1 &&
+	    p != NULL && p->rate == 312500000 &&
+	    p->burst == NET_SWITCH_BURST(312500000) &&
+	    p->tokens == (int64_t)NET_SWITCH_BURST(312500000),
+	    "ctl: RATE tag 1: its rate and burst, its full bucket cut to it");
+	r = rec(NET_SWITCH_CTL_RATE, 9, FREE, FREE);
+	(void)net_switch_ctl_send(m, &r, -1);
+	errno = 0;
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
+	    errno == ENOENT && tag == 9,
+	    "ctl: RATE of a tag with no port: ENOENT, tag named");
+	r = rec(NET_SWITCH_CTL_RATE, 1, 0, 0);
+	(void)net_switch_ctl_send(m, &r, -1);
+	errno = 0;
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
+	    errno == EINVAL && p->rate == 312500000,
+	    "ctl: RATE 0: EINVAL, the port's rate as it was");
+	r = rec(NET_SWITCH_CTL_RATE, 1, FREE, FREE);
+	(void)net_switch_ctl_send(m, &r, -1);
+	tally_check(net_switch_ctl(&sw, t, T0 + 1, &tag) == 0 &&
+	    p->rate == FREE && p->tokens ==
+	    (int64_t)NET_SWITCH_BURST(312500000),
+	    "ctl: RATE up: its tokens as they were, the bucket fills");
+	close(sv[1]);
+	close(m);
+	close(t);
+	net_switch_close(&sw);
+}
+
 /* Send what the case says, read it, and want EPROTO with no fd left. */
 static void
 proto(const char *name, const void *buf, size_t len, int nfd)
@@ -1849,8 +1904,10 @@ test_ctl_proto(void)
 	proto("ctl: DEL with a burst: EPROTO", &r, sizeof(r), 0);
 	r = rec(0, 5, 0, 0);
 	proto("ctl: op 0: EPROTO", &r, sizeof(r), 0);
-	r = rec(6, 5, FREE, FREE);
-	proto("ctl: op 6, none: EPROTO, the fd closed", &r, sizeof(r), 1);
+	r = rec(NET_SWITCH_CTL_RATE, 5, FREE, FREE);
+	proto("ctl: RATE with an fd: EPROTO, the fd closed", &r, sizeof(r), 1);
+	r = rec(7, 5, FREE, FREE);
+	proto("ctl: op 7, none: EPROTO, the fd closed", &r, sizeof(r), 1);
 	/* 3 and 4, the uplink's carrier once, are ops no more. */
 	r = rec(3, 0, 0, 0);
 	proto("ctl: op 3, not used: EPROTO", &r, sizeof(r), 0);
@@ -2424,7 +2481,7 @@ test_tap(void)
 int
 main(void)
 {
-	tally_plan(187);
+	tally_plan(192);
 	fprintf(stderr, "=== net_switch ===\n");
 	test_pair();
 	test_take_none();
@@ -2449,6 +2506,7 @@ main(void)
 	test_restart();
 	test_ctl_ok();
 	test_ctl_add_del();
+	test_ctl_rate();
 	test_ctl_proto();
 	test_ctl_narrow();
 	test_ctl_cmsg();

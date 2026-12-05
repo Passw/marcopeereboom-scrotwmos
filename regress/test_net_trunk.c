@@ -74,8 +74,12 @@ pair(int *m, int *t)
 	*t = sv[1];
 }
 
-/* Each tag's reach, the monitor's: tag 2's lan, every other's guest. */
+/*
+ * Each tag's reach, the monitor's: tag 2's lan, every other's guest; and
+ * its rate, a gigabit.
+ */
 static int	reaches[NET_SWITCH_PORTS];
+static uint64_t	gig[NET_SWITCH_PORTS];
 
 static void
 noports(int *ports)
@@ -85,6 +89,7 @@ noports(int *ports)
 	for (i = 0; i < NET_SWITCH_PORTS; i++) {
 		ports[i] = -1;
 		reaches[i] = i == 1 ? SESSION_REACH_LAN : SESSION_REACH_GUEST;
+		gig[i] = NET_SWITCH_PORT_RATE;
 	}
 }
 
@@ -151,7 +156,7 @@ test_ctl_owed_late(void)
 	(void)port(ports, 200);
 	(void)port(ports, NET_TAG_BACKUP);
 	net_trunk_started(&tr, 100, m, T0);
-	tally_check(net_trunk_ctl_owed(&tr, ports, none, T0) == 0 &&
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none, T0) == 0 &&
 	    net_rec_recv(t, &ra, sizeof(ra), &fa) == 0 &&
 	    net_rec_recv(t, &rb, sizeof(rb), &fb) == 0 &&
 	    ra.tag == 200 && ra.op == NET_SWITCH_CTL_ADD && fa != -1 &&
@@ -182,7 +187,7 @@ test_ctl_owed_tap(void)
 	(void)port(ports, 5);
 	net_trunk_started(&tr, 100, m, T0);
 	net_tags_set(taps, BIT(5));
-	tally_check(net_trunk_ctl_owed(&tr, ports, taps, T0) == 0 &&
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, taps, T0) == 0 &&
 	    net_rec_recv(t, &r1, sizeof(r1), &f1) == 0 &&
 	    net_rec_recv(t, &r5, sizeof(r5), &f5) == 0 &&
 	    r1.tag == 1 && r1.op == NET_SWITCH_CTL_ADD &&
@@ -210,11 +215,11 @@ test_ctl_owed_del(void)
 	pair(&m, &t);
 	c1 = port(ports, 1);
 	c5 = port(ports, 5);
-	tally_check(net_trunk_ctl_owed(&tr, ports, none, T0) == 0 &&
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none, T0) == 0 &&
 	    net_tags_are(tr.sent, 0),
 	    "ctl: no trunk, nothing sent");
 	net_trunk_started(&tr, 100, m, T0);
-	tally_check(net_trunk_ctl_owed(&tr, ports, none, T0) == 0 &&
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none, T0) == 0 &&
 	    net_tags_are(tr.sent, BIT(1) | BIT(5)) &&
 	    !net_trunk_wants_write(&tr),
 	    "ctl: an ADD for each live port, the book says so");
@@ -222,7 +227,7 @@ test_ctl_owed_del(void)
 	    take(&sw, t, &tag) == 0 && tag == 5 &&
 	    take(&sw, t, &tag) == EAGAIN,
 	    "the trunk takes ADD 1 and ADD 5, and nothing else");
-	tally_check(net_trunk_ctl_owed(&tr, ports, none, T0) == 0 &&
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none, T0) == 0 &&
 	    take(&sw, t, &tag) == EAGAIN, "ctl again: nothing sent twice");
 	tally_check(net_trunk_del(&tr, 1) == 0 &&
 	    net_tags_are(tr.sent, BIT(5)) &&
@@ -235,6 +240,47 @@ test_ctl_owed_del(void)
 	(void)close(ports[0]);
 	(void)close(ports[4]);
 	(void)close(c1);
+	(void)close(c5);
+	net_switch_close(&sw);
+	(void)close(t);
+	(void)close(m);
+}
+
+/* A port sent at another rate: a RATE, no fd; the switch takes it. */
+static void
+test_ctl_owed_rate(void)
+{
+	struct net_switch	sw;
+	struct net_trunk	tr;
+	struct net_switch_ctl	r;
+	uint64_t		rate[NET_SWITCH_PORTS];
+	int			ports[NET_SWITCH_PORTS], m, t, c5, fd = -1;
+	uint32_t		tag;
+
+	net_switch_init(&sw);
+	net_trunk_init(&tr);
+	noports(ports);
+	memcpy(rate, gig, sizeof(rate));
+	pair(&m, &t);
+	c5 = port(ports, 5);
+	net_trunk_started(&tr, 100, m, T0);
+	rate[4] = 312500000;	/* 2.5 Gbit/s */
+	tally_check(net_trunk_ctl_owed(&tr, ports, rate, none, T0) == 0 &&
+	    take(&sw, t, &tag) == 0 && tag == 5 &&
+	    sw.port[sw.bytag[5] - 1].rate == 312500000 &&
+	    sw.port[sw.bytag[5] - 1].burst == NET_SWITCH_BURST(312500000),
+	    "ctl: a port's ADD at its own rate, the burst 16 ms of it");
+	rate[4] = NET_SWITCH_PORT_RATE;
+	tally_check(net_trunk_ctl_owed(&tr, ports, rate, none, T0) == 0 &&
+	    net_rec_recv(t, &r, sizeof(r), &fd) == 0 && fd == -1 &&
+	    r.op == NET_SWITCH_CTL_RATE && r.tag == 5 &&
+	    r.rate == NET_SWITCH_PORT_RATE &&
+	    r.burst == NET_SWITCH_BURST(NET_SWITCH_PORT_RATE) &&
+	    tr.rate[4] == NET_SWITCH_PORT_RATE,
+	    "ctl: its rate changed: a RATE with no fd, the book says so");
+	tally_check(net_trunk_ctl_owed(&tr, ports, rate, none, T0) == 0 &&
+	    take(&sw, t, &tag) == EAGAIN, "ctl again: the RATE not sent twice");
+	(void)close(ports[4]);
 	(void)close(c5);
 	net_switch_close(&sw);
 	(void)close(t);
@@ -258,14 +304,14 @@ test_wait_stall(void)
 	for (i = 1; i <= NET_SWITCH_PORTS; i++)
 		cl[i - 1] = port(ports, (uint32_t)i);
 	net_trunk_started(&tr, 100, m, T0);
-	tally_check(net_trunk_ctl_owed(&tr, ports, none, T0) == 0 &&
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none, T0) == 0 &&
 	    !net_tags_are(tr.sent, 0) && !net_tags_all(tr.sent) &&
 	    net_trunk_wants_write(&tr),
 	    "ctl: a full end: some ADDs went, the rest wait for room");
-	tally_check(net_trunk_ctl_owed(&tr, ports, none,
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none,
 	    T0 + NET_TRUNK_STALL_MS) == 0,
 	    "ctl: waiting NET_TRUNK_STALL_MS is not a stall yet");
-	tally_check(net_trunk_ctl_owed(&tr, ports, none,
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none,
 	    T0 + NET_TRUNK_STALL_MS + 1) == -1,
 	    "ctl: waiting past it is: kill the trunk");
 	/*
@@ -274,17 +320,17 @@ test_wait_stall(void)
 	 * first wait the next owed send still goes on.
 	 */
 	n = take(&sw, t, &tag) == 0;
-	tally_check(net_trunk_ctl_owed(&tr, ports, none,
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none,
 	    T0 + NET_TRUNK_STALL_MS + 1) == 0,
 	    "ctl: an ADD taken restarts the stall clock (slow is not stuck)");
-	tally_check(net_trunk_ctl_owed(&tr, ports, none,
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none,
 	    T0 + 2 * NET_TRUNK_STALL_MS + 2) == -1,
 	    "ctl: and it runs again: none taken since, a stall");
 	/* The trunk reads; each call sends what the room takes. */
 	for (i = 0; i < 100 && net_trunk_wants_write(&tr); i++) {
 		for (; take(&sw, t, &tag) == 0; n++)
 			continue;
-		(void)net_trunk_ctl_owed(&tr, ports, none,
+		(void)net_trunk_ctl_owed(&tr, ports, gig, none,
 		    T0 + 2 * NET_TRUNK_STALL_MS + 3);
 	}
 	for (; take(&sw, t, &tag) == 0; n++)
@@ -321,15 +367,15 @@ test_gone_killed(void)
 	pair(&m, &t);
 	c1 = port(ports, 1);
 	net_trunk_started(&tr, 100, m, T0);
-	(void)net_trunk_ctl_owed(&tr, ports, none, T0);
+	(void)net_trunk_ctl_owed(&tr, ports, gig, none, T0);
 	(void)close(t);
 	c2 = port(ports, 2);
-	tally_check(net_trunk_ctl_owed(&tr, ports, none, T0) == -1,
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none, T0) == -1,
 	    "ctl: the trunk is gone (EPIPE): kill it");
 	tally_check(net_trunk_del(&tr, 1) == -1 && net_tags_are(tr.sent, 0),
 	    "del to a gone trunk fails: kill it; the port is off the book");
 	net_trunk_killed(&tr, 1);
-	tally_check(net_trunk_ctl_owed(&tr, ports, none, T0) == 0 &&
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none, T0) == 0 &&
 	    net_tags_are(tr.sent, 0) &&
 	    !net_trunk_wants_write(&tr),
 	    "killed: nothing is sent until the reap");
@@ -848,7 +894,7 @@ test_chan_ports(void)
 	net_switch_init(&sw);
 	noports(ports);
 	cl = port(ports, 2);
-	tally_check(net_trunk_ctl_owed(&tr, ports, none, T0) == 0 &&
+	tally_check(net_trunk_ctl_owed(&tr, ports, gig, none, T0) == 0 &&
 	    take(&sw, t, &tag) == 0,
 	    "ports: the trunk took tag 2's control ADD");
 	(void)got(&tr, MON_SYNC_READY, 1, 0);
@@ -911,7 +957,7 @@ test_chan_ports(void)
 	ports[1] = -1;
 	(void)close(cl);
 	cl = port(ports, 3);
-	(void)net_trunk_ctl_owed(&tr, ports, none, T0);
+	(void)net_trunk_ctl_owed(&tr, ports, gig, none, T0);
 	(void)take(&sw, t, &tag);
 	(void)net_trunk_chan_owed(&tr, ports, reaches);
 	(void)chan_rec(c, &fd);
@@ -920,7 +966,7 @@ test_chan_ports(void)
 	ports[2] = -1;
 	(void)close(cl);
 	cl = port(ports, 4);
-	(void)net_trunk_ctl_owed(&tr, ports, none, T0);
+	(void)net_trunk_ctl_owed(&tr, ports, gig, none, T0);
 	(void)take(&sw, t, &tag);
 	(void)net_trunk_chan_owed(&tr, ports, reaches);
 	tally_check(chan_rec(c, &fd).op == MON_SYNC_DEL &&
@@ -959,7 +1005,7 @@ test_chan_full(void)
 	(void)setsockopt(ch, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
 	for (i = 0; i < 100 && !net_tags_all(tr.sent);
 	    i++) {
-		(void)net_trunk_ctl_owed(&tr, ports, none, T0);
+		(void)net_trunk_ctl_owed(&tr, ports, gig, none, T0);
 		while (take(&sw, t, &tag) == 0)
 			continue;
 	}
@@ -1035,7 +1081,7 @@ test_chan_recs(void)
 	    net_tags_are(tr.chan_sent, 0) &&
 	    chan_rec(c, &fd).op == 0,
 	    "recs: a live port the switch has not taken: not on the channel");
-	(void)net_trunk_ctl_owed(&tr, ports, none, T0);
+	(void)net_trunk_ctl_owed(&tr, ports, gig, none, T0);
 	(void)take(&sw, t, &tag);
 	(void)net_trunk_chan_owed(&tr, ports, reaches);
 	(void)chan_rec(c, &fd);
@@ -1086,7 +1132,7 @@ test_nobufs(void)
 		tr.ready = 1;
 		if (fail_call(SYS_sendmsg, ENOBUFS) != 0)
 			exit(3);
-		if (net_trunk_ctl_owed(&tr, ports, none, T0) != 0 ||
+		if (net_trunk_ctl_owed(&tr, ports, gig, none, T0) != 0 ||
 		    !net_tags_are(tr.sent, 0) ||
 		    !net_trunk_wants_write(&tr))
 			exit(1);
@@ -1156,12 +1202,13 @@ test_guards(void)
 int
 main(void)
 {
-	tally_plan(105);
+	tally_plan(108);
 
 	fprintf(stderr, "=== net_trunk ===\n");
 	test_start();
 	test_ctl_owed_del();
 	test_ctl_owed_tap();
+	test_ctl_owed_rate();
 	test_ctl_owed_late();
 	test_wait_stall();
 	test_gone_killed();

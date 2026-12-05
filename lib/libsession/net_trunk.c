@@ -195,24 +195,32 @@ net_trunk_start_failed(struct net_trunk *t, uint64_t now)
 
 int
 net_trunk_ctl_owed(struct net_trunk *t, const int *ports,
-    const uint8_t *taps, uint64_t now)
+    const uint64_t *rate, const uint8_t *taps, uint64_t now)
 {
 	struct net_switch_ctl	r;
 	uint32_t		tag;
+	int			sent;
 
 	if (t->pid == -1 || t->killed)
 		return (0);
 	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++) {
-		if (ports[tag - 1] < 0 || isset(t->sent, tag - 1))
+		sent = isset(t->sent, tag - 1) != 0;
+		if (ports[tag - 1] < 0 ||
+		    (sent && t->rate[tag - 1] == rate[tag - 1]))
 			continue;
 		memset(&r, 0, sizeof(r));
-		r.op = isset(taps, tag - 1) ? NET_SWITCH_CTL_ADD_TAP :
-		    NET_SWITCH_CTL_ADD;
+		if (sent)
+			r.op = NET_SWITCH_CTL_RATE;
+		else
+			r.op = isset(taps, tag - 1) ? NET_SWITCH_CTL_ADD_TAP :
+			    NET_SWITCH_CTL_ADD;
 		r.tag = tag;
-		r.rate = NET_SWITCH_PORT_RATE;
-		r.burst = NET_SWITCH_PORT_BURST;
-		if (net_switch_ctl_send(t->ctl, &r, ports[tag - 1]) == 0) {
+		r.rate = rate[tag - 1];
+		r.burst = NET_SWITCH_BURST(r.rate);
+		if (net_switch_ctl_send(t->ctl, &r, sent ? -1 :
+		    ports[tag - 1]) == 0) {
 			setbit(t->sent, tag - 1);
+			t->rate[tag - 1] = r.rate;
 			t->pend_ms = 0;		/* it takes: no stall */
 			continue;
 		}

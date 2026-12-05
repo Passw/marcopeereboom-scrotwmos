@@ -184,11 +184,12 @@
 #define NET_SWITCH_CHARGE_MIN	64	/* bytes any frame costs, dropped too */
 #define NET_SWITCH_RATE_MAX	(1ULL << 32)	/* bytes: a rate, a burst */
 /*
- * What the monitor gives every client port (its ADD): a gigabit, and a
- * burst of 16 ms of it -- over the 2 ms of rate port_add asks of one.
+ * What the monitor gives a client port (its ADD): a gigabit, dev.vm's its
+ * adapter's speed; at any rate a burst of 16 ms of it -- over the 2 ms
+ * of rate port_add asks of one.
  */
 #define NET_SWITCH_PORT_RATE	125000000ULL	/* bytes a second */
-#define NET_SWITCH_PORT_BURST	2000000ULL	/* bytes */
+#define NET_SWITCH_BURST(rate)	((rate) / 1000 * 16)	/* bytes */
 
 /* Counters, per port.  "up" is port to trunk, "down" trunk to port. */
 struct net_switch_stats {
@@ -326,6 +327,13 @@ int	net_switch_port_add(struct net_switch *sw, int fd, uint16_t tag,
 int	net_switch_tap_add(struct net_switch *sw, int fd, uint16_t tag,
 	    uint64_t rate, uint64_t burst, uint64_t now);
 
+/*
+ * The port for tag limited to rate and burst from now, its tokens kept
+ * up to burst.  -1 with errno EINVAL as port_add's, ENOENT if none.
+ */
+int	net_switch_port_rate(struct net_switch *sw, uint16_t tag,
+	    uint64_t rate, uint64_t burst, uint64_t now);
+
 /* Close and forget the port for tag.  -1 with errno ENOENT if none. */
 int	net_switch_port_del(struct net_switch *sw, uint16_t tag);
 
@@ -337,13 +345,14 @@ void	net_switch_close(struct net_switch *sw);
 /* 3 and 4 are not used. */
 /* A container's tap: an ADD, its fd a tap's. */
 #define NET_SWITCH_CTL_ADD_TAP	5
+#define NET_SWITCH_CTL_RATE	6	/* no fd; a port's new rate, burst */
 
 /* One control record; host byte order, both ends one release. */
 struct net_switch_ctl {
 	uint32_t	op;
 	uint32_t	tag;		/* checked in 32 bits, then narrowed */
-	uint64_t	rate;		/* ADD: bytes a second; else 0 */
-	uint64_t	burst;		/* ADD: bytes; else 0 */
+	uint64_t	rate;		/* ADD, RATE: bytes a second; else 0 */
+	uint64_t	burst;		/* ADD, RATE: bytes; else 0 */
 };
 _Static_assert(sizeof(struct net_switch_ctl) == 24 &&
     offsetof(struct net_switch_ctl, op) == 0 &&
@@ -379,12 +388,13 @@ int	net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd);
 /*
  * The trunk's receiver: take one record from ctl and apply it -- one a
  * call, so the caller's lock is held for one; poll is level-triggered
- * and brings the next.  0 when a port was added or deleted; else -1.
+ * and brings the next.  0 when a port was added, deleted or its rate
+ * set; else -1.
  * -1 with errno:
  *   EAGAIN		none waiting.
  *   EINVAL, EEXIST,
- *   ENOSPC, ENOENT	the switch refused the port (port_add, port_del);
- *			its fd is closed.  *tag names it.  Go on.
+ *   ENOSPC, ENOENT	the switch refused the port (port_add, port_rate,
+ *			port_del); its fd is closed.  *tag names it.  Go on.
  *   EPROTO		the ends disagree: a length not the record's (an
  *			empty record among them), a truncated control
  *			message (a descriptor the kernel could not install,

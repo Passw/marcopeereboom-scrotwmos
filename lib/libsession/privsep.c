@@ -288,13 +288,17 @@ static struct monitor_port	monitor_backup = { .fd = -1 };
  * virtio-net keeps its peer.  The gate: the owner's consent, read as the
  * monitor starts, and the compositor's word of the one device dev.vm has
  * let in, kept as its identity (DEVVM_UPLINK): the consent's adapter.
+ * Its rate the adapter's speed as dev.vm says it, at most
+ * DEVVM_UPLINK_MBPS (monitor_uplink_rate).
  */
+#define DEVVM_UPLINK_MBPS	10000
 static int			monitor_uplink_end = -1;
 static struct monitor_port	monitor_uplink = { .fd = -1 };
 static struct monitor_uplink_rec monitor_uplink_rec;
 static int			monitor_uplink_consent;
 static int			monitor_uplink_let;
 static uint8_t			monitor_uplink_let_id[MONITOR_UPLINK_ID];
+static uint32_t			monitor_uplink_mbps;	/* 0 unknown */
 static void	monitor_uplink_gate(void);
 /*
  * The sessions, a bit by their slot, whose sources the screen's last
@@ -7608,6 +7612,7 @@ monitor_devvm_gone(int status)
 		(void)close(monitor_uplink_end);
 	monitor_uplink_end = -1;
 	monitor_uplink_let = 0;
+	monitor_uplink_mbps = 0;
 	monitor_uplink_gate();
 	(void)session_cleanup(DEVVM_NAME);
 }
@@ -7642,6 +7647,19 @@ monitor_uplink_gate(void)
 		    "not the one device let in");
 		monitor_port_release(&monitor_uplink, NET_TAG_UPLINK);
 	}
+}
+
+/*
+ * dev.vm's port's rate in bytes a second: its adapter's speed, at most
+ * DEVVM_UPLINK_MBPS; a port's gigabit while unknown.
+ */
+static uint64_t
+monitor_uplink_rate(void)
+{
+	if (monitor_uplink_mbps == 0)
+		return (NET_SWITCH_PORT_RATE);
+	return ((uint64_t)(monitor_uplink_mbps < DEVVM_UPLINK_MBPS ?
+	    monitor_uplink_mbps : DEVVM_UPLINK_MBPS) * 1000000 / 8);
 }
 
 /*
@@ -7719,13 +7737,23 @@ handle_devvm_uplink(int ctl_fd)
 	}
 	b.pass[sizeof(b.pass) - 1] = '\0';
 	if (b.mode < HELPER_UPLINK_LET_IN || b.mode > HELPER_UPLINK_REVOKE ||
-	    b.consent != 0 || b.open != 0)
+	    b.consent != 0 || b.open != 0 || b.zero != 0 ||
+	    b.mbps > BUS_DEV_LINK_MBPS ||
+	    (b.mode != HELPER_UPLINK_LET_IN && b.mbps != 0))
 		why = "a request the compositor does not make";
 	else if (b.mode == HELPER_UPLINK_LET_IN) {
 		monitor_uplink_let = monitor_devvm_pid != -1 && b.n == 1 &&
 		    bus_msg_validate_dev_usb(&b.dev) == 0;
 		if (monitor_uplink_let)
 			monitor_uplink_id(&b.dev, monitor_uplink_let_id);
+		else
+			b.mbps = 0;
+		if (b.mbps != monitor_uplink_mbps) {
+			monitor_uplink_mbps = b.mbps;
+			warnx("dev.vm: its uplink's rate %llu Mbit/s%s",
+			    (unsigned long long)(monitor_uplink_rate() * 8 /
+			    1000000), b.mbps == 0 ? ", its speed unknown" : "");
+		}
 	} else if (b.mode == HELPER_UPLINK_CONSENT)
 		why = monitor_uplink_give(&b.dev, b.pass);
 	else if (b.mode == HELPER_UPLINK_REVOKE)
@@ -10217,6 +10245,7 @@ monitor_trunk_tick(void)
 	pid_t			pid;
 	int			ports[NET_SWITCH_PORTS];
 	int			reach[NET_SWITCH_PORTS];
+	uint64_t		rate[NET_SWITCH_PORTS];
 	int			i, ctl, live = 0;
 	int			startable;
 	uint8_t			taps[NET_SWITCH_TAG_BYTES] = { 0 };
@@ -10324,7 +10353,10 @@ monitor_trunk_tick(void)
 			monitor_trunk_capped();
 		}
 	}
-	if (net_trunk_ctl_owed(&monitor_trunk, ports, taps, now) != 0)
+	for (i = 0; i < NET_SWITCH_PORTS; i++)
+		rate[i] = NET_SWITCH_PORT_RATE;
+	rate[NET_TAG_UPLINK - 1] = monitor_uplink_rate();
+	if (net_trunk_ctl_owed(&monitor_trunk, ports, rate, taps, now) != 0)
 		monitor_trunk_kill("stopped taking ports");
 	if (net_trunk_chan_owed(&monitor_trunk, ports, reach) != 0)
 		monitor_trunk_kill("could not be sent its ports on the sync "

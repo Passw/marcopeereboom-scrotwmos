@@ -3073,13 +3073,14 @@ static struct {
 	/* Its adapter as it last said (DEV_LINK), zeros for none. */
 	struct bus_dev_link	 link;
 	/*
-	 * Its uplink, the monitor's (DEVVM_UPLINK): the devices let in as
-	 * last told it, SIZE_MAX to tell again; whether it answered; and the
-	 * consent's adapter's ids from its last answer, "" for none
-	 * (devvm_uplink_heard).
+	 * Its uplink, the monitor's (DEVVM_UPLINK): the devices let in and
+	 * the adapter's speed as last told it, told_n SIZE_MAX to tell
+	 * again; whether it answered; and the consent's adapter's ids from
+	 * its last answer, "" for none (devvm_uplink_heard).
 	 */
 	size_t			 told_n;
 	struct bus_dev_usb	 told;
+	uint32_t		 told_mbps;
 	bool			 known;
 	char			 up_vendor[BUS_DEV_ATTR];
 	char			 up_product[BUS_DEV_ATTR];
@@ -3290,11 +3291,11 @@ devvm_check_done(int rc, const char *err, void *arg)
 }
 
 /*
- * The monitor told which of dev.vm's devices are let in (DEVVM_UPLINK
- * LET_IN), its uplink's gate, each time that changes and after each
- * grant: one out at most, the last state sent once it answers.  Not
- * answered, it is told again at the next change, and dev.vm's input is
- * dropped till then.
+ * The monitor told which of dev.vm's devices are let in and its adapter's
+ * speed (DEVVM_UPLINK LET_IN), its uplink's gate and its port's rate,
+ * each time that changes and after each grant: one out at most, the last
+ * state sent once it answers.  Not answered, it is told again at the next
+ * change, and dev.vm's input is dropped till then.
  */
 static struct helper_devvm_uplink	devvm_up;	/* the LET_IN out's */
 static void	devvm_report_done(int, const char *, void *);
@@ -3307,14 +3308,17 @@ devvm_report(void)
 
 	n = devvm_let_in(&devvm.usbs, &one);
 	if (privsep_async_pending(devvm_report_done) || (n == devvm.told_n &&
-	    memcmp(&one, &devvm.told, sizeof(one)) == 0))
+	    memcmp(&one, &devvm.told, sizeof(one)) == 0 &&
+	    devvm.link.mbps == devvm.told_mbps))
 		return;
 	devvm.told_n = n;
 	devvm.told = one;
+	devvm.told_mbps = devvm.link.mbps;
 	memset(&devvm_up, 0, sizeof(devvm_up));
 	devvm_up.mode = HELPER_UPLINK_LET_IN;
 	devvm_up.n = (uint32_t)(n > UINT32_MAX ? UINT32_MAX : n);
 	devvm_up.dev = one;
+	devvm_up.mbps = devvm.told_mbps;
 	privsep_async_devvm_uplink(&devvm_up, NULL, devvm_report_done, NULL);
 }
 
@@ -3499,12 +3503,13 @@ devvm_msg(void *arg, struct bus_msg *msg)
 		devvm.heard = true;
 		return (devvm_input(msg, &devvm.mo, &devvm_input_ops, NULL));
 	}
-	/* Its adapter: kept, and passed on to the net VM. */
+	/* Its adapter: kept, to the net VM, its speed to the monitor. */
 	if (msg->hdr.type == BUS_MSG_DEV_LINK) {
 		if (bus_msg_validate_dev_link(&msg->u.dev_link) != 0)
 			return (-1);
 		devvm.link = msg->u.dev_link;
 		devvm_link_tell();
+		devvm_report();
 		return (0);
 	}
 	if ((rv = devvm_take(&devvm.usbs, msg, line, sizeof(line))) < 0)

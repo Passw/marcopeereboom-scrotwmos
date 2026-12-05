@@ -82,6 +82,8 @@ struct net_trunk {
 	/* Bit arrays, bit tag - 1 (setbit). */
 	uint8_t		sent[NET_SWITCH_TAG_BYTES];	/* the trunk took its
 							 * ADD */
+	uint64_t	rate[NET_SWITCH_PORTS];	/* each sent port's, its last
+						 * ADD's or RATE's */
 	uint8_t		chan_sent[NET_SWITCH_TAG_BYTES]; /* its ADD went on
 							  * the channel */
 	uint8_t		dropping[NET_SWITCH_TAG_BYTES];	/* its DEL owed or
@@ -168,16 +170,18 @@ int	net_trunk_chan_owed(struct net_trunk *t, const int *ports,
 	    const int *reach);
 
 /*
- * Send an ADD for every live port the trunk was not sent: ports[tag - 1]
- * is the port's switch end, or -1; a tag whose bit is in taps (a bit
- * array, bit tag - 1) is a container's tap, its ADD an ADD_TAP.  0 when
- * all went or one waits for room (net_trunk_wants_write); -1 when the
- * trunk must be killed: gone, a send that failed otherwise, or none taken
- * for NET_TRUNK_STALL_MS while one waits -- a trunk that takes them
- * slowly is not stalled.
+ * Send an ADD for every live port the trunk was not sent, and a RATE for
+ * one sent at another rate: ports[tag - 1] is the port's switch end, or
+ * -1, rate[tag - 1] its rate (its burst NET_SWITCH_BURST's); a tag whose
+ * bit is in taps (a bit array, bit tag - 1) is a container's tap, its
+ * ADD an ADD_TAP.  0 when all went or one waits for room
+ * (net_trunk_wants_write); -1 when the trunk must be killed: gone, a send
+ * that failed otherwise, or none taken for NET_TRUNK_STALL_MS while one
+ * waits -- a trunk that takes them slowly is not stalled.
  */
 int	net_trunk_ctl_owed(struct net_trunk *t, const int *ports,
-	    const uint8_t *taps, uint64_t now);
+	    const uint64_t *rate, const uint8_t *taps, uint64_t now);
+
 
 /*
  * The port for tag is released: a DEL if the trunk was sent its ADD.  0

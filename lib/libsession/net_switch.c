@@ -317,6 +317,29 @@ net_switch_tap_add(struct net_switch *sw, int fd, uint16_t tag,
 }
 
 int
+net_switch_port_rate(struct net_switch *sw, uint16_t tag, uint64_t rate,
+    uint64_t burst, uint64_t now)
+{
+	struct net_switch_port	*p;
+
+	if (!port_args_ok(tag, rate, burst)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	if (sw->bytag[tag] == 0) {
+		errno = ENOENT;
+		return (-1);
+	}
+	p = &sw->port[sw->bytag[tag] - 1];
+	refill(p, now);		/* the time before, at the old rate */
+	p->rate = rate;
+	p->burst = burst;
+	if (p->tokens > (int64_t)burst)
+		p->tokens = (int64_t)burst;
+	return (0);
+}
+
+int
 net_switch_port_del(struct net_switch *sw, uint16_t tag)
 {
 	struct net_switch_port	*p;
@@ -396,6 +419,8 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
 		bad = fd == -1;
 	else if (!bad && rec.op == NET_SWITCH_CTL_DEL)
 		bad = fd != -1 || rec.rate != 0 || rec.burst != 0;
+	else if (!bad && rec.op == NET_SWITCH_CTL_RATE)
+		bad = fd != -1;
 	else
 		bad = 1;
 	if (bad) {
@@ -406,6 +431,9 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
 	}
 	if (rec.op == NET_SWITCH_CTL_DEL)
 		return (net_switch_port_del(sw, (uint16_t)rec.tag));
+	if (rec.op == NET_SWITCH_CTL_RATE)
+		return (net_switch_port_rate(sw, (uint16_t)rec.tag, rec.rate,
+		    rec.burst, now));
 	if (rec.op == NET_SWITCH_CTL_ADD_TAP)
 		rv = net_switch_tap_add(sw, fd, (uint16_t)rec.tag, rec.rate,
 		    rec.burst, now);
