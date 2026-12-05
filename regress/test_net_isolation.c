@@ -71,7 +71,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define PLAN		73
+#define PLAN		74
 #define LEG_VLAN	40		/* the vlan run's rows */
 
 #define RESOLVER	A4(192, 168, 0, 53)
@@ -239,16 +239,25 @@ ensure(const char *ports, const char *oif)
 	return (ensure_peer(ports, oif, 0));
 }
 
-/* What the client of plan index reaches (net_nat_reach), in R: 0, or -1. */
+/*
+ * What the client of plan index reaches (net_nat_reach), in R, a peer or
+ * not: 0, or -1.
+ */
 static int
-set_reach(uint32_t index, uint32_t r)
+set_reach_peer(uint32_t index, uint32_t r, int peer)
 {
 	int	rv = -1;
 
-	if (e2e_ns_enter(nw_r) == 0 && net_nat_reach(index, r) == 0)
+	if (e2e_ns_enter(nw_r) == 0 && net_nat_reach(index, r, peer) == 0)
 		rv = 0;
 	home();
 	return (rv);
+}
+
+static int
+set_reach(uint32_t index, uint32_t r)
+{
+	return (set_reach_peer(index, r, 0));
 }
 
 /* The lease's subnet net/mask (0: none), in R: 0, or -1. */
@@ -379,7 +388,8 @@ peer_rows(const char *m, const char *ports, const char *oif)
 {
 	int	a, b, c;
 
-	a = ensure_peer(ports, oif, 1);
+	a = ensure_peer(ports, oif, 1) | set_reach_peer(0, SESSION_REACH_GUEST,
+	    1) | set_reach_peer(1, SESSION_REACH_GUEST, 1);
 	b = reach(nw_a, ADDR_B);
 	c = reach(nw_b, ADDR_A);
 	if (!tally_check(a == 0 && b == 1 && c == 1, "%s: peers: a client "
@@ -389,11 +399,18 @@ peer_rows(const char *m, const char *ports, const char *oif)
 	    "%s: peers: the other sees the client's own address", m);
 	tally_check(reach(nw_a, GW_A) == 0 && reach(nw_a, GW_B) == 0,
 	    "%s: peers: the router is still out of reach", m);
-	a = set_reach(1, SESSION_REACH_LAN);
+	a = set_reach_peer(1, SESSION_REACH_LAN, 1);
 	b = reach(nw_b, ADDR_A);
-	c = set_reach(1, SESSION_REACH_GUEST);
+	c = set_reach_peer(1, SESSION_REACH_GUEST, 1);
 	tally_check(a == 0 && b == 1 && c == 0,
 	    "%s: peers: a lan client reaches a peer too", m);
+	a = set_reach(1, SESSION_REACH_GUEST);
+	b = reach(nw_a, ADDR_B);
+	c = reach(nw_b, ADDR_A);
+	if (!tally_check(a == 0 && b == 0 && c == 0, "%s: peers: one no peer "
+	    "(a disposable) reaches none, and none reaches it", m))
+		tally_detail("set %d, a to b %d, b to a %d", a, b, c);
+	(void)set_reach(0, SESSION_REACH_GUEST);
 	tally_check(ensure(ports, oif) == 0 && reach(nw_a, ADDR_B) == 0,
 	    "%s: peers off: a client cannot reach another again", m);
 }

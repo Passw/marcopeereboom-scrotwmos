@@ -105,6 +105,8 @@
 #define NAT_SET_LAN_ID	3
 #define NAT_SET_NOWAN	"nowan"		/* one that reaches nothing else */
 #define NAT_SET_NOWAN_ID 4
+#define NAT_SET_PEER	"peer"		/* one a peer reaches (byol_peers) */
+#define NAT_SET_PEER_ID	5
 #define NAT_CHAIN_NOWAN	"nowan"		/* net_nat_ensure: a nowan source */
 #define NAT_CHAIN_NOWANL "nowan-lease"	/* net_nat_lease: its lease's subnet */
 #define NAT_TYPE_NAT	"nat"
@@ -709,30 +711,6 @@ out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 	rule_end(b, exprs);
 }
 
-/*
- * A peer's accept (byol_peers: byol's clients reach one another): of
- * chain, out a port (the prefix ports), and in forward from a port to
- * the client block too.  In postrouting it keeps the masquerade off a
- * peer's flow, so a client sees its peer's own address.
- */
-static void
-peer_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
-    const char *ports)
-{
-	size_t	exprs = rule_begin(b, req, seq, chain);
-
-	if (strcmp(chain, NAT_CHAIN_FWD) == 0) {
-		match_if(b, NFT_META_IIFNAME, ports, (uint16_t)strlen(ports),
-		    NFT_CMP_EQ);
-		match_addr(b, 16, NET_TAP_BASE, NET_TAP_BLOCK_MASK,
-		    NFT_CMP_EQ);			/* ip daddr */
-	}
-	match_if(b, NFT_META_OIFNAME, ports, (uint16_t)strlen(ports),
-	    NFT_CMP_EQ);
-	expr_verdict(b, NF_ACCEPT, NULL);
-	rule_end(b, exprs);
-}
-
 /* A rule of from: from a port (the prefix iif; NULL, any), jump to. */
 static void
 jump_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *from,
@@ -972,6 +950,34 @@ nowan_jump_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif)
 }
 
 /*
+ * A peer's accept (byol_peers: byol's clients reach one another): of
+ * chain, out a port (the prefix ports), a source and a destination both
+ * in the set peer (net_nat_reach), and in forward from a port too.  In
+ * postrouting it keeps the masquerade off a peer's flow, so a client
+ * sees its peer's own address.
+ */
+static void
+peer_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *ports)
+{
+	size_t	exprs = rule_begin(b, req, seq, chain);
+
+	if (strcmp(chain, NAT_CHAIN_FWD) == 0)
+		match_if(b, NFT_META_IIFNAME, ports, (uint16_t)strlen(ports),
+		    NFT_CMP_EQ);
+	match_if(b, NFT_META_OIFNAME, ports, (uint16_t)strlen(ports),
+	    NFT_CMP_EQ);
+	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, 12,
+	    4);						/* ip saddr */
+	expr_lookup(b, NAT_SET_PEER, NAT_SET_PEER_ID, 0);
+	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, 16,
+	    4);						/* ip daddr */
+	expr_lookup(b, NAT_SET_PEER, NAT_SET_PEER_ID, 0);
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+}
+
+/*
  * An accept of chain (nowan, nowan-lease): to dnet/dmask (host order),
  * and out oif, its whole name, when oif is not NULL: a lease's subnet is
  * the LAN out its own link alone, never the internet out another.
@@ -1158,6 +1164,7 @@ net_nat_ensure(const char *ports, const char *oif, int peer)
 	nat_set(&b, req, seq++, NAT_SET_CAP, NAT_SET_CAP_ID, NFT_SET_EVAL);
 	nat_set(&b, req, seq++, NAT_SET_LAN, NAT_SET_LAN_ID, 0);
 	nat_set(&b, req, seq++, NAT_SET_NOWAN, NAT_SET_NOWAN_ID, 0);
+	nat_set(&b, req, seq++, NAT_SET_PEER, NAT_SET_PEER_ID, 0);
 
 	/*
 	 * The lease's chains, made here and never flushed here, so a launch
@@ -1292,13 +1299,13 @@ net_nat_ensure(const char *ports, const char *oif, int peer)
 	}
 
 	/*
-	 * The acked messages: the table, nine chains, five flushes, four
+	 * The acked messages: the table, nine chains, five flushes, five
 	 * sets, eighteen rules and two each range of lan_ranges; with IPv6,
 	 * the ip6 table, its forward chain, its flush and its two drops;
 	 * with an uplink, ntp-out, its flush and its drop; with peer, its
 	 * two accepts -- an NLMSG_ERROR each to collect.
 	 */
-	return (nat_commit(&b, seq, 37 + 2 * (int)LAN_RANGES + (ip6 ? 5 : 0) +
+	return (nat_commit(&b, seq, 38 + 2 * (int)LAN_RANGES + (ip6 ? 5 : 0) +
 	    (oif != NULL ? 3 : 0) + (peer ? 2 : 0)));
 }
 
@@ -1472,13 +1479,13 @@ net_nat_lease(const char *ports, const char *oif, uint32_t net,
 }
 
 int
-net_nat_reach(uint32_t index, uint32_t reach)
+net_nat_reach(uint32_t index, uint32_t reach, int peer)
 {
 	struct net_tap	nt;
 	struct nlbuf	b;
 	uint32_t	seq = 1;
 	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
-	int		want = 2;	/* the two destroys */
+	int		want = 3;	/* the three destroys */
 
 	if (net_tap_plan(index, &nt) != 0 || reach < SESSION_REACH_GUEST ||
 	    reach > SESSION_REACH_FULL) {
@@ -1490,6 +1497,13 @@ net_nat_reach(uint32_t index, uint32_t reach)
 	    nt.guest_addr);
 	nat_elem(&b, req, seq++, NFT_MSG_DESTROYSETELEM, NAT_SET_NOWAN,
 	    nt.guest_addr);
+	nat_elem(&b, req, seq++, NFT_MSG_DESTROYSETELEM, NAT_SET_PEER,
+	    nt.guest_addr);
+	if (peer) {
+		nat_elem(&b, req, seq++, NFT_MSG_NEWSETELEM, NAT_SET_PEER,
+		    nt.guest_addr);
+		want++;
+	}
 	if (reach != SESSION_REACH_GUEST) {
 		nat_elem(&b, req, seq++, NFT_MSG_NEWSETELEM, NAT_SET_LAN,
 		    nt.guest_addr);

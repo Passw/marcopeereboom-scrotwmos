@@ -2059,7 +2059,7 @@ reach_said(uint32_t tag, uint32_t reach)
 {
 	char	line[64];
 
-	if (net_nat_reach(tag, reach) != 0)
+	if (net_nat_reach(tag, reach, 0) != 0)
 		return (-1);
 	(void)snprintf(line, sizeof(line), "net: tag %u: reaches %s\n", tag,
 	    session_reach_name((int)reach));

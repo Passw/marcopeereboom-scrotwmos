@@ -208,7 +208,7 @@ struct seen {
 	uint64_t	rate, unit;	/* the rate's limit */
 	uint32_t	burst, rate_flags, rate_type;
 	uint32_t	mask[SEEN_RULES + 1];	/* a bitwise's mask, as sent */
-	int		lookup[SEEN_RULES + 1];	/* 1 "lan", 2 "nowan" */
+	int		lookup[SEEN_RULES + 1];	/* 1 lan, 2 nowan, 3 peer */
 	uint32_t	lookup_flags[SEEN_RULES + 1];
 };
 
@@ -312,7 +312,7 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 	    NFTA_LOOKUP_SET)) != NULL) {
 		s->lookup[rule] = strcmp((const char *)NLA_DATA(v), "lan") ==
 		    0 ? 1 : strcmp((const char *)NLA_DATA(v), "nowan") == 0 ?
-		    2 : -1;
+		    2 : strcmp((const char *)NLA_DATA(v), "peer") == 0 ? 3 : -1;
 		s->lookup_flags[rule] = nla_be32(data, NFTA_LOOKUP_FLAGS);
 	}
 	if (rule <= SEEN_RULES && strcmp(name, "fib") == 0) {
@@ -1037,12 +1037,23 @@ test_lease(void)
 
 		f = rule_count("forward");
 		po = rule_count("postrouting");
+		struct seen	ps;
+		int		k, peers = 0;
+
 		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL, 1) == 0 &&
 		    rule_count("forward") == f + 1 &&
 		    rule_count("postrouting") == po + 1 &&
 		    rule_count("masq") == 1,
 		    "peer: byol_peers' ensure: an accept in forward and in "
 		    "postrouting, masq kept");
+		memset(&ps, 0, sizeof(ps));
+		(void)rule_walk("postrouting", &ps);
+		for (k = 1; k <= SEEN_RULES; k++)
+			peers += ps.lookup[k] == 3 &&
+			    ps.verdict[k] == NF_ACCEPT;
+		tally_check(peers == 1,
+		    "peer: its accept only of a client in the set peer, to "
+		    "one in it (a disposable is in none)");
 		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL, 0) == 0 &&
 		    rule_count("forward") == f &&
 		    rule_count("postrouting") == po,
@@ -1778,17 +1789,18 @@ main(void)
 	    s.verdict[6] == NF_DROP && rule_count("nowan-lease") == 0,
 	    "ensure: nowan accepts the four LAN ranges, then jumps to "
 	    "nowan-lease, empty till net_nat_lease, and drops the rest");
-	tally_check(net_nat_reach(3, SESSION_REACH_LAN) == 0 &&
-	    net_nat_reach(3, SESSION_REACH_FULL) == 0 &&
-	    net_nat_reach(3, SESSION_REACH_GUEST) == 0 &&
-	    net_nat_reach(3, SESSION_REACH_GUEST) == 0,
-	    "reach: each set, again and again, commits (a guest's twice: "
-	    "out of a set it is not in)");
+	tally_check(net_nat_reach(3, SESSION_REACH_LAN, 0) == 0 &&
+	    net_nat_reach(3, SESSION_REACH_FULL, 1) == 0 &&
+	    net_nat_reach(3, SESSION_REACH_GUEST, 1) == 0 &&
+	    net_nat_reach(3, SESSION_REACH_GUEST, 0) == 0 &&
+	    net_nat_reach(3, SESSION_REACH_GUEST, 0) == 0,
+	    "reach: each set, peer or not, again and again, commits (a "
+	    "guest's twice: out of a set it is not in)");
 	errno = 0;
-	tally_check(net_nat_reach(3, SESSION_REACH_NONE) == -1 &&
+	tally_check(net_nat_reach(3, SESSION_REACH_NONE, 0) == -1 &&
 	    errno == EINVAL &&
-	    net_nat_reach(3, SESSION_REACH_FULL + 1) == -1 &&
-	    net_nat_reach(NET_TAP_MAX_INDEX, SESSION_REACH_LAN) == -1,
+	    net_nat_reach(3, SESSION_REACH_FULL + 1, 0) == -1 &&
+	    net_nat_reach(NET_TAP_MAX_INDEX, SESSION_REACH_LAN, 0) == -1,
 	    "reach: none, past full, an index past the plan: EINVAL");
 	memset(&s, 0, sizeof(s));
 	tally_check(rule_walk("source", &s) == 2 &&

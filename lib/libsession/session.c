@@ -3248,7 +3248,9 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    net_nat_ensure(NET_TAP_PREFIX, NULL, cfg->net_peer) != 0 ||
 		    (getpid() != 1 && net_nat_lease(NET_TAP_PREFIX, NULL, 0,
 		    0, 0, 0, NULL) != 0) || net_nat_reach(cfg->session_uid,
-		    (uint32_t)cfg->reach) != 0 || net_ip_forward(1) != 0) {
+		    (uint32_t)cfg->reach, cfg->net_peer &&
+		    cfg->sclass != SESSION_CLASS_DISPOSABLE) != 0 ||
+		    net_ip_forward(1) != 0) {
 			if (ct)
 				(void)net_veth_close(&nt);
 			else

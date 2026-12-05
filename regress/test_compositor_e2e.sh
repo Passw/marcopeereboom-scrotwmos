@@ -42,7 +42,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=160
+PLAN=161
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -612,6 +612,28 @@ else
 	echo "    exit=$_hrc"
 	sed 's/^/    /' "$CWORK/host.log" | tail -4
 	fail "session_*[host] was accepted, or failed for the wrong reason"
+fi
+
+# A disposable starts no disposable: one that lists session_disposable
+# itself is refused at the config's check, before any socket exists.
+printf 'bar_enabled\t= 0\nsession_default\t= host\nprogram[gv]\t= true\n%s\n' \
+    'session_class[d]	= disposable
+session_isolation[d]	= vm
+session_daemon[d]	= /bin/true
+session_program[d]	= gv
+session_disposable[d]	= d' > "$CWORK/disp.conf"
+timeout 30 env WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+    XDG_RUNTIME_DIR="$CWORK" "$SWM_WL" -f "$CWORK/disp.conf" \
+    > "$CWORK/disp.log" 2>&1 && _drc=0 || _drc=$?
+if [ "$_drc" -eq 122 ] &&
+    grep -q "session d: a disposable starts no disposable" \
+    "$CWORK/disp.log" &&
+    ! grep -q 'Running on Wayland display' "$CWORK/disp.log"; then
+	pass "a disposable that lists session_disposable refuses to start"
+else
+	echo "    exit=$_drc"
+	sed 's/^/    /' "$CWORK/disp.log" | tail -4
+	fail "a disposable that starts disposables was accepted"
 fi
 
 # No session_default: refused before it starts.  session_default is

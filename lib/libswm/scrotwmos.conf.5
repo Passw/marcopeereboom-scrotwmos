@@ -1628,6 +1628,8 @@ It ends with its session, and a second after its program ends and its
 last window closes, whichever comes last: a program that runs on with
 no window keeps it, to its
 .Ic session_timeout .
+A disposable lists no
+.Ic session_disposable .
 Turn SMT off in the firmware of a box that runs disposables: with it
 on, a disposable shares a core's threads with the other sessions.
 The compositor says so in its log when SMT is on.
@@ -1713,6 +1715,8 @@ session reads the files in the share.
 Set to 1, on byol, to let the sessions with a network that the host
 routes reach one another by their own addresses, in 100.64/10.
 They still do not reach the host.
+A disposable is never a peer: it reaches no other session, and none
+reaches it.
 A byol install writes it when its answer file has
 .Ic peers
 set to

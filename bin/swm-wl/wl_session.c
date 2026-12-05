@@ -4973,6 +4973,9 @@ session_check_shapes(struct swm_screen *s, struct swm_session *ss)
 		if (s->session_default == ss)
 			config_fatal("session %s: a disposable is no "
 			    "session_default", ss->name);
+		if (ss->nshapes != 0)
+			config_fatal("session %s: a disposable starts no "
+			    "disposable (session_disposable)", ss->name);
 		for (k = 0; k < SWM_WS_MAX; k++) {
 			struct swm_workspace	*ws = workspace_lookup(s, k);
 

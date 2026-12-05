@@ -131,17 +131,18 @@ int	net_nat_lease(const char *ports, const char *oif, uint32_t net,
 
 /*
  * What the client of index's plan (net_tap_plan: a port's tag, a dom0
- * tap's uid) reaches, in one transaction: its address taken out of both sets,
- * then put in lan for SESSION_REACH_LAN or _FULL, and in nowan for _LAN;
- * _GUEST in neither.  Before the port or the tap carries a packet: the net
- * VM's PID 1 at a port's ADD, dom0 at a nat VM's launch.  An address left in
- * a set by a client gone carries nothing -- the source chain drops a source
- * with no route back out its port -- and the next client of that index sets
- * it anew.  Needs net_nat_ensure first, and a kernel of 6.3 or later
- * (DESTROYSETELEM).  0, or -1 (errno EINVAL for an index or a reach out of
- * range).
+ * tap's uid) reaches, in one transaction: its address taken out of the
+ * sets, then put in lan for SESSION_REACH_LAN or _FULL, and in nowan for
+ * _LAN; _GUEST in neither; and with peer in peer, which net_nat_ensure's
+ * peer accepts between (a disposable is in none).  Before the port or
+ * the tap carries a packet: the net VM's PID 1 at a port's ADD, dom0 at a
+ * nat VM's launch.  An address left in a set by a client gone carries
+ * nothing -- the source chain drops a source with no route back out its
+ * port -- and the next client of that index sets it anew.  Needs
+ * net_nat_ensure first, and a kernel of 6.3 or later (DESTROYSETELEM).
+ * 0, or -1 (errno EINVAL for an index or a reach out of range).
  */
-int	net_nat_reach(uint32_t index, uint32_t reach);
+int	net_nat_reach(uint32_t index, uint32_t reach, int peer);
 
 struct net_dhcp;
 struct net_dhcp_lease;
