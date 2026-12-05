@@ -229,9 +229,10 @@ struct monitor_session {
 	uint64_t	gpu_term_at;
 	uint64_t	gpu_kill_at;
 	/*
-	 * Its cgroup outlived its end (session_cleanup): the root it is
-	 * under, NULL none.  The slot, and so its uid, held till the group
-	 * is gone (monitor_cgroups_again).
+	 * Its cgroup outlived its end (session_cleanup), or a run before's
+	 * (session_cgroups_left): the root it is under, NULL none.  The
+	 * slot, and so its uid, held till the group is gone
+	 * (monitor_cgroups_again).
 	 */
 	const char	*cg_stays;
 };
@@ -838,37 +839,69 @@ monitor_disp_uid(void)
 	return (0);
 }
 
+/* Slot i, free, made a new one's. */
+static struct monitor_session *
+monitor_slot_take(int i)
+{
+	/*
+	 * Belt and suspenders: every exit path already clears
+	 * have_dc/lock_fd/port, but zero the reused slot so a
+	 * future missed teardown can never present a stale live
+	 * dc (or a stale lock_fd or port) as a fresh session --
+	 * though a missed port close is then a leak.  A
+	 * vmm-gfx's output pipe whose hang-up was not read
+	 * yet is closed first.
+	 */
+	monitor_out_close(&msessions[i].out);
+	monitor_out_close(&msessions[i].gfx_out);
+	memset(&msessions[i], 0, sizeof(msessions[i]));
+	/* A new session in the slot: no screen end counted. */
+	mon_screen_forget(&monitor_screen, i);
+	clrbit(monitor_screen_in_scene.b, i);
+	msessions[i].lock_fd = -1;
+	msessions[i].port.fd = -1;
+	mon_gfx_init(&msessions[i].gfx);
+	mon_log_init(&msessions[i].out);
+	mon_log_init(&msessions[i].gfx_out);
+	return (&msessions[i]);
+}
+
 static struct monitor_session *
 monitor_alloc_session(void)
 {
 	int	i;
 
-	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (!monitor_slot_held(&msessions[i])) {
-			/*
-			 * Belt and suspenders: every exit path already clears
-			 * have_dc/lock_fd/port, but zero the reused slot so a
-			 * future missed teardown can never present a stale live
-			 * dc (or a stale lock_fd or port) as a fresh session --
-			 * though a missed port close is then a leak.  A
-			 * vmm-gfx's output pipe whose hang-up was not read
-			 * yet is closed first.
-			 */
-			monitor_out_close(&msessions[i].out);
-			monitor_out_close(&msessions[i].gfx_out);
-			memset(&msessions[i], 0, sizeof(msessions[i]));
-			/* A new session in the slot: no screen end counted. */
-			mon_screen_forget(&monitor_screen, i);
-			clrbit(monitor_screen_in_scene.b, i);
-			msessions[i].lock_fd = -1;
-			msessions[i].port.fd = -1;
-			mon_gfx_init(&msessions[i].gfx);
-			mon_log_init(&msessions[i].out);
-			mon_log_init(&msessions[i].gfx_out);
-			return (&msessions[i]);
-		}
-	}
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		if (!monitor_slot_held(&msessions[i]))
+			return (monitor_slot_take(i));
 	return (NULL);
+}
+
+/*
+ * A cgroup a run before left that stays (session_cgroups_left): held in
+ * a slot, by its name and the uid of a task in it, till it goes -- a
+ * vmm-gfx's in the slot whose vmm-gfx uid it is, so neither uid is
+ * given again while its tasks run.  No slot free: said.
+ */
+static void
+monitor_cgroup_stays(const char *root, const char *name, uid_t uid)
+{
+	struct monitor_session	*ms = NULL;
+	int			 i;
+
+	if (strcmp(root, SESSION_CGROUP_GFX_ROOT) == 0)
+		for (i = 0; i < MONITOR_MAX_SESSIONS && ms == NULL; i++)
+			if (SESSION_GFX_UID(i) == uid &&
+			    !monitor_slot_held(&msessions[i]))
+				ms = monitor_slot_take(i);
+	if (ms == NULL && (ms = monitor_alloc_session()) == NULL) {
+		warnx("monitor: %s/%s stays, and no slot holds it", root,
+		    name);
+		return;
+	}
+	(void)strlcpy(ms->name, name, sizeof(ms->name));
+	ms->uid = uid;
+	ms->cg_stays = root;
 }
 
 /*
@@ -11085,6 +11118,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		mon_log_init(&msessions[i].out);
 		mon_log_init(&msessions[i].gfx_out);
 	}
+	/*
+	 * What a run before left runs no more, and what stays holds its
+	 * slot: before any session, the slots as they start.
+	 */
+	(void)session_cgroups_left(monitor_cgroup_stays);
 	mon_log_init(&monitor_trunk_out);
 	/* The hand-off, on the box's held GPUs. */
 	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");

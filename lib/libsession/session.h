@@ -1383,6 +1383,18 @@ int	session_cleanup(const char *name);
  * no wait and nothing said.  0 gone, or -1.
  */
 int	session_cgroup_gone(const char *root, const char *name);
+/*
+ * Every session's, vmm-gfx's and gfx VM's cgroup a run before left -- a
+ * monitor that died, byol's -- its tasks killed, removed, each said:
+ * the monitor's, at its start, before any session.  Only when the
+ * cgroups are its own: SESSION_CGROUP_ROOT's SESSION_CGROUP_OWNER names
+ * no other monitor that runs; it names this one after.  One that stays
+ * is given to stays, with the uid of a task in it (0 none read), to be
+ * held till it goes.  The count found; -1 said.
+ */
+#define SESSION_CGROUP_OWNER	"trusted.scrotwm.monitor"
+int	session_cgroups_left(void (*stays)(const char *, const char *,
+	    uid_t));
 /* The same for the vmm-gfx of the VM name, under SESSION_CGROUP_GFX_ROOT. */
 int	session_gfx_cleanup(const char *name);
 /* The cgroup root a session of kind is under: the sessions', or vmm-gfx's. */

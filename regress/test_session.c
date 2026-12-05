@@ -5592,6 +5592,134 @@ test_validate_name_traversal(void)
 	PASS();
 }
 
+/* A process's start time, field 22 of its stat: 0 for none. */
+static unsigned long long
+test_proc_start(pid_t pid)
+{
+	char			 path[64], buf[1024], *p;
+	unsigned long long	 t = 0;
+	FILE			*f;
+	int			 i;
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+	if ((f = fopen(path, "re")) == NULL)
+		return (0);
+	if (fgets(buf, sizeof(buf), f) != NULL &&
+	    (p = strrchr(buf, ')')) != NULL) {
+		for (i = 2; i < 22 && p != NULL; i++)
+			p = strchr(p + 1, ' ');
+		if (p != NULL)
+			t = strtoull(p + 1, NULL, 10);
+	}
+	(void)fclose(f);
+	return (t);
+}
+
+/* session_cgroups_left's stays: counted. */
+static int	cg_stayed;
+
+static void
+cg_stays(const char *root, const char *name, uid_t uid)
+{
+	(void)root;
+	(void)name;
+	(void)uid;
+	cg_stayed++;
+}
+
+/* A task of its own in a new cgroup path, pausing: its pid, or -1. */
+static pid_t
+cg_task(const char *path)
+{
+	char	procs[SESSION_PATH_MAX + 16], pid_s[16];
+	FILE	*f;
+	pid_t	 pid;
+
+	if (mkdir(path, 0755) != 0)
+		return (-1);
+	if ((pid = fork()) == 0) {
+		for (;;)
+			(void)pause();
+	}
+	if (pid < 0)
+		return (-1);
+	(void)snprintf(procs, sizeof(procs), "%s/cgroup.procs", path);
+	(void)snprintf(pid_s, sizeof(pid_s), "%d", (int)pid);
+	if ((f = fopen(procs, "we")) == NULL || fputs(pid_s, f) == EOF ||
+	    fclose(f) != 0) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, NULL, 0);
+		return (-1);
+	}
+	return (pid);
+}
+
+/*
+ * What a run before left (session_cgroups_left): with another monitor
+ * named the owner and alive, nothing swept; with the owner gone, a
+ * session's cgroup with a task in it, the task killed and the group
+ * gone, this process named the owner after; one already gone,
+ * session_cgroup_gone's 0.  As root, and only in a runbox, its process
+ * in the box's sup (runbox.c): on a host it would end every session.
+ */
+static void
+test_cgroups_left(void)
+{
+	char	 path[SESSION_PATH_MAX], line[64], rec[64];
+	FILE	*f;
+	pid_t	 pid, other;
+	ssize_t	 n;
+	int	 status = 0, boxed = 0, swept;
+
+	TEST(cgroups_left);
+	if (geteuid() != 0)
+		SKIP("not root");
+	if ((f = fopen("/proc/self/cgroup", "re")) != NULL) {
+		boxed = fgets(line, sizeof(line), f) != NULL &&
+		    strcmp(line, "0::/sup\n") == 0;
+		(void)fclose(f);
+	}
+	if (!boxed) {
+		/* Not a box: noted, passed (FAIL_ON_SKIP runs it boxed). */
+		printf("(not in a runbox: not run) ");
+		PASS();
+	}
+	(void)snprintf(path, sizeof(path), "%s/left", SESSION_CGROUP_ROOT);
+	ASSERT(mkdir(SESSION_CGROUP_ROOT, 0755) == 0 || errno == EEXIST,
+	    "cgroups left: the sessions' root made");
+	ASSERT((pid = cg_task(path)) > 0, "cgroups left: a task in a group");
+
+	/* Another monitor, alive, the owner: its groups are its. */
+	if ((other = fork()) == 0) {
+		for (;;)
+			(void)pause();
+	}
+	(void)snprintf(rec, sizeof(rec), "%d %llu", (int)other,
+	    test_proc_start(other));
+	swept = setxattr(SESSION_CGROUP_ROOT, SESSION_CGROUP_OWNER, rec,
+	    strlen(rec), 0) == 0 && session_cgroups_left(cg_stays) == 0 &&
+	    access(path, F_OK) == 0 && kill(pid, 0) == 0;
+	(void)kill(other, SIGKILL);
+	(void)waitpid(other, NULL, 0);
+	ASSERT(swept, "cgroups left: another monitor's, alive: none swept");
+
+	/* That owner gone: the group swept, this one the owner. */
+	swept = session_cgroups_left(cg_stays);
+	ASSERT(swept >= 1 && cg_stayed == 0 && access(path, F_OK) == -1 &&
+	    errno == ENOENT && waitpid(pid, &status, 0) == pid &&
+	    WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+	    "cgroups left: its owner gone, its task killed, the group gone");
+	n = getxattr(SESSION_CGROUP_ROOT, SESSION_CGROUP_OWNER, rec,
+	    sizeof(rec) - 1);
+	rec[n > 0 ? n : 0] = '\0';
+	ASSERT(n > 0 && atoi(rec) == (int)getpid(),
+	    "cgroups left: this monitor named the owner after");
+	ASSERT(session_cgroup_gone(SESSION_CGROUP_ROOT, "left") == 0 &&
+	    session_cgroup_gone(SESSION_CGROUP_ROOT, "../x") == -1,
+	    "cgroups left: one gone already, 0; a bad name refused");
+	PASS();
+}
+
 static void
 test_cleanup_name_with_slash(void)
 {
@@ -10653,6 +10781,7 @@ main(int argc, char *argv[])
 	test_cleanup_empty_name();
 	test_cleanup_name_with_slash();
 	test_cleanup_name_dot();
+	test_cgroups_left();
 	test_cleanup_name_dotdot();
 	test_cleanup_name_leading_dot();
 

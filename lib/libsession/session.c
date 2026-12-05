@@ -79,6 +79,7 @@
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
+#include <sys/xattr.h>
 
 _Static_assert(SESSION_HASH_MAX == SHA256_HEX, "a hash is a sha256 in hex");
 
@@ -6861,6 +6862,137 @@ int
 session_cgroup_gone(const char *root, const char *name)
 {
 	return (cgroup_end(root, name, 1));
+}
+
+/* A process's start time, field 22 of its stat: 0 for none. */
+static unsigned long long
+proc_start(pid_t pid)
+{
+	char			 path[64], buf[1024], *p;
+	unsigned long long	 t = 0;
+	ssize_t			 n;
+	int			 fd, f;
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	buf[n] = '\0';
+	/* Past the comm, which may hold spaces: field 3 on. */
+	if ((p = strrchr(buf, ')')) == NULL)
+		return (0);
+	for (f = 2; f < 22 && p != NULL; f++)
+		p = strchr(p + 1, ' ');
+	if (p != NULL)
+		t = strtoull(p + 1, NULL, 10);
+	return (t);
+}
+
+/*
+ * The sessions' cgroups this monitor's: the owner SESSION_CGROUP_ROOT
+ * names (SESSION_CGROUP_OWNER, "pid start") when that process still
+ * runs, else this one, written there.  1 ours now, 0 another live
+ * monitor's, -1 said.
+ */
+static int
+cgroup_own(void)
+{
+	char			 rec[64], self[64];
+	unsigned long long	 start;
+	ssize_t			 n;
+	int			 pid;
+
+	if (mkdir_beneath(AT_FDCWD, SESSION_CGROUP_ROOT, 0755) != 0) {
+		warn("monitor: %s", SESSION_CGROUP_ROOT);
+		return (-1);
+	}
+	(void)snprintf(self, sizeof(self), "%d %llu", (int)getpid(),
+	    proc_start(getpid()));
+	n = getxattr(SESSION_CGROUP_ROOT, SESSION_CGROUP_OWNER, rec,
+	    sizeof(rec) - 1);
+	if (n > 0) {
+		rec[n] = '\0';
+		if (sscanf(rec, "%d %llu", &pid, &start) == 2 &&
+		    pid != (int)getpid() && start != 0 &&
+		    proc_start((pid_t)pid) == start)
+			return (0);
+	}
+	if (setxattr(SESSION_CGROUP_ROOT, SESSION_CGROUP_OWNER, self,
+	    strlen(self), 0) != 0) {
+		warn("monitor: %s: %s", SESSION_CGROUP_ROOT,
+		    SESSION_CGROUP_OWNER);
+		return (-1);
+	}
+	return (1);
+}
+
+/* The real uid of the first task in the cgroup at path; 0 none. */
+static uid_t
+cgroup_uid(const char *path)
+{
+	char	p[SESSION_PATH_MAX], line[128];
+	FILE	*f;
+	uid_t	 uid = 0;
+	int	 pid = 0;
+
+	if (snprintf_safe(p, sizeof(p), "%s/cgroup.procs", path) != 0 ||
+	    (f = fopen(p, "re")) == NULL)
+		return (0);
+	if (fscanf(f, "%d", &pid) != 1)
+		pid = 0;
+	(void)fclose(f);
+	(void)snprintf(p, sizeof(p), "/proc/%d/status", pid);
+	if (pid <= 0 || (f = fopen(p, "re")) == NULL)
+		return (0);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (sscanf(line, "Uid: %u", &uid) == 1)
+			break;
+	(void)fclose(f);
+	return (uid);
+}
+
+int
+session_cgroups_left(void (*stays)(const char *, const char *, uid_t))
+{
+	static const char	*roots[] = { SESSION_CGROUP_ROOT,
+	    SESSION_CGROUP_GFX_ROOT, SESSION_CGROUP_GFXVM_ROOT };
+	char			 path[SESSION_PATH_MAX];
+	struct dirent		*de;
+	DIR			*d;
+	size_t			 r;
+	int			 n = 0;
+
+	switch (cgroup_own()) {
+	case 0:
+		warnx("monitor: another monitor runs; what it holds is its");
+		return (0);
+	case -1:
+		return (-1);
+	}
+	for (r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
+		if ((d = opendir(roots[r])) == NULL)
+			continue;
+		while ((de = readdir(d)) != NULL) {
+			if (de->d_type != DT_DIR || de->d_name[0] == '.' ||
+			    validate_session_name(de->d_name) != 0 ||
+			    snprintf_safe(path, sizeof(path), "%s/%s",
+			    roots[r], de->d_name) != 0)
+				continue;
+			warnx("monitor: %s, left by a run before: its tasks "
+			    "killed", path);
+			n++;
+			if (cgroup_remove(roots[r], de->d_name) == 0)
+				continue;
+			warnx("monitor: %s stays; what it holds is held till "
+			    "it goes", path);
+			stays(roots[r], de->d_name, cgroup_uid(path));
+		}
+		(void)closedir(d);
+	}
+	return (n);
 }
 
 int
