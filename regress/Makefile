@@ -1413,6 +1413,13 @@ $(B)/lying_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ lying_sess
 $(B)/lying_session: lying_session.c $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
 	$(cmd_cc)
 
+# A session whose window's buffer is larger than the window
+# (test_bus_crop.sh): dom0 shows none of it past the box.
+$(B)/big_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ big_session.c \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+$(B)/big_session: big_session.c $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
+
 # A session of a bus minor of its own that sends frame buffers dom0
 # must refuse (test_dom0_globals.sh).
 $(B)/buf_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ buf_session.c \
@@ -3566,7 +3573,7 @@ check-x11: $(TESTS)
 	@echo ""
 
 # Wayland integration tests — headless, no GPU required.
-check-wl: $(B)/wl_globals $(B)/buf_session $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
+check-wl: $(B)/wl_globals $(B)/buf_session $(B)/big_session $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
 	@echo "=== Running Wayland integration tests ==="
 	@$(DISPLAY_ANY) sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
@@ -3582,6 +3589,10 @@ check-wl: $(B)/wl_globals $(B)/buf_session $(B)/wl_test_client $(B)/wl_testapp $
 	@echo ""
 	@echo "=== Running dom0 globals test (the musl dom0 swm-wl) ==="
 	@$(DISPLAY_ANY) sh test_dom0_globals.sh $(B)/wl_globals $(B)/buf_session
+	@echo ""
+	@echo "=== Running the crop of a session's buffer to its window (headless) ==="
+	@$(DISPLAY_ANY) sh test_bus_crop.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+	    $(B)/big_session $(B)/ppm_region
 	@echo ""
 	@echo "=== Running dom0 dma-buf test (a scrotwmd session, no screen VM: copy mode) ==="
 	@$(DISPLAY_ANY) sh test_dom0_dmabuf.sh $(BUILDDIR)/bin/swm-wl/swm-wl \

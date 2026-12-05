@@ -575,6 +575,45 @@ bus_format_to_drm(uint64_t bus_fmt)
 	}
 }
 
+/*
+ * What of its buffer a session's window shows, 1:1 from where its node
+ * sits: never past the window's box, whatever size the session sent or
+ * the box became since its buffer came.  So no session draws over a
+ * border or a window not its own.  Wholly past it: nothing shown.
+ */
+static void
+bus_win_crop(struct wl_win *ww)
+{
+	struct wlr_scene_buffer	*sb = ww->bus_scene_buf;
+	struct wlr_fbox		 src;
+	int			 x, y, w, h;
+
+	if (sb == NULL || sb->buffer == NULL)
+		return;
+	src = sb->src_box;
+	if (wlr_fbox_empty(&src)) {
+		src.x = src.y = 0;
+		src.width = sb->buffer->width;
+		src.height = sb->buffer->height;
+	}
+	x = sb->node.x;
+	y = sb->node.y;
+	w = (int)src.width;
+	h = (int)src.height;
+	if (!swm_frame_clip(&x, &y, &w, &h, ww->w.g.w, ww->w.g.h)) {
+		wlr_scene_node_set_enabled(&sb->node, false);
+		return;
+	}
+	wlr_scene_node_set_enabled(&sb->node, true);
+	if (w == (int)src.width && h == (int)src.height)
+		return;
+	src.width = w;
+	src.height = h;
+	wlr_scene_buffer_set_source_box(sb, &src);
+	wlr_scene_buffer_set_dest_size(sb, w, h);
+}
+
+/* The window's box is sent; what it shows follows the box (above). */
 void
 send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 {
@@ -615,6 +654,7 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 		warnx("session %s: send configure failed for surface %llu",
 		    bs->name,
 		    (unsigned long long)ww->bus_surface_id);
+	bus_win_crop(ww);
 }
 
 static void
@@ -986,10 +1026,14 @@ handle_surface_damage(struct bus_session *bs, struct bus_msg *msg)
 		wlr_buffer_drop(ww->bus_buffer);
 	ww->bus_buffer = &pb->base;
 
-	/* Set damage region and update scene buffer. */
+	/* Set damage region and update scene buffer, cut to the box. */
 	pixman_region32_init_rect(&damage, (int)dx, (int)dy, dw, dh);
+	wlr_scene_buffer_set_source_box(ww->bus_scene_buf, NULL);
+	wlr_scene_buffer_set_dest_size(ww->bus_scene_buf, 0, 0);
+	wlr_scene_node_set_position(&ww->bus_scene_buf->node, 0, 0);
 	wlr_scene_buffer_set_buffer_with_damage(ww->bus_scene_buf,
 	    &pb->base, &damage);
+	bus_win_crop(ww);
 	screen_damage(ww->bus_scene_buf, &damage);
 	pixman_region32_fini(&damage);
 
@@ -1245,6 +1289,7 @@ bus_fb_show(void *h, const struct bus_buf_rect *r, size_t n)
 		wlr_scene_buffer_set_dest_size(ww->bus_scene_buf, gw, gh);
 		wlr_scene_buffer_set_buffer_with_damage(ww->bus_scene_buf,
 		    &fb->d.base, n > 0 ? &dmg : NULL);
+		bus_win_crop(ww);
 		screen_damage(ww->bus_scene_buf, n > 0 ? &dmg : NULL);
 	}
 	pixman_region32_fini(&dmg);
@@ -1971,6 +2016,7 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 					warnx("session %s: a window's buffer "
 					    "reused", bs->name);
 				}
+				bus_win_crop(ww);
 				screen_redrawn(ww->bus_scene_buf, &wpb->base);
 				continue;
 			}
@@ -1998,6 +2044,7 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		if (ww->bus_buffer != NULL)
 			wlr_buffer_drop(ww->bus_buffer);
 		ww->bus_buffer = &wpb->base;
+		bus_win_crop(ww);
 	}
 }
 
