@@ -881,6 +881,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
+. "$(dirname "$0")/byol_root.sh"
 PLAN=62
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
@@ -918,13 +919,8 @@ trap 'exit 1' INT TERM HUP
 cp "$SWMTOOL" "$W/swmtool" || skip "no copy of swmtool"
 cp "$B/place_poke" "$W/place_poke" || skip "no copy of place_poke"
 # The box's power off hook as fill writes it (test_vm_boot's way).
-mkdir -p "$W/byol/tree" "$W/byol/root/etc/sv/swm-wl" \
-    "$W/byol/root/etc/scrotwmos" "$W/byol/root/usr/lib/scrotwmos"
-echo "0.0.2 2026-11-11" > "$W/byol/tree/VERSION"
-printf "SWM_USER='alice'\nSWM_KEYBOARD='us'\n" > \
-    "$W/byol/root/etc/sv/swm-wl/run"
-printf 'modkey = Mod4\n' > "$W/byol/root/etc/scrotwmos/swm-wl.conf"
-"$SWMTOOL" fill byol-update "$W/byol/tree" "$W/byol/root" \
+byol_root "$W/byol/tree" "$W/byol/root" alice &&
+    "$SWMTOOL" fill byol-update "$W/byol/tree" "$W/byol/root" \
     > "$W/byol.out" 2>&1 &&
     cp "$W/byol/root/etc/runit/shutdown.d/06-vm.sh" "$W/06-vm.sh" ||
     skip "no 06-vm.sh from fill byol-update"

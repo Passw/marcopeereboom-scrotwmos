@@ -8089,7 +8089,8 @@ rescue_launch_child(int rescue, const char *t)
 			return (104);
 	}
 	(void)snprintf(p, sizeof(p), "%s/root" SESSION_SWMDATA_ROOT, t);
-	if (mkdir(p, 0755) != 0 || mount("tmpfs", p, "tmpfs", 0, NULL) != 0)
+	if ((mkdir(p, 0755) != 0 && errno != EEXIST) ||
+	    mount("tmpfs", p, "tmpfs", 0, NULL) != 0)
 		return (105);
 	(void)snprintf(p, sizeof(p), "%s/root/.rsc_old", t);
 	if (mkdir(p, 0700) != 0)

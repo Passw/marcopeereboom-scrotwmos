@@ -30,9 +30,8 @@
 # filter: its own /proc status says so (Seccomp 2, NoNewPrivs 1), not only
 # its log.  A config PID 1 cannot run on -- the removed key dhcp, or one
 # the compositor refuses -- powers the box off, said.  The power key
-# powers it off as PID 1 alone: off PID 1 (byol) it ends the run, said, and
-# the host stays up.  test_host_boot.sh
-# is the same on the signed image, in qemu.
+# from a program (wtype) is refused, said, and the box stays up.
+# test_host_boot.sh is the same on the signed image, in qemu.
 #
 # usage: test_dom0_pid1.sh   (root: check-root, FAIL_ON_SKIP=1)
 
@@ -41,7 +40,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/musl_dom0.sh"
 
-PLAN=13
+PLAN=12
 NSUID=100000	# the namespace's uid 0, on the host
 
 [ "$(id -u)" -eq 0 ] || skip "needs root (check-root): a uid range to map"
@@ -82,6 +81,7 @@ autorun			= ws[1]:/usr/local/bin/swm-vmm
 bar_action		= /usr/local/bin/swm-vmm
 session_isolation[plain] = none
 session_daemon[plain]	= /usr/local/bin/swm-vmm
+bind[poweroff]		= XF86PowerOff
 EOF
 chmod 0755 "$WORK/swm-wl"
 chmod 0644 "$WORK/passwd" "$WORK/group" "$WORK/c.conf"
@@ -90,7 +90,7 @@ chown "$NSUID:$NSUID" "$WORK"
 
 # In the namespaces: the passwd, then swm-wl as PID 1 (killed with its
 # unshare); once its bar has settled, the compositor's status, and the
-# two keys.  Its /proc, mounted by it, is the pid namespace's.
+# three keys.  Its /proc, mounted by it, is the pid namespace's.
 unshare --user --map-users="0:$NSUID:65536" --map-groups="0:$NSUID:65536" \
     --setuid 0 --setgid 0 --mount --uts --net --ipc sh -c '
 	W=$1
@@ -114,8 +114,10 @@ unshare --user --map-users="0:$NSUID:65536" --map-groups="0:$NSUID:65536" \
 	export WAYLAND_DISPLAY=/run/swm/wayland-0
 	wtype -M alt -M shift -k Return -m shift -m alt
 	wtype -M alt -M shift -k slash -m shift -m alt
+	wtype -k XF86PowerOff
 	i=0
-	while ! { up "spawn_custom: " && up "search: "; } && [ $i -lt 50 ]; do
+	while ! { up "spawn_custom: " && up "search: " &&
+	    up "power: the key from a program"; } && [ $i -lt 50 ]; do
 		sleep 0.1; i=$((i + 1))
 	done
 	kill -KILL $wm; wait $wm' _ "$WORK" > "$WORK/ns.log" 2>&1 &
@@ -163,6 +165,19 @@ else
 	fail "the compositor runs filtered (its /proc status: Seccomp 2)"
 fi
 
+# The power key from a program's keyboard (wtype, as dev.vm's input is):
+# refused, said, and the box stays up.  A device's key powers the box
+# off in the install proof, by qemu's power button.
+# XXX the monitor's not-PID-1 power-off gate: headless has no device key.
+if grep -qF "power: the key from a program's keyboard, refused" \
+    "$WORK/wm.log" 2> /dev/null &&
+    ! grep -qF "monitor: the compositor asked to power off" "$WORK/wm.log"; then
+	pass "the power key from a program: refused, said"
+else
+	grep -E 'power' "$WORK/wm.log" | head -5 | sed 's/^/    /'
+	fail "the power key from a program: refused, said"
+fi
+
 # A config PID 1 cannot run on: said, and powered off -- never the
 # reboot that boots it again and unlocks the disks each time.  reboot(2)
 # in a pid namespace of its own ends that namespace's init by a signal,
@@ -203,71 +218,5 @@ powers_off "bogus_key = 1" r2.log \
 powers_off "modkey = Mod1" r3.log \
     "the compositor refused its config; powering off" \
     "no session_default: PID 1 powers off"
-
-# The power key -- the dom0 config's bind, the button's keysym -- sent
-# once the compositor is up.  As PID 1 the box powers off (its
-# namespace, 130).  Byol -- sh PID 1 of the namespace, swm-wl its
-# child, as a sudo run -- ends and the host stays up: swm-wl 0, and sh
-# lives on to say so.  Were the gate missing, reboot(2) from a child
-# namespace ends that namespace's init (sh, 130), never the host.
-# Bounded at 30 s: a key that never arrives is the timeout's 137.
-printf 'modkey = Mod1\nsession_default = host\nbind[poweroff] = XF86PowerOff\n' \
-    > "$WORK/p.conf"
-cat > "$WORK/power.sh" <<'EOF'
-W=$1 how=$2 log=$3
-mount --bind "$W/passwd" /etc/passwd &&
-    mount --bind "$W/group" /etc/group || exit 2
-if [ "$how" = pid1 ]; then
-	env -i WLR_BACKENDS=headless timeout -s KILL 30 unshare --pid \
-	    --fork --kill-child "$W/swm-wl" -f "$W/p.conf" > "$W/$log" 2>&1 &
-	dir=/run/swm
-else
-	mkdir -m 0700 "$W/run" && chown 989:989 "$W/run" || exit 2
-	env -i WLR_BACKENDS=headless SUDO_UID=989 SUDO_GID=989 \
-	    XDG_RUNTIME_DIR="$W/run" timeout -s KILL 30 unshare --pid \
-	    --fork --kill-child sh -c '"$1" -f "$2"; echo "sh: rc=$?"' _ \
-	    "$W/swm-wl" "$W/p.conf" > "$W/$log" 2>&1 &
-	dir=$W/run
-fi
-wm=$!
-i=0
-while kill -0 $wm 2> /dev/null &&
-    ! grep -q 'Running on Wayland display' "$W/$log" 2> /dev/null &&
-    [ $i -lt 200 ]; do
-	sleep 0.1; i=$((i + 1))
-done
-d=$(sed -n 's/.*Running on Wayland display //p' "$W/$log" | head -1)
-case $d in /*) ;; *) d=$dir/$d ;; esac
-WAYLAND_DISPLAY=$d wtype -k XF86PowerOff
-wait $wm
-EOF
-chmod 0644 "$WORK/p.conf" "$WORK/power.sh"
-# $1 pid1 or dev, its log $2; the status in RC.
-power_key() {
-	unshare --user --map-users="0:$NSUID:65536" \
-	    --map-groups="0:$NSUID:65536" --setuid 0 --setgid 0 --mount \
-	    --uts --net --ipc sh "$WORK/power.sh" "$WORK" "$1" "$2" \
-	    > "$WORK/ns-$2" 2>&1
-	RC=$?
-}
-power_key pid1 k1.log
-if [ "$RC" = 130 ] &&
-    grep -qF "monitor: the compositor asked to power off" "$WORK/k1.log"; then
-	pass "the power key as PID 1: said, powered off"
-else
-	echo "    status $RC (130: powered off)"
-	sed 's/^/    /' "$WORK/k1.log" "$WORK/ns-k1.log" 2> /dev/null | tail -8
-	fail "the power key as PID 1: said, powered off"
-fi
-power_key dev k2.log
-if [ "$RC" = 0 ] && grep -qx "sh: rc=0" "$WORK/k2.log" &&
-    grep -qF "monitor: the compositor asked to power off" "$WORK/k2.log" &&
-    grep -qF "monitor: power off refused: not PID 1" "$WORK/k2.log"; then
-	pass "the power key on byol: refused, the run ends, its sh lives"
-else
-	echo "    status $RC (0: ended, its sh alive; 130: powered off)"
-	sed 's/^/    /' "$WORK/k2.log" "$WORK/ns-k2.log" 2> /dev/null | tail -8
-	fail "the power key on byol: refused, the run ends, its sh lives"
-fi
 
 tally_done

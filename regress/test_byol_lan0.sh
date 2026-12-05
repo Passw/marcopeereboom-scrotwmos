@@ -322,6 +322,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
+. "$(dirname "$0")/byol_root.sh"
 PLAN=16
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
@@ -343,11 +344,8 @@ trap 'exit 1' INT TERM HUP
 
 # A byol root as an install leaves it, updated: the conf written.
 R="$W/root"
-mkdir -p "$W/tree" "$W/none" "$R/etc/sv/swm-wl" "$R/etc/scrotwmos" \
-    "$R/usr/lib/scrotwmos"
-echo "0.0.2 2026-11-11" > "$W/tree/VERSION"
-printf "SWM_USER='marco'\nSWM_KEYBOARD='us'\n" > "$R/etc/sv/swm-wl/run"
-printf 'modkey = Mod4\n' > "$R/etc/scrotwmos/swm-wl.conf"
+mkdir -p "$W/none"
+byol_root "$W/tree" "$R" || skip "no byol root"
 "$SWMTOOL" fill byol-update "$W/tree" "$R" > "$W/out" 2>&1 ||
     { cat "$W/out"; skip "byol-update failed"; }
 

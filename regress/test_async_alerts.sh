@@ -62,8 +62,9 @@ sudo -n true 2>/dev/null || skip "no passwordless sudo"
 cgroup_guard
 command -v unshare > /dev/null 2>&1 || skip "no unshare (util-linux)"
 
-# Not under /tmp: a container's /tmp is its own.  World-readable, since
-# the sessions run as their own uids and must reach their daemons.
+# A container's /var/tmp is its own: each binds $WORK/bin in at the same
+# path.  World-readable, since the sessions run as their own uids and
+# must reach their daemons.
 WORK=$(mktemp -d /var/tmp/swmalert.XXXXXX) || exit 1
 chmod 755 "$WORK"
 CONF="$WORK/swm.conf"
@@ -118,6 +119,8 @@ chmod 755 "$WORK/bin" "$WORK/bin/scrotwmd" "$WORK/bin/exit2" \
 		_r=${_v#*:}
 		printf 'session_isolation[%s]\t= container\n' "$_n"
 		printf 'session_rootfs[%s]\t= /\n' "$_n"
+		printf 'session_mount[%s]\t= %s/bin %s/bin ro\n' "$_n" "$WORK" \
+		    "$WORK"
 		printf 'session_uid[%s]\t= %s\n' "$_n" "${_r%%:*}"
 		printf 'session_daemon[%s]\t= %s/bin/%s\n' "$_n" "$WORK" \
 		    "${_r#*:}"

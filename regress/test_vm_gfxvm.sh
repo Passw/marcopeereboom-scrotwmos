@@ -153,7 +153,8 @@ verdict() {
 	echo "    ${_v:-no line}"
 	case $_v in
 	*": PASS")	pass "$2" ;;
-	*)		fail "$2" "${_v:-no \"$2\" line}" ;;
+	*)		fail "$2" "${_v:-no \"$2\" line}"
+		[ -n "$_v" ] || tail -5 "$1" | sed 's/^/    /' ;;
 	esac
 }
 
@@ -235,7 +236,7 @@ if [ -x "$FAKE" ] && [ -x "$YFAKE" ] && [ -x "$CLIENT" ] &&
 	verdict "$L" "clients: a client's hang-up"
 	verdict "$L" "clients: a client that sends a REPLY"
 else
-	skip_note "no vgfx_fake(_static), vgpu_client, vm_wire_test or cpio" 14
+	skip_note "no vgfx_fake(_static), vgpu_client, vm_wire_test or cpio" 15
 fi
 
 # 7. The four slots' GPU devices, each on a fake dom0 vmm-gfx.
@@ -293,11 +294,11 @@ NODE=$(render_node i915)
 if [ -z "$GFX" ] || [ ! -x "$GFX" ] || [ ! -x "$CLIENT" ] ||
     [ ! -x "$WIRE" ] || [ ! -x "$YFAKE" ]; then
 	skip_note "no vmm-gfx given, or no vgpu_client, vm_wire_test or \
-	    vgfx_fake" 56
+	    vgfx_fake" 66
 elif [ -z "$NODE" ]; then
 	fail "the real stack: an Intel render node on i915" \
 	    "none, and a vmm-gfx given"
-	skip_note "no Intel render node" 55
+	skip_note "no Intel render node" 65
 else
 	# A slot's root: the render node alone, as test_vm_gpu.sh's leg 7.
 	: > "$WORK/node"

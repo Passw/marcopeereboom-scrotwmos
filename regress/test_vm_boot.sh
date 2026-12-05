@@ -439,6 +439,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
+. "$(dirname "$0")/byol_root.sh"
 PLAN=34
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
@@ -493,13 +494,8 @@ cp "$SWMTOOL" "$W/swmtool" || skip "no copy of swmtool"
 
 # The box's power off hook as fill writes it, its wait VM_STOP_WAIT_S's
 # (vm.h): the runit leg runs it, never a copy of its numbers.
-mkdir -p "$W/byol/tree" "$W/byol/root/etc/sv/swm-wl" \
-    "$W/byol/root/etc/scrotwmos" "$W/byol/root/usr/lib/scrotwmos"
-echo "0.0.2 2026-11-11" > "$W/byol/tree/VERSION"
-printf "SWM_USER='alice'\nSWM_KEYBOARD='us'\n" > \
-    "$W/byol/root/etc/sv/swm-wl/run"
-printf 'modkey = Mod4\n' > "$W/byol/root/etc/scrotwmos/swm-wl.conf"
-"$SWMTOOL" fill byol-update "$W/byol/tree" "$W/byol/root" \
+byol_root "$W/byol/tree" "$W/byol/root" alice &&
+    "$SWMTOOL" fill byol-update "$W/byol/tree" "$W/byol/root" \
     > "$W/byol.out" 2>&1 &&
     cp "$W/byol/root/etc/runit/shutdown.d/06-vm.sh" "$W/06-vm.sh" ||
     skip "no 06-vm.sh from fill byol-update"

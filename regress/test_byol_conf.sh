@@ -39,6 +39,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
+. "$ROOT/regress/byol_root.sh"
 PLAN=45
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -48,22 +49,10 @@ trap 'rm -rf "${W:?}"' EXIT
 R="$W/root"
 LOCK='/etc/scrotwmos/lock-start'
 
-# A byol root as an install leaves it, in $R: the service's words, a
-# swm-wl.conf without the release's line.
+# $R again as an install leaves it.
 root_new() {
 	rm -rf "${R:?}"
-	mkdir -p "$W/tree" "$R/etc/sv/swm-wl" "$R/etc/scrotwmos" \
-	    "$R/usr/lib/scrotwmos"
-	echo "0.0.2 2026-11-11" > "$W/tree/VERSION"
-	# The man pages the release's tree has (mk-byol-tree.sh): copied.
-	mkdir -p "$W/tree/man"
-	for m in swm-wl.1 scrotwmctl.1 scrotwmos.7 scrotwmos.conf.5 \
-	    swmtool.8 swmtool-answer.5 swm-vmm.8 scrotwmd.8; do
-		echo ".Dd $m" > "$W/tree/man/$m"
-	done
-	printf "SWM_USER='marco'\nSWM_KEYBOARD='us'\n" > \
-	    "$R/etc/sv/swm-wl/run"
-	printf 'modkey = Mod4\n' > "$R/etc/scrotwmos/swm-wl.conf"
+	byol_root "$W/tree" "$R"
 }
 update() {
 	"$SWMTOOL" fill byol-update "$W/tree" "$R" > "$W/out" 2>&1

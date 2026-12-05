@@ -2890,7 +2890,7 @@ $(OK)/test_plan_gen: test_plan_gen.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 
 # byol's config on an update: as written, edited, no record (a plain
 # directory, as the user).
-$(OK)/test_byol_conf: test_byol_conf.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+$(OK)/test_byol_conf: test_byol_conf.sh byol_root.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running byol's config update test ==="
 	@sh test_byol_conf.sh
 	@echo ""
@@ -4237,8 +4237,8 @@ $(ROOT_OK)/test_swm_ntp_live: $(B)/runbox test_swm_ntp_live.sh tally.sh \
 	@echo ""
 	@touch $@
 
-$(ROOT_OK)/test_byol_dhcp: $(B)/runbox test_byol_dhcp.sh tally.sh $(B)/dhcp_serve \
-    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+$(ROOT_OK)/test_byol_dhcp: $(B)/runbox test_byol_dhcp.sh tally.sh byol_root.sh \
+    $(B)/dhcp_serve $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's dhcpcd service, timed (its conf, dhcpcd) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_dhcp.sh $(B)
 	@echo ""
@@ -4314,8 +4314,8 @@ $(ROOT_OK)/test_byol_recover: $(B)/runbox test_byol_recover.sh tally.sh \
 	@echo ""
 	@touch $@
 
-$(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serve $(B)/tap_hold \
-    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+$(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh byol_root.sh \
+    $(B)/dhcp_serve $(B)/tap_hold $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's bridge lan0 (fill byol-lan0, its dhcpcd conf) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_lan0.sh $(B)
 	@echo ""
@@ -4347,15 +4347,16 @@ $(ROOT_OK)/test_ct_boot: $(B)/runbox test_ct_boot.sh ct_root.sh tally.sh \
 	@touch $@
 
 $(ROOT_OK)/test_ct_rootless: $(B)/runbox test_ct_rootless.sh ct_root.sh tally.sh \
-    $(B)/place_poke $(B)/dhcp_serve $(B)/test_ct \
+    byol_root.sh $(B)/place_poke $(B)/dhcp_serve $(B)/test_ct \
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running rootless swmtool ct (allow, the place helper, a user's runs, vmnat's NICs, deny) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ct_rootless.sh $(B)
 	@echo ""
 	@touch $@
 
-$(ROOT_OK)/test_vm_boot: $(B)/runbox test_vm_boot.sh tally.sh $(B)/vm_guest_init $(B)/dhcp_serve \
-    $(B)/vm_con_drain $(B)/tap_hold $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+$(ROOT_OK)/test_vm_boot: $(B)/runbox test_vm_boot.sh tally.sh byol_root.sh \
+    $(B)/vm_guest_init $(B)/dhcp_serve $(B)/vm_con_drain \
+    $(B)/tap_hold $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running swmtool vm end to end (a guest from its YAML, qemu, runit) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_vm_boot.sh $(B)
 	@echo ""

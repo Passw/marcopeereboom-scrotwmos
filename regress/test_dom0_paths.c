@@ -625,7 +625,7 @@ boot_legs(void)
 	char		lab[32], g[2][40], sw[2][80], out[300], said[2048];
 	char		line[300], *p;
 	long		ms;
-	int		rc, waited, i;
+	int		rc, waited, ok, i;
 
 	run_label(lab, sizeof(lab));
 	for (i = 0; i < 2; i++)
@@ -714,13 +714,14 @@ boot_legs(void)
 	rc = resolve_said(lab, 1, g[0], "/swmdata", out, sizeof(out), said,
 	    sizeof(said));
 	(void)snprintf(line, sizeof(line), "dom0 init: the boot partition "
-	    "%s: %sp1\n", g[0], loop_dev[2]);
-	tally_check(rc == -2 && strcmp(out, UNWRITTEN) == 0 &&
-	    ms_since(&t0) < 5000 && strstr(said, line) != NULL &&
-	    strstr(said, "dom0 init: 2 partitions are the boot partition") !=
-	    NULL, "two partitions with the boot GUID (a byte copy): none, "
-	    "-2, at once, each named");
-	if (rc != -2)
+	    "%s: %s\n", g[0], loop_dev[2]);
+	ms = ms_since(&t0);
+	ok = rc == -2 && strcmp(out, UNWRITTEN) == 0 && ms < 5000 &&
+	    strstr(said, line) != NULL &&
+	    strstr(said, "dom0 init: 2 disks carry the boot partition") != NULL;
+	tally_check(ok, "two partitions with the boot GUID (a byte copy): "
+	    "none, -2, at once, each named");
+	if (!ok)
 		printf("    rc %d, out %s, said: %s", rc, out, said);
 	loop_down(2);
 	loop_down(1);
