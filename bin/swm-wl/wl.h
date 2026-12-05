@@ -481,9 +481,14 @@ struct wlr_pointer;
 void	input_program_add(struct wlr_keyboard *, struct wlr_pointer *);
 void	input_program_gone(void);
 int			 devvm_set(const struct bus_dev_usb *, int);
-/* The monitor's word on dev.vm's uplink's consent (wl_session.c). */
+/*
+ * The monitor's word on dev.vm's uplink's consent (wl_session.c).  F9's
+ * CONSENT or REVOKE of an adapter: its answer heard, then done's
+ * (privsep_done_fn, its arg NULL).
+ */
 struct helper_devvm_uplink;
-void			 devvm_uplink_heard(const struct helper_devvm_uplink *);
+void			 devvm_uplink_act(uint32_t, const struct bus_dev_usb *,
+			    const char *, void (*)(int, const char *, void *));
 /* Whether the owner's consent to it stands, as the monitor last said. */
 bool			 devvm_uplink_consented(void);
 /*

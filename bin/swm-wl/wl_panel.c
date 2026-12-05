@@ -4128,18 +4128,14 @@ f9_act_done(int rc, const char *err, void *arg)
 	f9_acted();
 }
 
-/* DEVVM_UPLINK's CONSENT or REVOKE (f9_act), its answer. */
-static struct helper_devvm_uplink	f9_up_act;
-
+/* DEVVM_UPLINK's CONSENT or REVOKE (f9_act): its answer, heard first. */
 static void
 f9_up_done(int rc, const char *err, void *arg)
 {
 	(void)arg;
-	if (rc == 0)
-		devvm_uplink_heard(&f9_up_act);
-	(void)strlcpy(f9_answer, rc != 0 ? err : f9_up_act.mode ==
-	    HELPER_UPLINK_CONSENT ? "uplink on: consent recorded" :
-	    "uplink off: record deleted", sizeof(f9_answer));
+	(void)strlcpy(f9_answer, rc != 0 ? err : devvm_uplink_consented() ?
+	    "uplink on: consent recorded" : "uplink off: record deleted",
+	    sizeof(f9_answer));
 	f9_acted();
 }
 
@@ -4150,13 +4146,13 @@ f9_act(const struct f9_detail *d)
 	static int	rom;
 
 	if (d->ask_act == F9_ACT_UPLINK || d->ask_act == F9_ACT_UPLINK_OFF) {
-		memset(&f9_up_act, 0, sizeof(f9_up_act));
-		f9_up_act.mode = d->ask_act == F9_ACT_UPLINK ?
-		    HELPER_UPLINK_CONSENT : HELPER_UPLINK_REVOKE;
 		/* The adapter asked about: the monitor checks it is the one. */
-		f9_up_act.dev = d->ask_dev;
-		privsep_async_devvm_uplink(&f9_up_act, d->ask_act ==
-		    F9_ACT_UPLINK ? f9_ans.pass : NULL, f9_up_done, NULL);
+		if (d->ask_act == F9_ACT_UPLINK)
+			devvm_uplink_act(HELPER_UPLINK_CONSENT, &d->ask_dev,
+			    f9_ans.pass, f9_up_done);
+		else
+			devvm_uplink_act(HELPER_UPLINK_REVOKE, &d->ask_dev,
+			    NULL, f9_up_done);
 		return;
 	}
 	if (d->ask_act == F9_ACT_ROM) {

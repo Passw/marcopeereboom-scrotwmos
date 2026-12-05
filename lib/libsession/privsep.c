@@ -474,6 +474,16 @@ static struct mon_log		monitor_devvm_out;
 static int			monitor_devvm_ran;
 
 /*
+ * Whether the net VM takes dev.vm's link: the world has a network, dev.vm
+ * runs in it, and the owner's consent stands.
+ */
+static int
+monitor_devvm_link(void)
+{
+	return (privsep_uplink && privsep_dev_vm && monitor_uplink_consent);
+}
+
+/*
  * Whether the net VM has a NIC to route through: the world has a network
  * (net_uplink = auto), and one of the box's NICs goes round the
  * hand-off's cycle (mon_scrub_cycles), its gate passed, or dev.vm's
@@ -485,8 +495,7 @@ monitor_nics_ok(void)
 {
 	size_t	g;
 
-	if (privsep_uplink && privsep_dev_vm && monitor_uplink_consent &&
-	    !monitor_nat_nic)
+	if (monitor_devvm_link() && !monitor_nat_nic)
 		return (1);
 	for (g = 0; privsep_uplink && g < devs.ng; g++)
 		if (gpu_is_net(&devs.fn[devs.g[g].fi]) &&
@@ -3010,15 +3019,6 @@ handle_device(int ctl_fd)
 	    sys_usb_port_ok(body.vm.port) ? body.vm.port : "?",
 	    body.mode <= HELPER_DEVICE_KEPT ? what[body.mode] : what[0],
 	    no ? "no" : "yes");
-	/*
-	 * A dev.vm device let in on this yes: the uplink's gate shut before
-	 * dev.vm hears, until the compositor says again what is let in.
-	 */
-	if (vm && !no && (body.mode == HELPER_DEVICE_ACCEPT ||
-	    body.mode == HELPER_DEVICE_CHECK)) {
-		monitor_uplink_let = 0;
-		monitor_uplink_gate();
-	}
 	return (send_status(ctl_fd, no ? 1 : 0));
 }
 
@@ -7613,7 +7613,6 @@ monitor_devvm_gone(int status)
 	monitor_uplink_end = -1;
 	monitor_uplink_let = 0;
 	monitor_uplink_mbps = 0;
-	monitor_uplink_gate();
 	(void)session_cleanup(DEVVM_NAME);
 }
 
@@ -7622,24 +7621,30 @@ monitor_devvm_gone(int status)
  * its port, the owner's consent stands, and the adapter it names is the
  * one device dev.vm has let in (monitor_uplink_let, the compositor's
  * word).  Its copy made at the gate's open; released at its close, held
- * until the net VM drops it (monitor_port_release).  Each change said.
+ * until the net VM drops it (monitor_port_release).  Each change said; a
+ * copy not made, once till one is or the gate shuts.
  */
 static void
 monitor_uplink_gate(void)
 {
-	int	open;
+	static int	nocopy;
+	int		open;
 
 	open = monitor_uplink_end >= 0 && monitor_uplink_consent &&
 	    monitor_uplink_let && memcmp(monitor_uplink_let_id,
 	    monitor_uplink_rec.id, sizeof(monitor_uplink_let_id)) == 0;
+	if (!open)
+		nocopy = 0;
 	if (open && monitor_uplink.fd == -1) {
-		if ((monitor_uplink.fd = fcntl(monitor_uplink_end,
-		    F_DUPFD_CLOEXEC, 3)) == -1)
+		monitor_uplink.fd = fcntl(monitor_uplink_end, F_DUPFD_CLOEXEC,
+		    3);
+		if (monitor_uplink.fd == -1 && !nocopy)
 			warn("dev.vm: no copy of its port");
-		else
+		else if (monitor_uplink.fd != -1)
 			warnx("dev.vm: its uplink %s:%s on the switch",
 			    monitor_uplink_rec.vendor,
 			    monitor_uplink_rec.product);
+		nocopy = monitor_uplink.fd == -1;
 	} else if (!open && monitor_uplink.fd != -1 && !monitor_uplink.held) {
 		warnx("dev.vm: its uplink off the switch: %s",
 		    monitor_uplink_end < 0 ? "dev.vm gone" :
@@ -7699,7 +7704,8 @@ monitor_uplink_give(const struct bus_dev_usb *u, const char *pass)
 
 /*
  * REVOKE: the consent gone at once, its record removed.  NULL, or the
- * words of a record that stays on swmdata: off until power off.
+ * words of a record that stays on swmdata: off now, and on again at the
+ * next boot, which the owner is told.
  */
 static const char *
 monitor_uplink_revoke(void)
@@ -7712,7 +7718,7 @@ monitor_uplink_revoke(void)
 	monitor_uplink_consent = 0;
 	memset(&monitor_uplink_rec, 0, sizeof(monitor_uplink_rec));
 	if ((rc = monitor_keys_uplink_drop(monitor_gpu_dir)) < 0)
-		return ("uplink off until power off: record not deleted");
+		return ("record not deleted: back at the next boot");
 	if (rc == 0)
 		warnx("dev.vm: the uplink's consent taken back in F9");
 	return (NULL);
@@ -7739,7 +7745,8 @@ handle_devvm_uplink(int ctl_fd)
 	if (b.mode < HELPER_UPLINK_LET_IN || b.mode > HELPER_UPLINK_REVOKE ||
 	    b.consent != 0 || b.open != 0 || b.zero != 0 ||
 	    b.mbps > BUS_DEV_LINK_MBPS ||
-	    (b.mode != HELPER_UPLINK_LET_IN && b.mbps != 0))
+	    (b.mode != HELPER_UPLINK_LET_IN && (b.mbps != 0 || b.n != 0)) ||
+	    (b.mode != HELPER_UPLINK_CONSENT && b.pass[0] != '\0'))
 		why = "a request the compositor does not make";
 	else if (b.mode == HELPER_UPLINK_LET_IN) {
 		monitor_uplink_let = monitor_devvm_pid != -1 && b.n == 1 &&
@@ -7773,7 +7780,7 @@ handle_devvm_uplink(int ctl_fd)
 		(void)strlcpy(b.dev.attr[BUS_DEV_PRODUCT],
 		    monitor_uplink_rec.product, sizeof(b.dev.attr[0]));
 	}
-	b.open = monitor_uplink.fd != -1 && !monitor_uplink.held;
+	b.open = monitor_uplink.fd != -1;
 	return (send_record(ctl_fd, &b, sizeof(b)));
 }
 
@@ -10274,7 +10281,11 @@ monitor_trunk_tick(void)
 	reach[NET_TAG_BACKUP - 1] = monitor_backup.reach;
 	if (ports[NET_TAG_BACKUP - 1] >= 0)
 		live++;
-	/* dev.vm's, while its gate stands (monitor_uplink_gate). */
+	/*
+	 * dev.vm's, while its gate stands, judged again each tick: a held
+	 * port freed, or a trunk come again, finds it open again.
+	 */
+	monitor_uplink_gate();
 	ports[NET_TAG_UPLINK - 1] = monitor_uplink.held ? -1 :
 	    monitor_uplink.fd;
 	reach[NET_TAG_UPLINK - 1] = monitor_uplink.reach;
@@ -10305,9 +10316,7 @@ monitor_trunk_tick(void)
 			if (privsep_uplink)
 				monitor_units_give(&cfg, GPU_ROLE_NET, "trunk",
 				    NET_TRUNK_NAME, &monitor_trunk_units);
-			/* dev.vm's link, while the owner's consent stands. */
-			cfg.net_devvm = privsep_uplink && privsep_dev_vm &&
-			    monitor_uplink_consent;
+			cfg.net_devvm = monitor_devvm_link();
 			if (cfg.vfio_group[0] > 0) {
 				/* Their firmware, the NICs' alone (mon_netfw.h). */
 				if (mon_netfw_open("/" KEYS_FIRMWARE_DIR

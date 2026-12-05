@@ -2178,7 +2178,7 @@ privsep_async_devvm_uplink(struct helper_devvm_uplink *b, const char *pass,
 	body.consent = body.open = 0;
 	memset(body.pass, 0, sizeof(body.pass));
 	if (len > KEYS_SCREEN_PASS_MAX)
-		PRIVSEP_REFUSE("a name, a path or a password too long");
+		PRIVSEP_REFUSE("a password too long");
 	if (len > 0)
 		memcpy(body.pass, pass, len);
 	privsep_async_call(HELPER_OP_DEVVM_UPLINK, &body, sizeof(body), b,

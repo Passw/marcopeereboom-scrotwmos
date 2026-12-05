@@ -2896,8 +2896,7 @@ trunk_mode(void)
 	struct keys_settings	s;
 	struct bus_msg		out;
 
-	if (!trunk.relay.ready ||
-	    trunk.conn.peer_minor < BUS_MINOR_NET_MODE)
+	if (!trunk.relay.ready || trunk.conn.peer_minor < BUS_MINOR_NET_MODE)
 		return (0);
 	settings_now(&s);
 	memset(&out, 0, sizeof(out));
@@ -3075,16 +3074,32 @@ static struct {
 	/*
 	 * Its uplink, the monitor's (DEVVM_UPLINK): the devices let in and
 	 * the adapter's speed as last told it, told_n SIZE_MAX to tell
-	 * again; whether it answered; and the consent's adapter's ids from
-	 * its last answer, "" for none (devvm_uplink_heard).
+	 * again, as when it did not answer; and from its last answer, the
+	 * consent's adapter's ids, "" for none, and whether the port is on
+	 * the switch (devvm_uplink_heard).
 	 */
 	size_t			 told_n;
 	struct bus_dev_usb	 told;
 	uint32_t		 told_mbps;
-	bool			 known;
 	char			 up_vendor[BUS_DEV_ATTR];
 	char			 up_product[BUS_DEV_ATTR];
-} devvm = { .fd = -1, .conn = { .fd = -1, .recv_fd = -1 } };
+	bool			 up_open;
+} devvm = { .fd = -1, .conn = { .fd = -1, .recv_fd = -1 },
+    .told_n = SIZE_MAX };
+
+/*
+ * What goes of dev.vm's own making, its adapter's state to the net VM
+ * and its devices to the monitor, goes at most one a DEVVM_PACE_MS: a
+ * dev.vm that churns costs a message each, not a flood.  devvm_paced:
+ * true when one may go now, counted; false when its timer, made once,
+ * is set for when it may (due then sends the state as it is).
+ */
+#define DEVVM_PACE_MS	500
+struct devvm_pace {
+	struct wl_event_source	*timer;
+	uint32_t		 ms;		/* the last one's */
+	bool			 sent;
+};
 
 /*
  * dev.vm's input into wlroots as a device's: its keyboard's keys
@@ -3164,6 +3179,25 @@ static const struct devvm_input_ops	devvm_input_ops = {
 	devvm_key, devvm_button, devvm_motion, devvm_axis, devvm_frame
 };
 
+static bool
+devvm_paced(struct devvm_pace *p, wl_event_loop_timer_func_t due)
+{
+	uint32_t	since;
+
+	since = devvm_ms() - p->ms;
+	if (p->sent && since < DEVVM_PACE_MS) {
+		if (p->timer == NULL)
+			p->timer = wl_event_loop_add_timer(
+			    wl_display_get_event_loop(session_dpy), due, NULL);
+		if (p->timer != NULL && wl_event_source_timer_update(p->timer,
+		    (int)(DEVVM_PACE_MS - since)) == 0)
+			return (false);
+	}
+	p->ms = devvm_ms();
+	p->sent = true;
+	return (true);
+}
+
 static void	devvm_report(void);
 static void	devvm_link_tell(void);
 
@@ -3237,11 +3271,18 @@ devvm_set(const struct bus_dev_usb *u, int on)
 
 	if (devvm.fd == -1 || (d = devvm_same(&devvm.usbs, u)) == NULL)
 		return (-1);
-	/* The monitor told first: its gate shut before dev.vm hears. */
+	/*
+	 * On: the monitor told first, its AUTH when it answers
+	 * (devvm_auth_due), so its gate is shut before dev.vm binds it.
+	 * Off: at once; dev.vm saying it out tells the monitor.
+	 */
 	devvm_grant(&devvm.usbs, d, on != 0);
-	devvm.told_n = SIZE_MAX;
-	devvm_report();
-	devvm_auth(d, on, &out);
+	if (on) {
+		devvm.told_n = SIZE_MAX;
+		devvm_report();
+		return (0);
+	}
+	devvm_auth(d, 0, &out);
 	if (devvm_send(&out) != 0) {
 		devvm_close("its bus failed");
 		return (-1);
@@ -3284,7 +3325,7 @@ devvm_check_done(int rc, const char *err, void *arg)
 	(void)err;
 	(void)arg;
 	if (rc == 0 && devvm_set(&devvm_asked, 1) == 0)
-		warnx("dev.vm: usb %s %s:%s stamped: authorized",
+		warnx("dev.vm: usb %s %s:%s stamped: let in",
 		    devvm_asked.port, devvm_asked.attr[BUS_DEV_VENDOR],
 		    devvm_asked.attr[BUS_DEV_PRODUCT]);
 	devvm_check();
@@ -3293,12 +3334,69 @@ devvm_check_done(int rc, const char *err, void *arg)
 /*
  * The monitor told which of dev.vm's devices are let in and its adapter's
  * speed (DEVVM_UPLINK LET_IN), its uplink's gate and its port's rate,
- * each time that changes and after each grant: one out at most, the last
- * state sent once it answers.  Not answered, it is told again at the next
- * change, and dev.vm's input is dropped till then.
+ * each time that changes and after each grant: one out at most, paced,
+ * the last state sent once it answers.  Not answered, it is told again,
+ * and dev.vm's input is dropped till then.  An answer, its or another's,
+ * that puts the port on the switch where the devices say it should not
+ * be (the port held till the net VM drops it): it is told again till it
+ * is off.
  */
 static struct helper_devvm_uplink	devvm_up;	/* the LET_IN out's */
+static struct devvm_pace		devvm_report_pace;
 static void	devvm_report_done(int, const char *, void *);
+static void	devvm_uplink_heard(const struct helper_devvm_uplink *);
+
+/*
+ * Whether the monitor was told n and one, the devices let in: their count
+ * and the one's stamp (devvm_stamp_same), not whether dev.vm authorized it.
+ */
+static bool
+devvm_told(size_t n, const struct bus_dev_usb *one)
+{
+	return (n == devvm.told_n && devvm_stamp_same(one, &devvm.told));
+}
+
+/*
+ * Whether the one device let in has the consent's adapter's ids: the
+ * port may be on the switch.
+ */
+static bool
+devvm_adapter_alone(void)
+{
+	struct bus_dev_usb	one;
+
+	return (devvm_let_in(&devvm.usbs, &one) == 1 &&
+	    devvm.up_vendor[0] != '\0' &&
+	    strcmp(one.attr[BUS_DEV_VENDOR], devvm.up_vendor) == 0 &&
+	    strcmp(one.attr[BUS_DEV_PRODUCT], devvm.up_product) == 0);
+}
+
+/*
+ * The monitor answered for the devices as they are: each one granted and
+ * not yet authorized its AUTH on, once an answer.
+ */
+static void
+devvm_auth_due(void)
+{
+	struct bus_msg	out;
+	size_t		i;
+
+	for (i = 0; i < devvm.usbs.n && devvm.fd != -1; i++) {
+		if (!devvm.usbs.granted[i] || devvm.usbs.d[i].authorized)
+			continue;
+		devvm_auth(&devvm.usbs.d[i], 1, &out);
+		if (devvm_send(&out) != 0)
+			devvm_close("its bus failed");
+	}
+}
+
+static int
+devvm_report_due(void *data)
+{
+	(void)data;
+	devvm_report();
+	return (0);
+}
 
 static void
 devvm_report(void)
@@ -3307,9 +3405,9 @@ devvm_report(void)
 	size_t			n;
 
 	n = devvm_let_in(&devvm.usbs, &one);
-	if (privsep_async_pending(devvm_report_done) || (n == devvm.told_n &&
-	    memcmp(&one, &devvm.told, sizeof(one)) == 0 &&
-	    devvm.link.mbps == devvm.told_mbps))
+	if (privsep_async_pending(devvm_report_done) ||
+	    (devvm_told(n, &one) && devvm.link.mbps == devvm.told_mbps) ||
+	    !devvm_paced(&devvm_report_pace, devvm_report_due))
 		return;
 	devvm.told_n = n;
 	devvm.told = one;
@@ -3325,25 +3423,42 @@ devvm_report(void)
 static void
 devvm_report_done(int rc, const char *err, void *arg)
 {
+	struct helper_devvm_uplink	b;
+	struct bus_dev_usb		one;
+	bool				now;
+
 	(void)arg;
-	devvm.known = rc == 0;
-	if (rc == 0)
-		devvm_uplink_heard(&devvm_up);
-	else {
+	if (rc != 0) {
 		warnx("dev.vm: its devices not told the monitor: %s; its "
 		    "input dropped", err);
 		devvm.told_n = SIZE_MAX;
+		devvm_report();
+		return;
 	}
-	devvm_report();
+	/*
+	 * The answer heard first, from a copy: a report may reuse devvm_up.
+	 * The AUTHs then, for the devices it answered for, while the port
+	 * is off the switch or its adapter is the one let in.
+	 */
+	b = devvm_up;
+	now = devvm_told(devvm_let_in(&devvm.usbs, &one), &one);
+	devvm_uplink_heard(&b);
+	if (now && (!devvm.up_open || devvm_adapter_alone()))
+		devvm_auth_due();
 }
 
-void
+/* The monitor's answer: what it says of the uplink kept, and acted on. */
+static void
 devvm_uplink_heard(const struct helper_devvm_uplink *b)
 {
 	(void)strlcpy(devvm.up_vendor, b->consent ?
 	    b->dev.attr[BUS_DEV_VENDOR] : "", sizeof(devvm.up_vendor));
 	(void)strlcpy(devvm.up_product, b->consent ?
 	    b->dev.attr[BUS_DEV_PRODUCT] : "", sizeof(devvm.up_product));
+	devvm.up_open = b->open != 0;
+	if (devvm.up_open && !devvm_adapter_alone())
+		devvm.told_n = SIZE_MAX;
+	devvm_report();
 }
 
 bool
@@ -3355,7 +3470,8 @@ devvm_uplink_consented(void)
 /*
  * The monitor asked of dev.vm's uplink (DEVVM_UPLINK GET), F5's and
  * F9's, one out at most; its answer kept (devvm_uplink_word), heard as
- * any (devvm_uplink_heard).  None: no consent known, none kept.
+ * any (devvm_uplink_heard).  None: none kept, and what was heard last
+ * stands.
  */
 static struct helper_devvm_uplink	devvm_get;
 static bool				devvm_get_ok;
@@ -3368,8 +3484,6 @@ devvm_get_done(int rc, const char *err, void *arg)
 	devvm_get_ok = rc == 0;
 	if (devvm_get_ok)
 		devvm_uplink_heard(&devvm_get);
-	else
-		devvm.up_vendor[0] = devvm.up_product[0] = '\0';
 }
 
 void
@@ -3389,33 +3503,58 @@ devvm_uplink_word(void)
 }
 
 /*
+ * F9's CONSENT or REVOKE (DEVVM_UPLINK) of dev, CONSENT's password pass:
+ * its answer heard as any, then done's.  While it is out, the monitor may
+ * open the gate before the answer says so: dev.vm's input is dropped.
+ */
+static struct helper_devvm_uplink	devvm_act;
+static privsep_done_fn			devvm_act_said;
+
+static void
+devvm_act_done(int rc, const char *err, void *arg)
+{
+	if (rc == 0)
+		devvm_uplink_heard(&devvm_act);
+	devvm_act_said(rc, err, arg);
+}
+
+void
+devvm_uplink_act(uint32_t mode, const struct bus_dev_usb *dev,
+    const char *pass, privsep_done_fn done)
+{
+	memset(&devvm_act, 0, sizeof(devvm_act));
+	devvm_act.mode = mode;
+	devvm_act.dev = *dev;
+	devvm_act_said = done;
+	privsep_async_devvm_uplink(&devvm_act, pass, devvm_act_done, NULL);
+}
+
+/*
  * Whether dev.vm's input is dropped: none let in; the monitor not told
- * what is; or the one let in has the consent's adapter's ids, its port
- * the switch's, so dev.vm's one device is the adapter.
+ * what is, or not answered, or a word to it out that may move the gate;
+ * its port on the switch as it last said; or the one let in has the
+ * consent's adapter's ids, so its port may be on the switch since.
  */
 static bool
 devvm_mute(void)
 {
 	struct bus_dev_usb	one;
-	size_t			n = devvm_let_in(&devvm.usbs, &one);
+	size_t			n;
 
-	return (n == 0 || !devvm.known || (n == 1 &&
-	    devvm.up_vendor[0] != '\0' &&
-	    strcmp(one.attr[BUS_DEV_VENDOR], devvm.up_vendor) == 0 &&
-	    strcmp(one.attr[BUS_DEV_PRODUCT], devvm.up_product) == 0));
+	n = devvm_let_in(&devvm.usbs, &one);
+	return (n == 0 || !devvm_told(n, &one) ||
+	    privsep_async_pending(devvm_report_done) ||
+	    privsep_async_pending(devvm_act_done) || devvm.up_open ||
+	    devvm_adapter_alone());
 }
 
 /*
  * dev.vm's adapter (DEV_LINK) to the net VM (NET_DEVVM_LINK): its last
- * state, at most one a DEVVM_LINK_MS; a change sooner waits for the timer
- * and goes as the state is then.  To a new net VM at its READY; zeros
- * when dev.vm's bus ends.  None to a net VM below BUS_MINOR_DEV_LINK.
- * devvm_link_send: 0, or -1 when the send fails.
+ * state, paced.  To a new net VM at its READY; zeros when dev.vm's bus
+ * ends.  None to a net VM below BUS_MINOR_DEV_LINK.  devvm_link_send:
+ * 0, or -1 when the send fails.
  */
-#define DEVVM_LINK_MS	500
-static struct wl_event_source	*devvm_link_timer;
-static uint32_t			 devvm_link_ms;	/* the last one sent's */
-static bool			 devvm_link_sent;
+static struct devvm_pace	devvm_link_pace;
 
 static int
 devvm_link_send(void)
@@ -3428,8 +3567,6 @@ devvm_link_send(void)
 	out.hdr.type = BUS_MSG_NET_DEVVM_LINK;
 	out.hdr.len = sizeof(out.u.dev_link);
 	out.u.dev_link = devvm.link;
-	devvm_link_ms = devvm_ms();
-	devvm_link_sent = true;
 	return (bus_conn_send(&trunk.conn, &out));
 }
 
@@ -3437,27 +3574,15 @@ static int
 devvm_link_due(void *data)
 {
 	(void)data;
-	if (devvm_link_send() != 0)
-		trunk_close("dev.vm's link not sent");
+	devvm_link_tell();
 	return (0);
 }
 
 static void
 devvm_link_tell(void)
 {
-	uint32_t	since = devvm_ms() - devvm_link_ms;
-
-	if (devvm_link_sent && since < DEVVM_LINK_MS) {
-		if (devvm_link_timer == NULL)
-			devvm_link_timer = wl_event_loop_add_timer(
-			    wl_display_get_event_loop(session_dpy),
-			    devvm_link_due, NULL);
-		if (devvm_link_timer != NULL &&
-		    wl_event_source_timer_update(devvm_link_timer,
-		    (int)(DEVVM_LINK_MS - since)) == 0)
-			return;
-	}
-	if (devvm_link_send() != 0)
+	if (devvm_paced(&devvm_link_pace, devvm_link_due) &&
+	    devvm_link_send() != 0)
 		trunk_close("dev.vm's link not sent");
 }
 
@@ -3465,7 +3590,7 @@ devvm_link_tell(void)
  * One message from dev.vm: its HELLO_ACK first, at BUS_MINOR_DEV or
  * more, then its devices' (devvm_take).  Anything else ends its bus.
  * With allow_hotplug=1 a device that comes is let in, as the dom0's
- * are: its AUTH on, once, at its arrival; with 0 the monitor asked if
+ * are: granted at its arrival (devvm_set); with 0 the monitor asked if
  * it is kept (devvm_check).  What changed is said,
  * DEVVM_SAID lines a bus: a dev.vm that churns does not fill the log.
  */

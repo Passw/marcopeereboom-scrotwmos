@@ -1125,7 +1125,9 @@ _Static_assert(sizeof(struct helper_device) ==
  * recorded on swmdata under the screen's password pass, both sides
  * wiping it.  REVOKE: the record removed.  The reply a status then this:
  * consent 1 while it stands, dev its adapter's ids alone; open 1 while
- * the port is the switch's; no pass.  Refused, an error's words.
+ * the port is the switch's, held till the net VM drops it too; no pass.
+ * n, mbps and pass are 0 in every mode but their own.  Refused, an
+ * error's words.
  */
 #define HELPER_UPLINK_LET_IN	1
 #define HELPER_UPLINK_GET	2
