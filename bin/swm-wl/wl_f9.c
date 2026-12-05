@@ -76,12 +76,35 @@ f9_holds(const char *drv)
 	return (strcmp(drv, "pci-stub") == 0 || strcmp(drv, "vfio-pci") == 0);
 }
 
+/* Whether h, a GPU_STATUS (NULL none), is the xHCI given to dev.vm. */
+static bool
+f9_devvm_row(const struct helper_gpu *h)
+{
+	return (h != NULL && h->where == GPU_USB && h->usb == HELPER_USB_DEVVM);
+}
+
 /*
- * What Enter asks on v's row, h its GPU_STATUS (NULL none): its ROM's
- * approval (gpu_approvable), a NIC's measure's, its measure.
+ * What Enter asks of dev.vm's uplink (up, NULL: not read): its consent
+ * taken back while it stands; given, while one device is let in.
  */
 static int
-f9_act_of(const struct helper_gpu *h, const struct f9_dev *v)
+f9_uplink_act(const struct f9_uplink *up)
+{
+	if (up == NULL || !up->read)
+		return (F9_ACT_NONE);
+	if (up->m.consent)
+		return (F9_ACT_UPLINK_OFF);
+	return (up->let_in == 1 ? F9_ACT_UPLINK : F9_ACT_NONE);
+}
+
+/*
+ * What Enter asks on v's row, h its GPU_STATUS (NULL none): its ROM's
+ * approval (gpu_approvable), a NIC's measure's, its measure; on dev.vm's
+ * xHCI, of its uplink (up).
+ */
+static int
+f9_act_of(const struct helper_gpu *h, const struct f9_dev *v,
+    const struct f9_uplink *up)
 {
 	if (h != NULL && gpu_approvable(h))
 		return (F9_ACT_ROM);
@@ -89,6 +112,8 @@ f9_act_of(const struct helper_gpu *h, const struct f9_dev *v)
 		return (F9_ACT_NIC);
 	if (v->meas == F9_MEAS_CAN)
 		return (F9_ACT_MEASURE);
+	if (f9_devvm_row(h))
+		return (f9_uplink_act(up));
 	return (F9_ACT_NONE);
 }
 
@@ -276,7 +301,7 @@ f9_table_fill(struct f9_table *t, const struct gpu_fn *fn, size_t nfn,
 	for (i = 0; i < n; i++) {
 		h = f9_status(gs, all[i].addr);
 		f9_state(&all[i], h, ns);
-		all[i].waits = f9_act_of(h, &all[i]) != F9_ACT_NONE;
+		all[i].waits = f9_act_of(h, &all[i], NULL) != F9_ACT_NONE;
 		t->measuring = t->measuring || all[i].meas == F9_MEAS_RUN;
 	}
 	/*
@@ -951,7 +976,7 @@ f9_usb_read(struct f9_usbs *u, const char *sysroot, const char *addr,
 
 	memset(u, 0, sizeof(*u));
 	u->unread = true;
-	if (h == NULL || h->where != GPU_USB || h->usb == HELPER_USB_DEVVM)
+	if (h == NULL || h->where != GPU_USB || f9_devvm_row(h))
 		return;
 	u->unread = sys_usb_under(sysroot, addr, port, F9_USBS, &n) != 0;
 	u->n = n < F9_USBS ? (int)n : F9_USBS;
@@ -1007,7 +1032,7 @@ f9_dusb(struct f9_detail *d, const struct helper_gpu *h,
 	const char	*w = gpu_usb_words(h->usb), *rule;
 	int		 i;
 
-	if (h->usb == HELPER_USB_DEVVM)
+	if (f9_devvm_row(h))
 		return;
 	f9_dadd(d, h->usb <= HELPER_USB_OFF ? "dev.vm" : "not in dev.vm",
 	    "%s", w != NULL ? w : "-");
@@ -1027,20 +1052,6 @@ f9_dusb(struct f9_detail *d, const struct helper_gpu *h,
 		f9_dadd(d, "", "and %d more", usb->more);
 	if (usb->unread)
 		f9_dadd(d, "", "and others not read");
-}
-
-/*
- * What Enter asks of dev.vm's uplink (up, NULL: not read): its consent
- * taken back while it stands; given, while one device is let in.
- */
-static int
-f9_uplink_act(const struct f9_uplink *up)
-{
-	if (up == NULL || !up->read)
-		return (F9_ACT_NONE);
-	if (up->m.consent)
-		return (F9_ACT_UPLINK_OFF);
-	return (up->let_in == 1 ? F9_ACT_UPLINK : F9_ACT_NONE);
 }
 
 /*
@@ -1200,14 +1211,10 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 	d->vendor = v->vendor;
 	d->device = v->device;
 	h = f9_status(gs, v->addr);
-	d->act = f9_act_of(h, v);
+	d->act = f9_act_of(h, v, up);
 	memset(&d->up_dev, 0, sizeof(d->up_dev));
-	if (d->act == F9_ACT_NONE && h != NULL && h->where == GPU_USB &&
-	    h->usb == HELPER_USB_DEVVM) {
-		d->act = f9_uplink_act(up);
-		if (d->act == F9_ACT_UPLINK)
-			d->up_dev = up->one;
-	}
+	if (d->act == F9_ACT_UPLINK)
+		d->up_dev = up->one;
 	/*
 	 * A question of a card no longer asked so, or not this one, goes; of
 	 * the uplink, of another adapter than the one asked about.
@@ -1231,7 +1238,7 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 		f9_dadd(d, "measure", "%s", v->meas_w);
 	if (h != NULL && h->where == GPU_USB)
 		f9_dusb(d, h, usb);
-	if (h != NULL && h->where == GPU_USB && h->usb == HELPER_USB_DEVVM)
+	if (f9_devvm_row(h))
 		f9_duplink(d, up);
 	if (h != NULL)
 		f9_dgpu(d, h);
@@ -1426,6 +1433,44 @@ f9_pop_line(struct f9_pop *p, int k, const char *fmt, ...)
 	p->p.body[k] = p->body[k];
 }
 
+/*
+ * Each act's confirm word, its popup's key and its name, the popup's
+ * label, and its detail's key state.
+ */
+static const struct {
+	const char	*confirm;
+	const char	*key;
+	const char	*name;
+	int		 state;
+} f9_acts[] = {
+	[F9_ACT_NONE] =		{ "APPROVE", "y", "approve", 0 },
+	[F9_ACT_ROM] =		{ "APPROVE", "Enter", "approve", F9_S_APPROVE },
+	[F9_ACT_MEASURE] =	{ "MEASURE", "y", "measure", F9_S_MEASURE },
+	[F9_ACT_NIC] =		{ "APPROVE", "y", "approve", F9_S_APPROVE },
+	[F9_ACT_UPLINK] =	{ "UPLINK", "Enter", "uplink on", F9_S_UPLINK },
+	[F9_ACT_UPLINK_OFF] =	{ "UPLINK", "y", "uplink off",
+	    F9_S_UPLINK_OFF },
+};
+
+static int
+f9_act_ix(int act)
+{
+	return (act > 0 && (size_t)act < sizeof(f9_acts) / sizeof(f9_acts[0]) ?
+	    act : F9_ACT_NONE);
+}
+
+const char *
+f9_act_confirm(int act)
+{
+	return (f9_acts[f9_act_ix(act)].confirm);
+}
+
+const char *
+f9_act_name(int act)
+{
+	return (f9_acts[f9_act_ix(act)].name);
+}
+
 /* p empty, its question ask's words, its key and label. */
 static void
 f9_pop_start(struct f9_pop *p, const char *key, const char *label)
@@ -1460,8 +1505,9 @@ f9_pop_ask(struct f9_pop *p, const struct f9_detail *d,
 	for (i = 0; i < t->n; i++)
 		if (strcmp(t->d[i].addr, d->addr) == 0)
 			ends = t->d[i].ends;
+	f9_pop_start(p, f9_acts[f9_act_ix(d->ask_act)].key,
+	    f9_act_name(d->ask_act));
 	if (d->ask_act == F9_ACT_ROM) {
-		f9_pop_start(p, "Enter", "approve");
 		(void)snprintf(p->ask, sizeof(p->ask), "Trust the ROM of %s "
 		    "%s?", card, d->addr);
 		if (h != NULL && h->rom_src != GPU_ROM_SRC_NONE)
@@ -1469,7 +1515,6 @@ f9_pop_ask(struct f9_pop *p, const struct f9_detail *d,
 			    h->rom_kib, gpu_rom_src_words(h->rom_src));
 		f9_pop_pass(p, d);
 	} else if (d->ask_act == F9_ACT_UPLINK) {
-		f9_pop_start(p, "Enter", "uplink on");
 		(void)snprintf(p->ask, sizeof(p->ask), "Use adapter %s:%s in "
 		    "dev.vm as the uplink?", d->ask_dev.attr[BUS_DEV_VENDOR],
 		    d->ask_dev.attr[BUS_DEV_PRODUCT]);
@@ -1479,18 +1524,15 @@ f9_pop_ask(struct f9_pop *p, const struct f9_detail *d,
 		f9_pop_line(p, k++, "Kept: through reboots");
 		f9_pop_pass(p, d);
 	} else if (d->ask_act == F9_ACT_UPLINK_OFF) {
-		f9_pop_start(p, "y", "uplink off");
 		(void)snprintf(p->ask, sizeof(p->ask), "Stop the uplink "
 		    "through dev.vm?");
 	} else if (d->ask_act == F9_ACT_MEASURE) {
-		f9_pop_start(p, "y", "measure");
 		(void)snprintf(p->ask, sizeof(p->ask), "Measure %s %s?", card,
 		    d->addr);
 		f9_pop_line(p, k++, "Time: up to %d s",
 		    MON_NICM_DEADLINE_MS / 1000);
 		f9_pop_line(p, k++, "Sleep: blocked until done");
 	} else {
-		f9_pop_start(p, "y", "approve");
 		(void)snprintf(p->ask, sizeof(p->ask), "Approve %s %s?", card,
 		    d->addr);
 		f9_pop_line(p, k++, "Net VM: restarts");
@@ -1531,10 +1573,7 @@ int
 f9_detail_state(const struct f9_detail *d, int w, int rows)
 {
 	return (PANEL_S_BACK | (f9_detail_lines(d, w) > rows ?
-	    PANEL_S_SCROLLS : 0) | (d->act == F9_ACT_MEASURE ? F9_S_MEASURE :
-	    d->act == F9_ACT_UPLINK ? F9_S_UPLINK :
-	    d->act == F9_ACT_UPLINK_OFF ? F9_S_UPLINK_OFF :
-	    d->act != F9_ACT_NONE ? F9_S_APPROVE : 0));
+	    PANEL_S_SCROLLS : 0) | f9_acts[f9_act_ix(d->act)].state);
 }
 
 void

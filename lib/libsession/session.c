@@ -2176,7 +2176,7 @@ session_config_validate(const struct session_config *cfg,
 	if ((cfg->devvm && (cfg->kind != SESSION_KIND_VM ||
 	    (cfg->net != SESSION_NET_NONE && (cfg->net != SESSION_NET_SWITCH ||
 	    cfg->net_tag != NET_TAG_UPLINK ||
-	    cfg->reach != SESSION_REACH_FULL)) || cfg->kernel_path != NULL ||
+	    cfg->reach != SESSION_REACH_GUEST)) || cfg->kernel_path != NULL ||
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
 	    cfg->vfio_group[0] <= 0 || cfg->vfio_container <= 0 ||
@@ -2796,11 +2796,14 @@ session_devvm_config(struct session_config *cfg, const char *daemon,
 	    "dev.vm", DEVVM_RAM, DEVVM_VMM_MEM, errbuf, errlen) != 0)
 		return (-1);
 	cfg->devvm = 1;
-	/* The uplink reaches both; the net VM gives its tag no client's rules. */
+	/*
+	 * The uplink: a link of the net VM's, not a client, so the net VM
+	 * gives its tag no reach; its record carries one, the narrowest.
+	 */
 	if (uplink) {
 		cfg->net = SESSION_NET_SWITCH;
 		cfg->net_tag = NET_TAG_UPLINK;
-		cfg->reach = SESSION_REACH_FULL;
+		cfg->reach = SESSION_REACH_GUEST;
 	}
 	return (0);
 }
@@ -3318,13 +3321,14 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		}
 		cfg->net_fd = ct ? 0 : nt.fd;
 	}
-	if (addr)
-		memcpy(cfg->net_ip, ip, sizeof(cfg->net_ip));
-	if (!addr)
+	if (!addr) {
 		warnx("session %s: net port tag %u, no address",
 		    cfg->name != NULL ? cfg->name : "-",
 		    (unsigned)cfg->net_tag);
-	else if (cfg->net == SESSION_NET_SWITCH)
+		return (0);
+	}
+	memcpy(cfg->net_ip, ip, sizeof(cfg->net_ip));
+	if (cfg->net == SESSION_NET_SWITCH)
 		warnx("session %s: net port tag %u, guest %u.%u.%u.%u",
 		    cfg->name != NULL ? cfg->name : "-", (unsigned)cfg->net_tag,
 		    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,

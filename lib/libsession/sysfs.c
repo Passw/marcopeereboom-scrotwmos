@@ -148,6 +148,20 @@ sys_uevent_field(const char *buf, size_t n, const char *key)
 }
 
 int
+sys_link_base(const char *path, char *buf, size_t len)
+{
+	char	 to[PATH_MAX];
+	char	*b;
+	ssize_t	 n;
+
+	if ((n = readlink(path, to, sizeof(to) - 1)) < 0)
+		return (-1);
+	to[n] = '\0';
+	b = strrchr(to, '/');
+	return (strlcpy(buf, b != NULL ? b + 1 : to, len) < len ? 0 : -1);
+}
+
+int
 sys_block_name(unsigned int maj, unsigned int min, char *out, size_t len)
 {
 	char		 path[sizeof("/sys/dev/block/4294967295:4294967295")];

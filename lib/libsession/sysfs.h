@@ -47,6 +47,8 @@ int	sys_text(const char *dir, const char *file, char *buf, size_t len);
 unsigned long long	sys_num(const char *dir, const char *file,
 			    unsigned long long def);
 
+/* The last part of the symlink path's target into buf: 0, or -1. */
+int	sys_link_base(const char *path, char *buf, size_t len);
 /*
  * value written whole to path, a control file (sysfs, procfs, cgroupfs),
  * in one write: 0, or -1 with errno (ENOENT: no such file).

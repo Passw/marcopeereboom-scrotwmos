@@ -2564,6 +2564,13 @@ struct uplink_hold {
 	int		 up;	/* its carrier then */
 };
 
+/* Whether wired is dev.vm's link, ranked after the radio: not F5's first. */
+static int
+devvm_behind(const char *wired, int devvm_first)
+{
+	return (!devvm_first && strcmp(wired, NET_UPLINK_DEV) == 0);
+}
+
 /* The uplink moved to want, a link of kind: its engine stopped, said. */
 static void
 uplink_move(struct net_dhcp *nd, char *uplink, const char *want,
@@ -2598,8 +2605,8 @@ uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
 	if (mode == BUS_NET_MODE_WIRED_ONLY || mode == BUS_NET_MODE_WIFI_ONLY)
 		want = mode == BUS_NET_MODE_WIRED_ONLY ? wired : radio;
 	else {
-		first = mode == BUS_NET_MODE_WIFI || (!devvm_first &&
-		    strcmp(wired, NET_UPLINK_DEV) == 0) ? radio : wired;
+		first = mode == BUS_NET_MODE_WIFI ||
+		    devvm_behind(wired, devvm_first) ? radio : wired;
 		up = net_dhcp_carrier(first) != 0;
 		ups = net_dhcp_ups(first);
 		if (strcmp(first, h->first) != 0 || up != h->up ||
@@ -2807,21 +2814,6 @@ devvm_mac_take(int s, const struct net_links *nl, const char *radio,
 	return (radio[0] == '\0' || !devvm_mac_same(s, radio, mac));
 }
 
-/* The link down: 0, or -1 when it is not there or does not go down. */
-static int
-devvm_down(int s)
-{
-	struct ifreq	ifr;
-
-	net_ifr(&ifr, NET_UPLINK_DEV);
-	if (ioctl(s, SIOCGIFFLAGS, &ifr) != 0)
-		return (-1);
-	if ((ifr.ifr_flags & IFF_UP) == 0)
-		return (0);
-	ifr.ifr_flags &= ~IFF_UP;
-	return (ioctl(s, SIOCSIFFLAGS, &ifr) == 0 ? 0 : -1);
-}
-
 /* The adapter's MAC the link's, set while it is down: 0, or -1. */
 static int
 devvm_mac_set(int s)
@@ -2834,7 +2826,7 @@ devvm_mac_set(int s)
 	if (memcmp(ifr.ifr_hwaddr.sa_data, devvm_link.mac,
 	    BUS_DEV_LINK_MAC) == 0)
 		return (0);
-	if (devvm_down(s) != 0)
+	if (net_if_down(s, NET_UPLINK_DEV) != 0)
 		return (-1);
 	net_ifr(&ifr, NET_UPLINK_DEV);
 	ifr.ifr_hwaddr.sa_family = ARPHRD_ETHER;
@@ -2860,7 +2852,7 @@ devvm_apply(int s)
 	up = there && devvm_mac_ok && devvm_link.carrier == 1 &&
 	    devvm_mac_set(s) == 0 && net_if_up_nov6(NET_UPLINK_DEV) == 0;
 	if (there && !up)
-		(void)devvm_down(s);
+		(void)net_if_down(s, NET_UPLINK_DEV);
 	net_dhcp_devvm(up);
 	if (up == said)
 		return;
@@ -2928,7 +2920,7 @@ static int
 both(const struct guest_wifi *wf, const char *wired, const char *radio)
 {
 	return (wf->mode == BUS_NET_MODE_BOTH && wired[0] != '\0' &&
-	    (wf->devvm_first || strcmp(wired, NET_UPLINK_DEV) != 0) &&
+	    !devvm_behind(wired, wf->devvm_first) &&
 	    radio[0] != '\0');
 }
 
@@ -3831,6 +3823,8 @@ static struct {
 	int	nic;
 } dev_net;
 
+static void	dev_link_walk(int);
+
 /* Link l, new or changed, or gone; its requests over rt. */
 static void
 dev_link(int rt, const struct nl_link *l, int gone)
@@ -3851,8 +3845,11 @@ dev_link(int rt, const struct nl_link *l, int gone)
 		return;
 	switch (dev_agent_link("/sys", l->name)) {
 	case DEV_LINK_PORT:
-		if (dev_net.port == 0)
+		/* The port found: an adapter seen before it taken now. */
+		if (dev_net.port == 0) {
 			dev_net.port = l->index;
+			dev_link_walk(rt);
+		}
 		return;
 	case DEV_LINK_USB:
 		break;

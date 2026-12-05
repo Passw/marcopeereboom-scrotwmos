@@ -3902,9 +3902,7 @@ f9_sample_rest(unsigned seq)
 	 * only while the row open is still its card and its act.
 	 */
 	if (!ans_f9_ready(&f9_ans, seq, f9d.addr, f9d.ask_act,
-	    f9d.ask_vendor, f9d.ask_device, f9d.ask_act == F9_ACT_MEASURE ?
-	    "MEASURE" : f9d.ask_act == F9_ACT_UPLINK ||
-	    f9d.ask_act == F9_ACT_UPLINK_OFF ? "UPLINK" : "APPROVE"))
+	    f9d.ask_vendor, f9d.ask_device, f9_act_confirm(f9d.ask_act)))
 		return;
 	if (f9_detail_confirm(&f9d))
 		f9_act(&f9d);
@@ -4181,9 +4179,7 @@ f9_detail_done(int rc)
 		break;
 	case F9_DK_NO:
 		warnx("panel 9: %s: %s cancelled", f9d.addr,
-		    f9d.ask_act == F9_ACT_MEASURE ? "measure" :
-		    f9d.ask_act == F9_ACT_UPLINK ? "uplink on" :
-		    f9d.ask_act == F9_ACT_UPLINK_OFF ? "uplink off" : "approval");
+		    f9_act_name(f9d.ask_act));
 		f9_sample();
 		panel_draw();
 		break;

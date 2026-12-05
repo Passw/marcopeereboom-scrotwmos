@@ -210,10 +210,12 @@ int	net_if_sysctl(const char *dir, const char *ifname, const char *leaf,
 int	net_ip6(void);
 
 /*
- * On the AF_INET socket s: bring name up, its other flags kept; or first
- * give it addr and mask (host order), then up.  -1 with the ioctl's errno.
+ * On the AF_INET socket s: bring name up, or down, its other flags kept;
+ * or first give it addr and mask (host order), then up.  -1 with the
+ * ioctl's errno.
  */
 int	net_if_up(int s, const char *name);
+int	net_if_down(int s, const char *name);
 /*
  * A sysfs line of a link (sys_line: len bytes, no newline), or with buf
  * NULL whether the entry exists: 0, or -1.  And whether a link is a

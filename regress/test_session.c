@@ -927,12 +927,18 @@ test_devvm_config(void)
 	/* Its port: on the switch, NET_TAG_UPLINK, -n with no -N. */
 	ASSERT(session_devvm_config(&c, "/usr/bin/swm-vmm", 1, errbuf,
 	    sizeof(errbuf)) == 0 && c.net == SESSION_NET_SWITCH &&
-	    c.net_tag == NET_TAG_UPLINK, "devvm: its port's config");
+	    c.net_tag == NET_TAG_UPLINK &&
+	    c.reach == SESSION_REACH_GUEST,
+	    "devvm: its port's config, the narrowest reach");
 	c.vfio_container = 20;
 	c.vfio_group[0] = 21;
 	c.vfio_fns = "0000:00:14.0";
 	ASSERT(session_config_validate(&c, errbuf, sizeof(errbuf)) == 0,
 	    errbuf);
+	c.reach = SESSION_REACH_FULL;
+	ASSERT(session_config_validate(&c, errbuf, sizeof(errbuf)) != 0,
+	    "devvm: its port with a wider reach refused");
+	c.reach = SESSION_REACH_GUEST;
 	c.bus_fd = 5;
 	c.kernel_fd = 6;
 	memset(c.kernel_hash, 'a', 64);

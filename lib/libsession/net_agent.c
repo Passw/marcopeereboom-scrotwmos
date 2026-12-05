@@ -39,6 +39,7 @@
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/session_caps.h"
+#include "lib/libsession/sysfs.h"		/* sys_link_base */
 #include "lib/libsession/vfio_place.h"	/* VFIO_FN_MAX */
 
 static int	join_down(struct net_agent *, const struct bus_net_wifi_join *);
@@ -388,21 +389,6 @@ count_read(const char *dev, int swap, struct bus_net_count *c)
 	return (net_agent_count(&l, swap, c));
 }
 
-/* The last part of the link path into buf: 0, or -1. */
-static int
-link_base(const char *path, char *buf, size_t len)
-{
-	char	to[PATH_MAX];
-	char	*b;
-	ssize_t	n;
-
-	if ((n = readlink(path, to, sizeof(to) - 1)) < 0)
-		return (-1);
-	to[n] = '\0';
-	b = strrchr(to, '/');
-	return (strlcpy(buf, b != NULL ? b + 1 : to, len) < len ? 0 : -1);
-}
-
 int
 net_agent_nics(const char *sys, struct net_nic *nic, int max)
 {
@@ -425,9 +411,9 @@ net_agent_nics(const char *sys, struct net_nic *nic, int max)
 		    d->d_name) >= (int)sizeof(dir) ||
 		    snprintf(path, sizeof(path), "%s/subsystem", dir) >=
 		    (int)sizeof(path) ||
-		    link_base(path, sub, sizeof(sub)) != 0 ||
+		    sys_link_base(path, sub, sizeof(sub)) != 0 ||
 		    strcmp(sub, "pci") != 0 ||
-		    link_base(dir, addr, sizeof(addr)) != 0 ||
+		    sys_link_base(dir, addr, sizeof(addr)) != 0 ||
 		    sscanf(addr, "0000:00:%2x.%1u%c", &slot, &fn, &end) != 2 ||
 		    strlen(addr) != 12 || fn > 7 ||
 		    !VFIO_PLACE_OK(slot << 3 | fn))

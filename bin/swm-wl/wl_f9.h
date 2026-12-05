@@ -323,6 +323,12 @@ extern const struct panel_keys	f9_keys_list, f9_keys_open;
 int	f9_view_state(const struct f9_view *, const struct f9_table *, int,
 	    int);
 int	f9_detail_state(const struct f9_detail *, int, int);
+/*
+ * Act act's words: the word y confirms it with (ans_f9_ready), and its
+ * name, its popup's label and in the log.
+ */
+const char	*f9_act_confirm(int act);
+const char	*f9_act_name(int act);
 
 /* A popup of F9's (wl_fscreen.h), its words in its own buffers. */
 #define F9_POP_BODY	5

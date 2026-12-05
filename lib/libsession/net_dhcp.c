@@ -31,7 +31,11 @@
 #include <limits.h>
 #include <string.h>
 
-/* dev.vm's adapter's carrier, its MAC checked (net_dhcp_devvm). */
+/*
+ * dev.vm's adapter's carrier, its MAC checked (net_dhcp_devvm): dev.vm's
+ * word, apart from the link's own flags, which net_dhcp_start raises on
+ * an uplink and whose carrier is the trunk's.
+ */
 static int	net_dhcp_devvm_up;
 
 #ifdef NET_DHCP_BUILT

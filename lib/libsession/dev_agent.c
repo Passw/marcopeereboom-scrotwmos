@@ -235,7 +235,6 @@ int
 dev_agent_link(const char *sysroot, const char *ifname)
 {
 	char		 p[PATH_MAX], l[PATH_MAX];
-	const char	*base;
 	ssize_t		 n;
 
 	if (ifname[0] == '\0' || strchr(ifname, '/') != NULL ||
@@ -243,13 +242,9 @@ dev_agent_link(const char *sysroot, const char *ifname)
 		return (DEV_LINK_NONE);
 	/* Its device's driver: virtio-net's is the port. */
 	if (snprintf(p, sizeof(p), "%s/class/net/%s/device/driver", sysroot,
-	    ifname) < (int)sizeof(p) &&
-	    (n = readlink(p, l, sizeof(l) - 1)) > 0) {
-		l[n] = '\0';
-		base = strrchr(l, '/');
-		if (strcmp(base != NULL ? base + 1 : l, "virtio_net") == 0)
-			return (DEV_LINK_PORT);
-	}
+	    ifname) < (int)sizeof(p) && sys_link_base(p, l, sizeof(l)) == 0 &&
+	    strcmp(l, "virtio_net") == 0)
+		return (DEV_LINK_PORT);
 	/* Its place: under a root hub is a USB device's. */
 	if (snprintf(p, sizeof(p), "%s/class/net/%s", sysroot, ifname) >=
 	    (int)sizeof(p) || (n = readlink(p, l, sizeof(l) - 1)) <= 0)

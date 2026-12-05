@@ -124,17 +124,34 @@ net_ip6(void)
 	return (errno == EAFNOSUPPORT ? 0 : -1);
 }
 
-/* Bring name up, its other flags kept (net_tap.h). */
-int
-net_if_up(int s, const char *name)
+/* Name up or down as up says, its other flags kept (net_tap.h). */
+static int
+net_if_set_up(int s, const char *name, int up)
 {
 	struct ifreq	ifr;
 
 	net_ifr(&ifr, name);
 	if (ioctl(s, SIOCGIFFLAGS, &ifr) == -1)
 		return (-1);
-	ifr.ifr_flags |= IFF_UP;
+	if (((ifr.ifr_flags & IFF_UP) != 0) == (up != 0))
+		return (0);
+	if (up)
+		ifr.ifr_flags |= IFF_UP;
+	else
+		ifr.ifr_flags &= ~IFF_UP;
 	return (ioctl(s, SIOCSIFFLAGS, &ifr));
+}
+
+int
+net_if_up(int s, const char *name)
+{
+	return (net_if_set_up(s, name, 1));
+}
+
+int
+net_if_down(int s, const char *name)
+{
+	return (net_if_set_up(s, name, 0));
 }
 
 /*
@@ -395,18 +412,29 @@ net_port_policy(void)
 	return (0);
 }
 
+/* The VLAN device the kernel makes of lower and tag: 0, or -1. */
+static int
+vlan_name(char *name, size_t len, const char *lower, uint32_t tag)
+{
+	int	r = snprintf(name, len, "%s.%u", lower, tag);
+
+	if (r < 0 || (size_t)r >= len) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	return (0);
+}
+
 int
 net_port_name(char *name, size_t len, const char *lower, uint32_t tag)
 {
-	int	r;
-
 	if (tag < BUS_NET_TAG_MIN || tag > BUS_NET_TAG_MAX) {
 		errno = EINVAL;
 		return (-1);
 	}
-	r = tag == NET_TAG_UPLINK ? snprintf(name, len, "%s", NET_UPLINK_DEV) :
-	    snprintf(name, len, "%s.%u", lower, tag);
-	if (r < 0 || (size_t)r >= len) {
+	if (tag != NET_TAG_UPLINK)
+		return (vlan_name(name, len, lower, tag));
+	if (strlcpy(name, NET_UPLINK_DEV, len) >= len) {
 		errno = ENAMETOOLONG;
 		return (-1);
 	}
@@ -451,8 +479,7 @@ net_port_up(int s, const char *lower, uint32_t tag)
 		return (-1);
 	if (tag == NET_TAG_UPLINK) {
 		memset(&ifr, 0, sizeof(ifr));
-		(void)snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s.%u",
-		    lower, tag);
+		(void)vlan_name(ifr.ifr_name, sizeof(ifr.ifr_name), lower, tag);
 		(void)strlcpy(ifr.ifr_newname, name, sizeof(ifr.ifr_newname));
 		if (ioctl(s, SIOCSIFNAME, &ifr) == 0)
 			return (0);
