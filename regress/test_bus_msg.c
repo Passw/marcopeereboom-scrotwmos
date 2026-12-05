@@ -2590,6 +2590,18 @@ test_spawn_job(void)
 	    "spawn exit: id 0 refused");
 	tally_check(bus_msg_validate_spawn_exit(NULL, BUS_SPAWN_FLAGS) == -1,
 	    "spawn exit: NULL");
+	{
+		struct bus_spawn_done	sd = { 0x100 };
+
+		tally_check(bus_msg_validate_spawn_done(&sd) == 0 &&
+		    bus_msg_direction(BUS_MSG_SPAWN_DONE) ==
+		    BUS_DIR_TO_COMPOSITOR,
+		    "spawn done: a wait status, to the compositor");
+		sd.status = 0x10000;
+		tally_check(bus_msg_validate_spawn_done(&sd) == -1 &&
+		    bus_msg_validate_spawn_done(NULL) == -1,
+		    "spawn done: a status past 16 bits, NULL refused");
+	}
 
 	tally_check(bus_msg_direction(BUS_MSG_SPAWN_IN) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_SPAWN_JOB) == BUS_DIR_TO_SESSION &&
@@ -2796,7 +2808,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(524);
+	tally_plan(526);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

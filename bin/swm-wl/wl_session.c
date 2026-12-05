@@ -74,6 +74,11 @@
 #define BUS_SESSION_NAME_MAX		64
 /* How long a disposable may have no window before it ends. */
 #define BUS_DISP_REAP_MS		1000
+/*
+ * The same before its first window: a program that forks and lets go of
+ * its output (SPAWN_DONE) maps its window later, a VM's slower.
+ */
+#define BUS_DISP_FIRST_MS		10000
 /* A shape's name, room left for "-N" in a guest's user (SESSION_USER_MAX). */
 #define BUS_DISP_NAME_MAX		20
 #define BUS_MAX_SURFACES_PER_SESSION	256
@@ -161,6 +166,7 @@ bus_pbuf_create(void *data, uint32_t width, uint32_t height, uint32_t format,
 
 /* --- bus session state --------------------------------------------------- */
 
+static void		 bus_session_idle(struct bus_session *, int);
 static bool		 ws_runs_session(struct swm_workspace *,
 			    struct bus_session *);
 static bool		 bus_session_home(struct bus_session *, const char *);
@@ -176,6 +182,8 @@ struct bus_session {
 	 */
 	char			 owner[BUS_SESSION_NAME_MAX];
 	const char		*end_why;
+	bool			 prog_over;	/* its SPAWN_DONE came */
+	bool			 mapped;	/* it had a window */
 	struct wl_event_source	*timeout_timer;	/* its session_timeout */
 	/*
 	 * Its CREATE out to the monitor (session_bus_launch): on bus_creating,
@@ -916,6 +924,7 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 
 	win_insert(&ww->w);
 	bs->surface_count++;
+	bs->mapped = true;
 	/* libswm draws no border on a dock; asking for one is harmless. */
 	border_create(ww);
 	/*
@@ -2247,14 +2256,13 @@ bus_surface_teardown(struct wl_win *ww)
 	win_remove(&ww->w);
 	bs->surface_count--;
 	/*
-	 * A disposable is used once: its last window gone, it ends, unless
-	 * a window comes within BUS_DISP_REAP_MS (a splash, then the main
-	 * one).  Not while it ends already: no source.
+	 * A disposable is used once: its last window gone, it ends once its
+	 * program is over too, unless a window comes within BUS_DISP_REAP_MS
+	 * (a splash, then the main one).  Not while it ends already: no
+	 * source.
 	 */
-	if (bs->owner[0] != '\0' && bs->surface_count == 0 &&
-	    bs->bus_source != NULL && bs->reap_timer != NULL)
-		(void)wl_event_source_timer_update(bs->reap_timer,
-		    BUS_DISP_REAP_MS);
+	if (bs->surface_count == 0 && bs->bus_source != NULL)
+		bus_session_idle(bs, BUS_DISP_REAP_MS);
 
 	free(ww->w.win_name);
 	free(ww->w.class_name);
@@ -2410,9 +2418,10 @@ bus_session_gone(struct bus_session *bs, const char *why)
 /*
  * A disposable's timer.  Ended by its job (session_bus_dispose_end): a
  * start still out is dropped, destroyed at its answer, else it is gone.
- * Else, a windowed one with no window since the timer was set: gone.
- * XXX a windowed one that never maps a window runs till its owner ends:
- * a hard timeout ends it too.
+ * Else, a windowed one whose program is over, with no window since the
+ * timer was set: gone, whichever of the two came last.  One whose
+ * program runs on with no window runs till its owner ends, or its
+ * session_timeout.
  */
 static int
 bus_session_reap(void *data)
@@ -2425,8 +2434,44 @@ bus_session_reap(void *data)
 		else if (bs->bus_source != NULL)
 			(void)bus_session_gone(bs, bs->end_why);
 	} else if (bs->owner[0] != '\0' && bs->surface_count == 0 &&
-	    bs->bus_source != NULL)
-		(void)bus_session_gone(bs, "its last window closed");
+	    bs->prog_over && bs->bus_source != NULL)
+		(void)bus_session_gone(bs, "its program ended and its last "
+		    "window closed");
+	return (0);
+}
+
+/*
+ * A windowed disposable's idle wait: its reap timer ms on, to end it if
+ * it is idle then (bus_session_reap).  Never while an end is under way
+ * (end_why): the end's time is the end's, and nothing the guest does
+ * moves it.  Any other session: nothing.
+ */
+static void
+bus_session_idle(struct bus_session *bs, int ms)
+{
+	if (bs->owner[0] != '\0' && bs->reap_timer != NULL &&
+	    bs->end_why == NULL)
+		(void)wl_event_source_timer_update(bs->reap_timer, ms);
+}
+
+/*
+ * A SPAWN's program over (SPAWN_DONE): a windowed disposable's, its
+ * idle wait, so it ends with no window left; one that never had a
+ * window, BUS_DISP_FIRST_MS on.  Any other session's, said.  -1 for a
+ * bad one: the session ends.
+ */
+static int
+bus_session_spawn_done(struct bus_session *bs, const struct bus_spawn_done *d)
+{
+	if (bus_msg_validate_spawn_done(d) != 0) {
+		warnx("session %s: a bad SPAWN_DONE", bs->name);
+		return (-1);
+	}
+	wlr_log(WLR_INFO, "session %s: a program ended, status 0x%llx",
+	    bs->name, (unsigned long long)d->status);
+	bs->prog_over = true;
+	bus_session_idle(bs, bs->mapped ? BUS_DISP_REAP_MS :
+	    BUS_DISP_FIRST_MS);
 	return (0);
 }
 
@@ -2449,7 +2494,7 @@ session_bus_dispose_end(struct bus_session *bs, const char *why)
 /*
  * A disposable's session_timeout: its jobs stopped (ctl_session_timeout,
  * TERM, KILL) and it ends once they are, or at the stop's end at the
- * latest; with no job, it ends now.
+ * latest; with no job, it ends now.  An end already under way stands.
  */
 static int
 bus_session_timeout(void *data)
@@ -2458,8 +2503,9 @@ bus_session_timeout(void *data)
 	int			 ms;
 
 	warnx("session %s: its session_timeout ran out", bs->name);
-	if (bs->end_why == NULL)
-		bs->end_why = "its session_timeout ran out";
+	if (bs->end_why != NULL)
+		return (0);
+	bs->end_why = "its session_timeout ran out";
 	ms = ctl_session_timeout(bs);
 	(void)wl_event_source_timer_update(bs->reap_timer, ms > 0 ? ms : 1);
 	return (0);
@@ -2552,6 +2598,8 @@ bus_session_msg(void *arg, struct bus_msg *msg)
 	}
 	if (shm_fd >= 0)
 		close(shm_fd);
+	if (msg->hdr.type == BUS_MSG_SPAWN_DONE)
+		return (bus_session_spawn_done(bs, &msg->u.spawn_done));
 	/* A job's output, stdin taken and end, the control socket's. */
 	if (msg->hdr.type == BUS_MSG_SPAWN_OUT ||
 	    msg->hdr.type == BUS_MSG_SPAWN_IN_TAKEN ||
@@ -4213,6 +4261,8 @@ bus_session_ready(struct bus_session *bs)
 		}
 	}
 	bs->ready = true;
+	/* A session below SPAWN_DONE says no program's end: its windows' do. */
+	bs->prog_over = bs->conn.peer_minor < BUS_MINOR_SPAWN_DONE;
 
 	/*
 	 * Real screen size and current keymap, before any SPAWN can

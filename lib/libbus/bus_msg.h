@@ -40,7 +40,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	17	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	18	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -56,7 +56,8 @@
 					 * DEV_INPUT; 16: SPAWN_JOB,
 					 * _ARG, _IN, _STOP, _OUT, _EXIT,
 					 * _IN_TAKEN, _OUT_TAKEN; 17:
-					 * NET_STATS for 257 ports */
+					 * NET_STATS for 257 ports; 18:
+					 * SPAWN_DONE */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -115,6 +116,11 @@
  * session.
  */
 #define BUS_MINOR_SPAWN_JOB	16
+/*
+ * The minor of SPAWN_DONE: a session sends one for each SPAWN, and only
+ * to a compositor of it or more.
+ */
+#define BUS_MINOR_SPAWN_DONE	18
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -259,6 +265,7 @@
 #define BUS_MSG_SPAWN_ARG	0x0506	/* compositor -> session */
 #define BUS_MSG_SPAWN_IN_TAKEN	0x0507	/* session -> compositor */
 #define BUS_MSG_SPAWN_OUT_TAKEN	0x0508	/* compositor -> session */
+#define BUS_MSG_SPAWN_DONE	0x0509	/* session -> compositor */
 
 /*
  * The control socket (bin/swm-wl/wl_ctl.c, scrotwmctl(1)): a program of
@@ -823,6 +830,20 @@ struct bus_spawn {
 };
 
 /*
+ * BUS_MSG_SPAWN_DONE -- a SPAWN's program is over, its leader reaped and
+ * its process group empty, or none in it holding its output: the
+ * leader's wait(2) status, 0 to 0xffff.  One for each SPAWN; at once for
+ * one that was not run, BUS_SPAWN_NOT_RUN (exit 127, as sh's for a
+ * program it cannot run).  A disposable ends
+ * only once its program is over and its last window closed
+ * (bin/swm-wl/wl_session.c).
+ */
+#define BUS_SPAWN_NOT_RUN	0x7f00
+struct bus_spawn_done {
+	uint64_t	status;
+};
+
+/*
  * BUS_MSG_SPAWN_JOB -- job id runs argc words, len bytes of them, each
  * NUL-terminated, sent next in SPAWN_ARGs; CTL_SPAWN says the same of the
  * CTL_ARGs before it.  len is at most BUS_SPAWN_ARGV_MAX, what the
@@ -1291,6 +1312,7 @@ struct bus_msg {
 		struct bus_scene_items		scene_items;
 		struct bus_scene		scene;
 		struct bus_spawn		spawn;
+		struct bus_spawn_done		spawn_done;
 		struct bus_spawn_job		spawn_job;
 		struct bus_spawn_data		spawn_arg;
 		struct bus_spawn_data		spawn_in;
@@ -1608,7 +1630,8 @@ int		bus_msg_validate_scene(const struct bus_scene *sc,
  * SPAWN_OUT_TAKEN: id not 0, n 1..BUS_SPAWN_WINDOW.  SPAWN_STOP,
  * CTL_STOP, CTL_JOB: id not 0.  SPAWN_EXIT, CTL_EXIT: id not 0, no flag
  * outside flags_ok (a session's BUS_SPAWN_REFUSED alone), status
- * 0..0xffff, and 0 when REFUSED or LOST.  Each 0 if valid, -1 otherwise.
+ * 0..0xffff, and 0 when REFUSED or LOST.  SPAWN_DONE: status
+ * 0..0xffff.  Each 0 if valid, -1 otherwise.
  */
 int		bus_msg_validate_spawn(const struct bus_spawn *sp);
 int		bus_msg_validate_spawn_job(const struct bus_spawn_job *sj);
@@ -1620,6 +1643,7 @@ int		bus_msg_validate_spawn_taken(const struct bus_spawn_taken *t);
 int		bus_msg_validate_spawn_id(const struct bus_spawn_id *si);
 int		bus_msg_validate_spawn_exit(const struct bus_spawn_exit *e,
 		    uint64_t flags_ok);
+int		bus_msg_validate_spawn_done(const struct bus_spawn_done *d);
 
 /*
  * Validate the control socket's messages.  CTL_SESSION: the name

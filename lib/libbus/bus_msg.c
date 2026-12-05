@@ -121,6 +121,8 @@ static const struct msg_info msg_table[] = {
 	    "SPAWN_IN_TAKEN",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SPAWN_OUT_TAKEN,	sizeof(struct bus_spawn_taken),
 	    "SPAWN_OUT_TAKEN",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_SPAWN_DONE,		sizeof(struct bus_spawn_done),
+	    "SPAWN_DONE",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_CTL_SESSIONS,		0,
 	    "CTL_SESSIONS",	BUS_DIR_CTL_TO_SERVER },
 	{ BUS_MSG_CTL_SESSION,		sizeof(struct bus_ctl_session),
@@ -451,6 +453,12 @@ bus_msg_validate_spawn_exit(const struct bus_spawn_exit *e,
 	if ((e->flags & (BUS_SPAWN_REFUSED | BUS_SPAWN_LOST)) && e->status != 0)
 		return (-1);
 	return (0);
+}
+
+int
+bus_msg_validate_spawn_done(const struct bus_spawn_done *d)
+{
+	return (d == NULL || d->status > 0xffff ? -1 : 0);
 }
 
 /* A NUL-terminated string of 1 to len - 1 bytes, zeros after it. */

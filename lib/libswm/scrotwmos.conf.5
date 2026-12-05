@@ -1624,7 +1624,10 @@ cut each other to
 .Li none .
 Its disk is read-only: what it writes is kept in its memory and ends
 with it.
-It ends with its session, and a second after its last window closes.
+It ends with its session, and a second after its program ends and its
+last window closes, whichever comes last: a program that runs on with
+no window keeps it, to its
+.Ic session_timeout .
 Turn SMT off in the firmware of a box that runs disposables: with it
 on, a disposable shares a core's threads with the other sessions.
 The compositor says so in its log when SMT is on.

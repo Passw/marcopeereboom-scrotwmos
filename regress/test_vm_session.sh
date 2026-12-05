@@ -263,7 +263,7 @@ session_disk[vm2]	= $DISK2
 session_cpu_max[vm2]	= 150
 session_uid[vm2]	= 500002
 # A disposable of vm1 (vm_disposable): gvim, on vm1's workspace, gone
-# when its window closes.
+# when its program ends and its window closes.
 session_class[dsp]	= disposable
 session_isolation[dsp]	= vm
 session_daemon[dsp]	= $VMM
@@ -846,9 +846,9 @@ vm_disposable() {
 	fi
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k x -m logo 2>>"$LOG" || true
-	if wait_log "session dsp-1: its last window closed, session gone" \
+	if wait_log "session dsp-1: its program ended and its last window closed, session gone" \
 	    "$LOG" 300; then
-		pass "the disposable ends when its last window closes ($_leg)"
+		pass "the disposable ends when its program ends and its last window closes ($_leg)"
 	else
 		fail "the disposable not ended by its window ($_leg)"
 	fi

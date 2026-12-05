@@ -328,6 +328,7 @@ struct spawn_track {
 	uint64_t		 argc;
 	int			 status;	/* its leader's, once reaped */
 	int			 reaped;
+	int			 done;		/* a SPAWN's: SPAWN_DONE sent */
 	int			 paused;	/* the bus had no room */
 	int			 stops;		/* SPAWN_STOPs taken */
 	int			 err_fd;	/* stderr's, -1: closed */
@@ -1990,16 +1991,34 @@ spawn_job_in_close(struct spawn_track *st)
 }
 
 /*
- * Remove a spawn_track entry, closing its fd and event source.
- * Called from spawn_output_handler when the pipe gets HANGUP
- * (all writers — including grandchildren — have exited), and for a
- * job once it has ended (spawn_job_ended).
+ * A SPAWN's end, to the compositor: its leader's wait status, or
+ * BUS_SPAWN_NOT_RUN.  Only to a compositor that takes it
+ * (BUS_MINOR_SPAWN_DONE).
  */
 static void
-spawn_track_remove(struct spawn_track *st)
+spawn_done(int status)
+{
+	struct bus_msg	msg;
+
+	if (bus.peer_minor < BUS_MINOR_SPAWN_DONE)
+		return;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN_DONE;
+	msg.hdr.len = sizeof(msg.u.spawn_done);
+	msg.u.spawn_done.status = (uint64_t)status & 0xffff;
+	if (bus_conn_send(&bus, &msg) != 0)
+		wlr_log(WLR_ERROR, "spawn: SPAWN_DONE not sent");
+}
+
+/*
+ * A spawn's output pipe closed, what is left in it read and logged; a
+ * job's is sent.  At its HANGUP (all writers -- including grandchildren
+ * -- have exited) and at its removal.
+ */
+static void
+spawn_out_close(struct spawn_track *st)
 {
 	char			*p, *nl;
-	int			 i;
 
 	/* Drain any remaining data before closing; a job's is sent. */
 	if (st->id == 0) {
@@ -2030,10 +2049,25 @@ spawn_track_remove(struct spawn_track *st)
 			    (int)st->pid, p);
 	}
 
+	st->buflen = 0;
 	if (st->source != NULL)
 		wl_event_source_remove(st->source);
+	st->source = NULL;
 	if (st->fd >= 0)
 		close(st->fd);
+	st->fd = -1;
+}
+
+/*
+ * Remove a spawn_track entry: a SPAWN's once it is over and its pipe
+ * closed (spawn_ended), a job's once it has ended (spawn_job_ended).
+ */
+static void
+spawn_track_remove(struct spawn_track *st)
+{
+	int	i;
+
+	spawn_out_close(st);
 	if (st->err_source != NULL)
 		wl_event_source_remove(st->err_source);
 	if (st->err_fd >= 0)
@@ -2050,6 +2084,29 @@ spawn_track_remove(struct spawn_track *st)
 }
 
 /*
+ * A SPAWN is over once its leader is reaped and nothing of it runs on:
+ * its process group is empty (the reaper's sweep), or what is left in
+ * it holds none of its output (the pipe's HANGUP) -- a helper that
+ * forked off, its output let go, does not keep it; a fork that writes
+ * on does.  SPAWN_DONE then, its leader's status; the track goes once
+ * its pipe is closed too.
+ */
+static void
+spawn_ended(struct spawn_track *st)
+{
+	if (st->id != 0 || !st->reaped || (st->pgid != -1 && st->fd >= 0))
+		return;
+	if (!st->done) {
+		wlr_log(WLR_INFO, "spawn: %s over, status 0x%x", st->cmd,
+		    (unsigned)st->status);
+		spawn_done(st->status);
+		st->done = 1;
+	}
+	if (st->fd < 0)
+		spawn_track_remove(st);
+}
+
+/*
  * Event loop callback: spawned app wrote to stdout/stderr.
  * Buffer data and log complete lines.
  */
@@ -2062,11 +2119,11 @@ spawn_output_handler(int fd, uint32_t mask, void *data)
 
 	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
 		/*
-		 * All writers closed the pipe — the spawned process and
-		 * any grandchildren (e.g., programs launched by wmenu-run)
-		 * have exited.  Drain remaining data and clean up.
+		 * All writers closed the pipe.  Drain remaining data and
+		 * close it; the track stays till the program is over.
 		 */
-		spawn_track_remove(st);
+		spawn_out_close(st);
+		spawn_ended(st);
 		return (0);
 	}
 
@@ -2815,66 +2872,63 @@ spawn_child(uint64_t ws, char *const argv[], int in_fd, int out_fd,
 }
 
 /*
- * SPAWN: the keyboard's program, its stdout and stderr logged.  With the
- * table full, or no pipe, it runs without.
+ * SPAWN: the keyboard's program, its stdout and stderr logged, and its
+ * end said (spawn_ended).  One that cannot be run so -- tracked, its
+ * output read -- is refused, never run unwatched, and said over at once
+ * (BUS_SPAWN_NOT_RUN).
  */
 static void
 bus_handle_spawn(struct bus_msg *msg)
 {
 	struct spawn_track	*st = NULL;
-	const char		*cmd;
+	const char		*cmd = NULL, *why = NULL;
 	char			 run[BUS_SPAWN_CMD_MAX + sizeof("exec ")];
 	char			*argv[4];
-	pid_t			 pid;
+	pid_t			 pid = -1;
 	int			 logpipe[2] = { -1, -1 };
 
-	if (bus_msg_validate_spawn(&msg->u.spawn) != 0) {
-		wlr_log(WLR_ERROR, "spawn: command empty or not "
-		    "NUL-terminated");
-		return;
+	if (bus_msg_validate_spawn(&msg->u.spawn) == 0)
+		cmd = (const char *)msg->u.spawn.cmd;
+	if (cmd == NULL)
+		why = "command empty or not NUL-terminated";
+	else if (stopping)
+		/* The stop has its groups: one started now would outlive it. */
+		why = "stopping";
+	else if (spawn_cmd_exec(cmd, run, sizeof(run)) < 0)
+		why = "no command";
+	else if (spawn_count >= SPAWN_TRACK_MAX)
+		why = "the tracking table is full";
+	else if ((st = calloc(1, sizeof(*st))) == NULL)
+		why = "no memory";
+	else if (pipe2(logpipe, O_NONBLOCK | O_CLOEXEC) != 0)
+		why = "no pipe";
+	else if ((st->source = wl_event_loop_add_fd(event_loop, logpipe[0],
+	    WL_EVENT_READABLE, spawn_output_handler, st)) == NULL)
+		why = "its output not watched";
+	else {
+		wlr_log(WLR_INFO, "spawn: %s", cmd);
+		argv[0] = (char *)"/bin/sh";
+		argv[1] = (char *)"-c";
+		argv[2] = run;
+		argv[3] = NULL;
+		if ((pid = spawn_child(msg->u.spawn.ws, argv, -1, logpipe[1],
+		    logpipe[1])) < 0)
+			why = "no fork";
 	}
-	cmd = (const char *)msg->u.spawn.cmd;
-	/* The stop has its groups: one started now would outlive it. */
-	if (stopping) {
-		wlr_log(WLR_ERROR, "spawn: %s: stopping", cmd);
-		return;
-	}
-	wlr_log(WLR_INFO, "spawn: %s", cmd);
-	if (spawn_cmd_exec(cmd, run, sizeof(run)) < 0)
-		return;
-
-	if (spawn_count >= SPAWN_TRACK_MAX)
-		wlr_log(WLR_ERROR,
-		    "spawn: tracking table full (%d), output not captured",
-		    SPAWN_TRACK_MAX);
-	else if (pipe2(logpipe, O_NONBLOCK | O_CLOEXEC) != 0) {
-		wlr_log(WLR_ERROR, "spawn: pipe: %s", strerror(errno));
-		logpipe[0] = logpipe[1] = -1;
-	} else if ((st = calloc(1, sizeof(*st))) == NULL) {
-		wlr_log(WLR_ERROR, "spawn: no memory to track it");
-		close(logpipe[0]);
-		close(logpipe[1]);
-		logpipe[0] = logpipe[1] = -1;
-	}
-
-	argv[0] = (char *)"/bin/sh";
-	argv[1] = (char *)"-c";
-	argv[2] = run;
-	argv[3] = NULL;
-	pid = spawn_child(msg->u.spawn.ws, argv, -1, logpipe[1], logpipe[1]);
 	if (logpipe[1] >= 0)
 		close(logpipe[1]);
-	if (pid < 0) {
+	if (why != NULL) {
+		wlr_log(WLR_ERROR, "spawn: %s: refused: %s",
+		    cmd != NULL ? cmd : "-", why);
+		if (st != NULL && st->source != NULL)
+			wl_event_source_remove(st->source);
 		if (logpipe[0] >= 0)
 			close(logpipe[0]);
 		free(st);
+		spawn_done(BUS_SPAWN_NOT_RUN);
 		return;
 	}
 	wlr_log(WLR_INFO, "spawn: child pid %d: %s", (int)pid, cmd);
-	if (st == NULL)
-		return;
-
-	/* Tracked for its output. */
 	st->pid = pid;
 	st->pgid = pid;	/* child setsid()s: pgid == pid */
 	st->fd = logpipe[0];
@@ -2882,14 +2936,6 @@ bus_handle_spawn(struct bus_msg *msg)
 	st->in_fd = -1;
 	/* Truncate command for log labels (intentional). */
 	strlcpy(st->cmd, cmd, sizeof(st->cmd));
-	st->source = wl_event_loop_add_fd(event_loop, logpipe[0],
-	    WL_EVENT_READABLE, spawn_output_handler, st);
-	if (st->source == NULL) {
-		wlr_log(WLR_ERROR, "spawn: failed to add log fd to event loop");
-		close(logpipe[0]);
-		free(st);
-		return;
-	}
 	spawn_table[spawn_count++] = st;
 }
 
@@ -5332,6 +5378,9 @@ sigchld_handler(int signum, void *data)
 			if (spawn_table[i]->pgid > 0 &&
 			    kill(-spawn_table[i]->pgid, 0) != 0)
 				spawn_table[i]->pgid = -1;
+		/* Each SPAWN over by now; from the end, as one may go. */
+		for (i = spawn_count - 1; i >= 0; i--)
+			spawn_ended(spawn_table[i]);
 	}
 	return (0);
 }
