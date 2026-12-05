@@ -43,11 +43,11 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
-# throttled write; vm_clip 5, the VM's clipboard; vm_disposable 6, a
+# throttled write; vm_clip 5, the VM's clipboard; vm_disposable 9, a
 # disposable of vm1; vm_shape_job 8, a shape started for a job, what it
 # wrote read while it runs and packed at its end, its network the
 # host's cap of its own, and one its session_timeout ends.
-PLAN=150
+PLAN=153
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -317,6 +317,8 @@ bind[latemenu]		= MOD+Shift+o
 program[nomenu]		= swm-no-such-launcher
 bind[nomenu]		= MOD+Shift+p
 program[gvim]		= gvim -f --clean
+# The disposables' list (vm_disposable): kept, and its first line picked.
+program[search]		= sh -c 'tee $WORKDIR/displist | head -n 1'
 bind[gvim]		= MOD+Shift+g
 program[galculator]	= galculator
 bind[galculator]	= MOD+Shift+c
@@ -762,7 +764,7 @@ vm_app() {
 vm_disposable() {
 	_leg="$1"
 	if [ -z "$WTYPE" ]; then
-		skip_note "wtype missing; the disposable not asserted ($_leg)" 6
+		skip_note "wtype missing; the disposable not asserted ($_leg)" 9
 		return
 	fi
 	# The disk is the disposable uid's, 0600: read as root.
@@ -774,11 +776,19 @@ vm_disposable() {
 	wait_lines_above "$LOG" "workspace 2 shown" "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k F7 -m shift -m logo 2>>"$LOG" || true
+	if [ "$(cat "$WORKDIR/displist" 2>/dev/null)" = dsp ]; then
+		pass "MOD+Shift+F7 lists vm1's disposables ($_leg)"
+	else
+		sed 's/^/    /' "$WORKDIR/displist" 2>/dev/null
+		fail "MOD+Shift+F7 did not list vm1's disposables ($_leg)"
+	fi
 	if wait_log "session dsp-1: surface .* on ws 2\$" "$LOG" 600; then
 		pass "a disposable of vm1 opens its window on vm1's workspace ($_leg)"
 	else
 		grep -E "dsp|disposable" "$LOG" | tail -4 | sed 's/^/    /'
 		fail "the disposable's window never reached vm1's workspace ($_leg)"
+		fail "the disposable's border not dashed ($_leg)"
+		fail "the disposable's fullscreen not refused ($_leg)"
 		fail "the disposable's uid not read ($_leg)"
 		fail "the disposable not ended by its window ($_leg)"
 		fail "vm1 not left running ($_leg)"
@@ -793,6 +803,39 @@ vm_disposable() {
 	else
 		grep -E 'guest-std dsp-1' "$SERIAL" | tail -8 | sed 's/^/    /'
 		fail "the disposable's root not read-only ($_leg)"
+	fi
+	# Its focus border, dashed: from its top-left corner, the first
+	# pixel of the focus color, a strip of the top border half red,
+	# half black.  A solid border is all red.
+	_dash=0
+	_i=0
+	while [ $_i -lt 20 ] && [ -n "$GRIM" ] && [ -x "$PPM_REGION" ]; do
+		sleep 1
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$GRIM" -t ppm "$WORKDIR/dsp.ppm" 2>>"$LOG" || true
+		_xy=$("$PPM_REGION" -f -c ff0000 "$WORKDIR/dsp.ppm")
+		_x=${_xy% *}
+		_y=${_xy#* }
+		if [ "${_x:--1}" -ge 0 ] && "$PPM_REGION" -c ff0000 \
+		    "$WORKDIR/dsp.ppm" "$_x" "$_y" $((_x + 64)) \
+		    $((_y + VM_BORDER)) 30 70 > "$WORKDIR/dsp.txt" 2>&1; then
+			_dash=1
+			break
+		fi
+		_i=$((_i + 1))
+	done
+	if [ "$_dash" -eq 1 ]; then
+		pass "the disposable's border is dashed, its mark ($_leg)"
+	else
+		sed 's/^/    /' "$WORKDIR/dsp.txt" 2>/dev/null
+		fail "the disposable's border not dashed ($_leg)"
+	fi
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k e -m shift -m logo 2>>"$LOG" || true
+	if wait_log "fullscreen: refused to disposable dsp-1" "$LOG" 100; then
+		pass "the disposable's window is never fullscreen ($_leg)"
+	else
+		fail "the disposable's fullscreen not refused ($_leg)"
 	fi
 	_pid=$(sed -n 's/^.*session dsp-1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 	_uid=$(awk '/^Uid:/ { print $2 }' "/proc/$_pid/status" 2>/dev/null)

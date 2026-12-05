@@ -1619,8 +1619,13 @@ It ends with its session, and a second after its last window closes.
 Turn SMT off in the firmware of a box that runs disposables: with it
 on, a disposable shares a core's threads with the other sessions.
 The compositor says so in its log when SMT is on.
-Its windows open on the workspace it was started from, in its session's
-border color.
+Its windows open on the workspace it was started from.
+Their border is its session's color in dashes over black, at least two
+pixels wide even with
+.Ic border_width
+0: the compositor draws it outside the window and over all that the
+window draws, so no program in it can draw or cover it.
+Its windows are never fullscreen, and it gets no layer surface.
 .It Ic session_program Ns Bq Ar s
 A disposable's job: the name of a
 .Ic program .
@@ -1648,7 +1653,7 @@ Repeat it for more, up to 8.
 .Ic disposable ,
 bound to
 .Cm MOD+Shift+p ,
-starts the first.
+lists them, and starts the one picked.
 .It Ic session_resume Ns Bq Ar s
 Set to 1 for one start to accept a template's dirty disk.
 Only a template takes it.
@@ -2019,8 +2024,9 @@ session's user, so a screenshot lands in that session's home.
 has no binding of its own.
 .Cm search_win ,
 .Cm search_workspace ,
+.Cm uniconify ,
 and
-.Cm uniconify
+.Cm disposable
 need it.
 .Pp
 .Xr swm-x11 1
@@ -2422,9 +2428,11 @@ Search the windows on this workspace.
 .It Cm spawn_custom
 Start the program that the binding names.
 .It Cm disposable
-Start a disposable of this workspace's session: the first shape its
+Start a disposable of this workspace's session, picked from a list of
+the shapes its
 .Ic session_disposable
-names.
+names; the appliance's list is a panel.
+A session with none shows one line that says so.
 .It Cm panel_ Ns Ar n
 Open tab n.
 .It Cm poweroff

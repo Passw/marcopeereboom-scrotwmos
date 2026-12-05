@@ -405,6 +405,13 @@ wl_win_is_bus(struct wl_win *ww)
 	return (ww != NULL && ww->bus_session != NULL);
 }
 
+bool
+wl_win_is_disposable(struct wl_win *ww)
+{
+	return (wl_win_is_bus(ww) &&
+	    ww->bus_session->cfg.sclass == SESSION_CLASS_DISPOSABLE);
+}
+
 /* --- SHM handling -------------------------------------------------------- */
 
 /*
@@ -629,11 +636,14 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		return;
 	}
 
-	/* No layer surface may render above the lock screen. */
+	/*
+	 * No layer surface may render above the lock screen, nor a
+	 * disposable's at all: it could cover its windows' mark.
+	 */
 	if ((msg->u.surface_create.flags & BUS_CREATE_LAYER) &&
-	    session_locked()) {
-		warnx("session %s: rejecting layer surface during lock",
-		    bs->name);
+	    (session_locked() || bs->cfg.sclass == SESSION_CLASS_DISPOSABLE)) {
+		warnx("session %s: rejecting layer surface %s", bs->name,
+		    session_locked() ? "during lock" : "of a disposable");
 		return;
 	}
 
@@ -2165,6 +2175,7 @@ bus_surface_teardown(struct wl_win *ww)
 	if (ww->scene_tree != NULL) {
 		for (i = 0; i < 4; i++)
 			ww->border[i] = NULL;
+		ww->mark = NULL;
 		wlr_scene_node_destroy(&ww->scene_tree->node);
 		ww->scene_tree = NULL;
 		ww->bus_scene_buf = NULL;	/* destroyed with tree */

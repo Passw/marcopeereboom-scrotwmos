@@ -4835,6 +4835,57 @@ f11_pop_answer(enum panel_answer a, const char *utf8, size_t len,
 }
 
 /*
+ * A list panel's rows (the iconified windows', the disposables'): n of
+ * them, the selected one at at, -1 when it is not in the list.
+ * panel_list_top: the first row drawn, so the selection stays in the
+ * body.  panel_list_key: a key on a list panel: LIST_MOVE, select *to
+ * (Up, Down); LIST_GONE, the list changed under the selection, select
+ * the first; LIST_PICK, act on at (a real Enter on a list drawn);
+ * LIST_NONE, nothing.  On a list a real keyboard opened, no client
+ * moves or acts.
+ */
+enum list_do { LIST_NONE, LIST_MOVE, LIST_GONE, LIST_PICK };
+
+static int
+panel_list_top(int at)
+{
+	return (at >= panel_body ? at - panel_body + 1 : 0);
+}
+
+static enum list_do
+panel_list_key(int panel, xkb_keysym_t sym, bool real, int n, int at,
+    int *to)
+{
+	*to = 0;
+	if (panel_real && !real) {
+		warnx("panel %d: a client's keyboard does nothing here", panel);
+		return (LIST_NONE);
+	}
+	switch (sym) {
+	case XKB_KEY_Up:
+		*to = at > 0 ? at - 1 : 0;
+		return (n > 0 ? LIST_MOVE : LIST_NONE);
+	case XKB_KEY_Down:
+		*to = at == -1 ? 0 : at < n - 1 ? at + 1 : n - 1;
+		return (n > 0 ? LIST_MOVE : LIST_NONE);
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		break;
+	default:
+		return (LIST_NONE);
+	}
+	if (!panel_drawn) {
+		warnx("panel %d: not drawn; nothing done", panel);
+		return (LIST_NONE);
+	}
+	if (at == -1) {
+		warnx("panel %d: the list changed; nothing done", panel);
+		return (LIST_GONE);
+	}
+	return (LIST_PICK);
+}
+
+/*
  * The iconified windows (MOD+Shift+W), a
  * panel with no Fn key: the dom0 runs no search program
  * (DOM0_RUNS_NOTHING).  Its rows are uniconify's (win_iconified_each),
@@ -4899,9 +4950,7 @@ un_first(void)
 static int
 un_top(const struct un_rows *u)
 {
-	int	at = un_at(u);
-
-	return (at >= panel_body ? at - panel_body + 1 : 0);
+	return (panel_list_top(un_at(u)));
 }
 
 static void
@@ -4937,44 +4986,22 @@ un_key(xkb_keysym_t sym, bool real)
 {
 	struct un_rows	 u;
 	struct swm_win	*w;
-	int		 n, at;
+	int		 n, at, to;
 
-	/* On a list a real keyboard opened, no client moves or acts. */
-	if (panel_real && !real) {
-		warnx("panel %d: a client's keyboard does nothing here",
-		    PANEL_UNICONIFY);
-		return;
-	}
 	n = un_list(&u);
 	at = un_at(&u);
-	switch (sym) {
-	case XKB_KEY_Up:
-		if (n > 0)
-			un_sel = u.w[at > 0 ? at - 1 : 0]->handle;
+	switch (panel_list_key(PANEL_UNICONIFY, sym, real, n, at, &to)) {
+	case LIST_MOVE:
+		un_sel = u.w[to]->handle;
 		panel_draw();
 		return;
-	case XKB_KEY_Down:
-		if (n > 0)
-			un_sel = u.w[at == -1 ? 0 : at < n - 1 ? at + 1 :
-			    n - 1]->handle;
-		panel_draw();
-		return;
-	case XKB_KEY_Return:
-	case XKB_KEY_KP_Enter:
-		break;
-	default:
-		return;
-	}
-	if (!panel_drawn) {
-		warnx("panel %d: not drawn; nothing done", PANEL_UNICONIFY);
-		return;
-	}
-	/* The list changed under the selection (a window went). */
-	if (at == -1) {
-		warnx("panel %d: the list changed; nothing done",
-		    PANEL_UNICONIFY);
+	case LIST_GONE:
 		un_first();
 		panel_draw();
+		return;
+	case LIST_PICK:
+		break;
+	default:
 		return;
 	}
 	w = u.w[at];
@@ -4992,6 +5019,138 @@ panel_uniconify(bool real)
 	if (un_list(&u) == 0)
 		return;
 	panel_toggle(PANEL_UNICONIFY, real);
+}
+
+/*
+ * The disposables (MOD+Shift+P), a panel with no Fn key: the dom0 runs
+ * no search program.  Its rows are the shapes that the session of the
+ * workspace it opened on lists (session_disposable); a real Enter starts
+ * the one selected on that workspace (disposable_start).  The selection
+ * is the shape's name: a reload that changes the list moves the rows.
+ * A session that lists none: one line says so.
+ */
+#define PANEL_DISPOSABLE	14
+
+static int		dp_ws = -1;	/* the workspace it opened on */
+static char		dp_sel[SWM_SESSION_NAME_MAX];	/* "": none */
+
+/* The session of the workspace it opened on, and its shapes: how many. */
+static int
+dp_list(struct swm_session **cs)
+{
+	struct swm_workspace	*ws;
+
+	ws = workspace_lookup(&wscr.base, dp_ws);
+	*cs = ws != NULL ? ws_spawn_session(ws) : NULL;
+	return (*cs != NULL ? (*cs)->nshapes : 0);
+}
+
+/* The selected shape's row; -1 when it is not in the list. */
+static int
+dp_at(const struct swm_session *cs, int n)
+{
+	int	i;
+
+	for (i = 0; i < n; i++)
+		if (strcmp(cs->shapes[i], dp_sel) == 0)
+			return (i);
+	return (-1);
+}
+
+static void
+dp_pick(const struct swm_session *cs, int i)
+{
+	(void)strlcpy(dp_sel, cs->shapes[i], sizeof(dp_sel));
+}
+
+/* The first row selected; none, "". */
+static void
+dp_first(void)
+{
+	struct swm_session	*cs;
+
+	dp_sel[0] = '\0';
+	if (dp_list(&cs) > 0)
+		dp_pick(cs, 0);
+}
+
+/* The first row drawn: the selection stays in the body. */
+static int
+dp_top(void)
+{
+	struct swm_session	*cs;
+	int			 n;
+
+	n = dp_list(&cs);
+	return (panel_list_top(dp_at(cs, n)));
+}
+
+
+static void
+dp_line(char *raw, size_t len, int idx)
+{
+	struct swm_session	*cs;
+	int			 n, i;
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Up/Down selects    Enter starts "
+		    "it    Esc closes");
+		return;
+	}
+	if ((n = dp_list(&cs)) == 0) {
+		if (idx == 1)
+			(void)snprintf(raw, len, "  This workspace's session "
+			    "starts no disposable.");
+		return;
+	}
+	if ((i = dp_top() + idx - 1) >= n)
+		return;
+	(void)snprintf(raw, len, "%c %s", strcmp(cs->shapes[i], dp_sel) == 0 ?
+	    '>' : ' ', cs->shapes[i]);
+}
+
+static void
+dp_key(xkb_keysym_t sym, bool real)
+{
+	struct swm_session	*cs;
+	struct swm_workspace	*ws;
+	int			 n, at, to;
+
+	n = dp_list(&cs);
+	at = dp_at(cs, n);
+	switch (panel_list_key(PANEL_DISPOSABLE, sym, real, n, at, &to)) {
+	case LIST_MOVE:
+		dp_pick(cs, to);
+		panel_draw();
+		return;
+	case LIST_GONE:
+		dp_first();
+		panel_draw();
+		return;
+	case LIST_PICK:
+		break;
+	default:
+		return;
+	}
+	if ((ws = workspace_lookup(&wscr.base, dp_ws)) == NULL)
+		return;
+	warnx("panel %d: disposable %s to start", PANEL_DISPOSABLE, dp_sel);
+	panel_close();
+	disposable_start(ws, cs->shapes[at]);
+}
+
+/* MOD+Shift+P: the list opens, for the focused workspace's session. */
+void
+panel_disposable(bool real)
+{
+	struct swm_region	*r = wscr.base.r_focus;
+
+	if (r == NULL || r->ws == NULL)
+		return;
+	/* A client's keys never move a list a real keyboard opened. */
+	if (panel_open == PANEL_NONE || !panel_real || real)
+		dp_ws = r->ws->idx;
+	panel_toggle(PANEL_DISPOSABLE, real);
 }
 
 /*
@@ -5291,6 +5450,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case PANEL_UNICONIFY:
 		un_line(raw, len, idx);
+		break;
+	case PANEL_DISPOSABLE:
+		dp_line(raw, len, idx);
 		break;
 	default:
 		break;
@@ -5698,6 +5860,9 @@ panel_draw(void)
 	if (panel_open == PANEL_UNICONIFY)
 		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+Shift+W "
 		    "iconified");
+	else if (panel_open == PANEL_DISPOSABLE)
+		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+Shift+P "
+		    "disposables");
 	else
 		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+F%d %s",
 		    panel_open, panel_open >= 1 && panel_open <= PANEL_LAST ?
@@ -5763,7 +5928,8 @@ panel_draw(void)
 	panel_body -= ask;
 	nl = panel_help != NULL ? 1 + help_lines() :
 	    panel_open == 1 || panel_open == 9 ||
-	    panel_open == PANEL_UNICONIFY ? 1 + panel_body :
+	    panel_open == PANEL_UNICONIFY ||
+	    panel_open == PANEL_DISPOSABLE ? 1 + panel_body :
 	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? f4_lines() :
 	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES :
@@ -5888,6 +6054,12 @@ panel_draw(void)
 		(void)un_list(&u);
 		top = un_top(&u);
 		panel_more(&g, top > 0, top + panel_body < u.n);
+	} else if (panel_open == PANEL_DISPOSABLE) {
+		struct swm_session	*cs;
+		int			 top;
+
+		top = dp_top();
+		panel_more(&g, top > 0, top + panel_body < dp_list(&cs));
 	}
 	panel_graphs(&g, green, dim);
 
@@ -6926,6 +7098,8 @@ panel_toggle(int n, bool real)
 		/* And the list's: a client's selection, the same. */
 		if (n == PANEL_UNICONIFY && real && !panel_real)
 			un_first();
+		if (n == PANEL_DISPOSABLE && real && !panel_real)
+			dp_first();
 		panel_real = panel_real || real;
 		panel_draw();
 		return;
@@ -6940,7 +7114,8 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if ((n < 1 || n > 12) && n != PANEL_UNICONIFY) {
+	if ((n < 1 || n > 12) && n != PANEL_UNICONIFY &&
+	    n != PANEL_DISPOSABLE) {
 		warnx("panel %d: reserved", n);
 		return;
 	}
@@ -6997,6 +7172,9 @@ panel_toggle(int n, bool real)
 		break;
 	case PANEL_UNICONIFY:
 		un_first();
+		break;
+	case PANEL_DISPOSABLE:
+		dp_first();
 		break;
 	case 4:
 		f4_sel = f4_top = 0;
@@ -7236,6 +7414,8 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		f10_key(sym, key);
 	if (panel_open == PANEL_UNICONIFY)
 		un_key(sym, real);
+	if (panel_open == PANEL_DISPOSABLE)
+		dp_key(sym, real);
 }
 
 /*

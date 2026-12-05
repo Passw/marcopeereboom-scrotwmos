@@ -133,6 +133,7 @@ struct wl_win {
 
 	/* Border rects (children of scene_tree). */
 	struct wlr_scene_rect	*border[4];	/* top, bottom, left, right */
+	struct wlr_scene_tree	*mark;		/* a disposable's dashes */
 
 	/* Foreign-toplevel request listeners. */
 	struct wl_listener	ftl_request_activate;
@@ -449,6 +450,7 @@ bool	panel_shown(void);
 bool	panel_on(struct wlr_output *);
 void	panel_toggle(int n, bool real);
 void	panel_uniconify(bool real);
+void	panel_disposable(bool real);
 void	panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	    enum key_trust key);
 void	panel_refresh(void);
@@ -634,9 +636,13 @@ void	session_bus_hurry(void);
 int	session_bus_launch(struct swm_session *ss);
 struct bus_session *session_bus_dispose(struct swm_session *,
 	    struct swm_session *);
+/* Shape name, of ws's session's list, started there (main.c). */
+void	disposable_start(struct swm_workspace *, const char *name);
 /* End a disposable started for a job; any other session: nothing. */
 void	session_bus_dispose_end(struct bus_session *, const char *why);
 bool	wl_win_is_bus(struct wl_win *);
+/* A window of a disposable: no fullscreen, a mark on its border. */
+bool	wl_win_is_disposable(struct wl_win *);
 void	send_surface_configure(struct bus_session *, struct wl_win *);
 void	bus_surface_teardown(struct wl_win *);
 void	bus_session_send_keymap(struct bus_session *,

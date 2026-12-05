@@ -264,6 +264,7 @@ static struct wl_event_source	*sighup_source;
 
 enum search_action {
 	SEARCH_NONE,
+	SEARCH_DISPOSABLE,
 	SEARCH_NAME_WORKSPACE,
 	SEARCH_UNICONIFY,
 	SEARCH_WIN,
@@ -781,17 +782,50 @@ border_create(struct wl_win *ww)
 	}
 }
 
+/*
+ * A disposable's mark: on its border, dashes of color over black, each
+ * MARK_DASH borders long; the compositor's alone, outside the window's
+ * box and over its buffer, so no guest draws it or covers it.  Made
+ * again at each update, the window's size with it.
+ */
+#define MARK_BW		2	/* the border at least, border_width 0 too */
+#define MARK_DASH	4
+
+static void
+mark_side(struct wlr_scene_tree *t, int x, int y, int len, bool across,
+    int bw, const float color[4])
+{
+	struct wlr_scene_rect	*r;
+	int			 o, d;
+
+	for (o = 0; o < len; o += 2 * MARK_DASH * bw) {
+		d = len - o < MARK_DASH * bw ? len - o : MARK_DASH * bw;
+		if ((r = wlr_scene_rect_create(t, across ? d : bw,
+		    across ? bw : d, color)) == NULL)
+			return;
+		wlr_scene_node_set_position(&r->node, across ? x + o : x,
+		    across ? y : y + o);
+	}
+}
+
 void
 border_update(struct wl_win *ww, bool focused)
 {
 	struct swm_win		*w = &ww->w;
 	float			 color[4];
+	static const float	 black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+	bool			 mark;
 	int			 bw, i;
 
-	bw = border_width;
+	mark = wl_win_is_disposable(ww);
+	bw = mark && border_width < MARK_BW ? MARK_BW : border_width;
+	if (ww->mark != NULL) {
+		wlr_scene_node_destroy(&ww->mark->node);
+		ww->mark = NULL;
+	}
 
-	/* No border for borderless windows. */
-	if (bw <= 0 || FULLSCREEN(w) || !w->bordered) {
+	/* No border for borderless windows; a disposable's always. */
+	if (bw <= 0 || FULLSCREEN(w) || (!w->bordered && !mark)) {
 		for (i = 0; i < 4; i++) {
 			if (ww->border[i] != NULL)
 				wlr_scene_node_set_enabled(
@@ -827,7 +861,15 @@ border_update(struct wl_win *ww, bool focused)
 		if (ww->border[i] == NULL)
 			continue;
 		wlr_scene_node_set_enabled(&ww->border[i]->node, true);
-		wlr_scene_rect_set_color(ww->border[i], color);
+		wlr_scene_rect_set_color(ww->border[i], mark ? black : color);
+	}
+	if (mark && (ww->mark = wlr_scene_tree_create(ww->scene_tree)) !=
+	    NULL) {
+		mark_side(ww->mark, -bw, -bw, w->g.w + 2 * bw, true, bw, color);
+		mark_side(ww->mark, -bw, w->g.h, w->g.w + 2 * bw, true, bw,
+		    color);
+		mark_side(ww->mark, -bw, 0, w->g.h, false, bw, color);
+		mark_side(ww->mark, w->g.w, 0, w->g.h, false, bw, color);
 	}
 
 	/* Top: full width across top edge. */
@@ -865,16 +907,21 @@ border_update(struct wl_win *ww, bool focused)
 	/*
 	 * CSD windows: raise borders above the surface so they cover
 	 * transparent rounded corners instead of bleeding through them.
-	 * SSD windows: keep borders below the surface (default).
+	 * SSD windows: keep borders below the surface (default).  A
+	 * disposable's go above, its mark over them: a buffer of its that
+	 * passes its box (a SURFACE_DAMAGE larger than the window) covers
+	 * neither.
 	 */
 	for (i = 0; i < 4; i++) {
 		if (ww->border[i] == NULL)
 			continue;
-		if (ww->using_csd)
+		if (ww->using_csd || mark)
 			wlr_scene_node_raise_to_top(&ww->border[i]->node);
 		else
 			wlr_scene_node_lower_to_bottom(&ww->border[i]->node);
 	}
+	if (ww->mark != NULL)
+		wlr_scene_node_raise_to_top(&ww->mark->node);
 }
 
 /* --- Pointer constraints (zwp_pointer_constraints_v1) --------------------- */
@@ -2892,6 +2939,12 @@ win_fullscreen_toggle(struct swm_win *w)
 
 	if (WINDOCK(w) || WINDESKTOP(w))
 		return;
+	/* A disposable's window keeps its mark in view (border_update). */
+	if (!FULLSCREEN(w) && wl_win_is_disposable(ww)) {
+		warnx("fullscreen: refused to disposable %s",
+		    bus_session_name(ww->bus_session));
+		return;
+	}
 
 	if (FULLSCREEN(w)) {
 		w->ewmh_flags &= ~SWM_F_FULLSCREEN;
@@ -3572,12 +3625,13 @@ session_spawn_bus(struct swm_session *cs)
 }
 
 /*
- * Send sp to session bs, to run through its /bin/sh -c, landing on the
- * workspace of sr: the words as one command line, each single-quoted
+ * Send sp to session bs, to run through its /bin/sh -c, landing on
+ * workspace ws: the words as one command line, each single-quoted
  * (bus_spawn_cmd), so no metacharacter reaches the shell as one.
  */
 static void
-spawn_bus(struct bus_session *bs, struct spawn_prog *sp, struct swm_region *sr)
+spawn_bus(struct bus_session *bs, struct spawn_prog *sp,
+    struct swm_workspace *ws)
 {
 	char	  cmd[BUS_SPAWN_CMD_MAX];
 	char	**real_args;
@@ -3585,8 +3639,7 @@ spawn_bus(struct bus_session *bs, struct spawn_prog *sp, struct swm_region *sr)
 
 	argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
 	if (bus_spawn_cmd(cmd, argc, real_args) == 0)
-		bus_session_send_spawn(bs, cmd,
-		    (sr != NULL && sr->ws != NULL) ? sr->ws->idx : -1);
+		bus_session_send_spawn(bs, cmd, ws != NULL ? ws->idx : -1);
 	else
 		warnx("spawn: command too long");
 	for (i = 0; i < argc; i++)
@@ -3706,7 +3759,7 @@ action_spawn_custom(const char *name)
 #endif
 	/* host session, or a daemonless stub: bs stays NULL, fork on host. */
 	if (bs != NULL) {
-		spawn_bus(bs, sp, sr);
+		spawn_bus(bs, sp, sr->ws);
 		return;
 	}
 
@@ -3725,29 +3778,33 @@ host:
 }
 
 /*
- * A disposable for the focused workspace's session: a shape it lists,
- * started for it, its program sent to it and its window on this
- * workspace (session_bus_dispose).
+ * Shape name, one that ws's session lists, started for it: its program
+ * sent to it and its window on ws (session_bus_dispose).  A name the
+ * session does not list starts nothing.
  */
-static void
-action_disposable(void)
+void
+disposable_start(struct swm_workspace *ws, const char *name)
 {
-	struct swm_region	*sr = wscr.base.r_focus;
 	struct swm_session	*cs, *shape;
 	struct spawn_prog	*sp;
 	struct bus_session	*bs;
+	int			 i;
 
-	if (sr == NULL || sr->ws == NULL ||
-	    (cs = ws_spawn_session(sr->ws)) == NULL || cs->nshapes == 0) {
-		warnx("disposable: this workspace's session starts none");
+	if ((cs = ws_spawn_session(ws)) == NULL)
+		return;
+	for (i = 0; i < cs->nshapes; i++)
+		if (strcmp(cs->shapes[i], name) == 0)
+			break;
+	if (i == cs->nshapes) {
+		warnx("disposable: session %s lists no %.*s", cs->name,
+		    SWM_SESSION_NAME_MAX, name);
 		return;
 	}
-	/* XXX a menu of the shapes, for a session that lists more than one */
-	if ((shape = session_lookup(sr->ws->s, cs->shapes[0])) == NULL ||
+	if ((shape = session_lookup(ws->s, name)) == NULL ||
 	    shape->sclass != SWM_SESSION_CLASS_DISPOSABLE ||
 	    (sp = spawn_find(shape->program)) == NULL) {
 		warnx("disposable: %s of session %s is not a disposable",
-		    cs->shapes[0], cs->name);
+		    name, cs->name);
 		return;
 	}
 	if ((bs = session_bus_dispose(shape, cs)) == NULL) {
@@ -3755,7 +3812,35 @@ action_disposable(void)
 		    shape->name, cs->name);
 		return;
 	}
-	spawn_bus(bs, sp, sr);
+	spawn_bus(bs, sp, ws);
+}
+
+/*
+ * The shapes the focused workspace's session lists, for the search
+ * program to pick one (search_do_disposable); none, one line that says
+ * so.  The dom0's is a panel (panel_disposable): it runs no program.
+ */
+static int	search_disp_ws = -1;	/* the workspace the pick is for */
+
+static void
+action_disposable(void)
+{
+	struct swm_region	*sr = wscr.base.r_focus;
+	struct swm_session	*cs;
+	FILE			*f;
+	int			 i;
+
+	if (sr == NULL || sr->ws == NULL)
+		return;
+	cs = ws_spawn_session(sr->ws);
+	if ((f = search_list(SEARCH_DISPOSABLE)) == NULL)
+		return;
+	search_disp_ws = sr->ws->idx;
+	if (cs == NULL || cs->nshapes == 0)
+		fprintf(f, "(this workspace's session starts no disposable)\n");
+	for (i = 0; cs != NULL && i < cs->nshapes; i++)
+		fprintf(f, "%s\n", cs->shapes[i]);
+	fclose(f);
 }
 
 static void
@@ -4107,6 +4192,16 @@ search_do_search_win(const char *resp)
 	}
 }
 
+/* The shape picked: started on the workspace it was listed for. */
+static void
+search_do_disposable(const char *resp)
+{
+	struct swm_workspace	*ws;
+
+	if ((ws = workspace_lookup(&wscr.base, search_disp_ws)) != NULL)
+		disposable_start(ws, resp);
+}
+
 /*
  * search_do_uniconify: restore the iconified window whose handle
  * matches the ".handle" suffix in resp ("title.handle").
@@ -4221,6 +4316,9 @@ search_resp_handler(int fd, uint32_t mask, void *data)
 
 		if (n > 0) {
 			switch (search_resp_action) {
+			case SEARCH_DISPOSABLE:
+				search_do_disposable(buf);
+				break;
 			case SEARCH_NAME_WORKSPACE:
 				search_do_name_workspace(buf);
 				break;
@@ -5444,6 +5542,12 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		if (bp != NULL && bp->action == FN_UNICONIFY) {
 			key_set_pressed(wlkb, event->keycode, true);
 			panel_uniconify(wlkb->trust != KEY_PROGRAM);
+			return;
+		}
+		/* The disposables' list too. */
+		if (bp != NULL && bp->action == FN_DISPOSABLE) {
+			key_set_pressed(wlkb, event->keycode, true);
+			panel_disposable(wlkb->trust != KEY_PROGRAM);
 			return;
 		}
 		/*
