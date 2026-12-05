@@ -50,9 +50,12 @@ int	dev_agent_uevent(const char *sysroot, const char *buf, size_t n,
 /*
  * A message from the compositor: an AUTH carried out on the device at
  * its port while that is its id, then the device's DEV_USB into *out.
- * 1 when *out is to be sent; 0 for nothing, an AUTH refused (no such
- * device, another id, a write that failed), said; -1 for any other
- * message, or one that is not valid or names no port, which ends the bus.
+ * Its on lets in the device's interfaces, a network adapter's HID ones
+ * never; a write that fails puts the device out whole.  1 when *out is
+ * to be sent; 0 for nothing, an AUTH refused (no such device, another
+ * id, a write that failed), said; -1 for any other message, one that is
+ * not valid or names no port, or a device let in part that does not go
+ * out again, which ends the bus.
  */
 int	dev_agent_msg(const char *sysroot, const struct bus_msg *in,
 	    struct bus_msg *out, void (*say)(const char *));

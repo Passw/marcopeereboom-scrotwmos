@@ -61,6 +61,23 @@ fake(const char *rel, const char *val)
 	return (fclose(f));
 }
 
+/* root/rel's first character into v[0], NUL when it does not read. */
+static void
+peek(const char *rel, char v[2])
+{
+	char	path[PATH_MAX];
+	FILE	*f;
+	int	c = EOF;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", root, rel);
+	if ((f = fopen(path, "r")) != NULL) {
+		c = fgetc(f);
+		(void)fclose(f);
+	}
+	v[0] = c == EOF ? '\0' : (char)c;
+	v[1] = '\0';
+}
+
 /* A USB device at port: its stamp's attributes and authorized. */
 static int
 fake_usb(const char *port, const char *vid, const char *pid,
@@ -107,9 +124,8 @@ static void
 test_agent(void)
 {
 	struct bus_msg	m, in;
-	char		ev[512], path[PATH_MAX], v[8];
+	char		ev[512], v[2];
 	size_t		n;
-	FILE		*f;
 	int		ok;
 
 	ok = dev_agent_usb(root, "1-1", &m) == 0 &&
@@ -174,18 +190,13 @@ test_agent(void)
 	said[0] = '\0';
 	ok = dev_agent_msg(root, &in, &m, say) == 1 &&
 	    m.hdr.type == BUS_MSG_DEV_USB && m.u.dev_usb.authorized == 1 &&
-	    strstr(said, "1-1 0627:0001 authorized") != NULL;
-	(void)snprintf(path, sizeof(path), "%s/bus/usb/devices/1-1/authorized",
-	    root);
-	v[0] = '\0';
-	if ((f = fopen(path, "r")) != NULL) {
-		if (fgets(v, sizeof(v), f) == NULL)
-			v[0] = '\0';
-		(void)fclose(f);
-	}
+	    strcmp(said, "dev: 1-1 0627:0001 authorized\n") == 0;
+	peek("bus/usb/devices/1-1/authorized", v);
+	ok = ok && v[0] == '1';
+	peek("bus/usb/devices/1-1/1-1:1.0/authorized", v);
 	ok = ok && v[0] == '1';
 	tally_check(ok, "agent: an AUTH carried out, the device said again "
-	    "authorized");
+	    "authorized, its HID interface let in");
 
 	in.u.dev_auth.id = 0x046dc52b;
 	said[0] = '\0';
@@ -207,6 +218,55 @@ test_agent(void)
 	tally_check(ok, "agent: an AUTH of another id, of no device, refused "
 	    "and said; one naming a path, one not valid, any other message "
 	    "ends the bus");
+}
+
+/* An AUTH on of the device at port, id. */
+static int
+auth(const char *port, uint32_t id, struct bus_msg *m)
+{
+	struct bus_msg	in;
+
+	memset(&in, 0, sizeof(in));
+	in.hdr.type = BUS_MSG_DEV_AUTH;
+	in.hdr.len = sizeof(in.u.dev_auth);
+	(void)strlcpy(in.u.dev_auth.port, port, sizeof(in.u.dev_auth.port));
+	in.u.dev_auth.id = id;
+	in.u.dev_auth.on = 1;
+	said[0] = '\0';
+	return (dev_agent_msg(root, &in, m, say));
+}
+
+static void
+test_ifaces(void)
+{
+	struct bus_msg	m;
+	char		v[2];
+	int		ok;
+
+	/* CDC's two interfaces, a HID one, one whose class does not read. */
+	ok = fake("bus/usb/drivers_probe", "") == 0 &&
+	    auth("1-5", 0x0525a4a2, &m) == 1 && m.u.dev_usb.authorized == 1 &&
+	    strcmp(said, "dev: 1-5 0525:a4a2 authorized, a network adapter: "
+	    "its HID interfaces not\n") == 0;
+	peek("bus/usb/devices/1-5/1-5:1.0/authorized", v);
+	ok = ok && v[0] == '1';
+	peek("bus/usb/devices/1-5/1-5:1.1/authorized", v);
+	ok = ok && v[0] == '1';
+	peek("bus/usb/devices/1-5/1-5:1.2/authorized", v);
+	ok = ok && v[0] == '0';
+	peek("bus/usb/devices/1-5/1-5:1.3/authorized", v);
+	ok = ok && v[0] == '0';
+	peek("bus/usb/drivers_probe", v);
+	ok = ok && v[0] == '1';
+	tally_check(ok, "ifaces: a network adapter's CDC interfaces let in "
+	    "and probed, its HID one and one of no class out");
+
+	ok = auth("1-6", 0x0525a4a2, &m) == 0 &&
+	    strcmp(said, "dev: 1-6: authorized not set to 1\n") == 0;
+	peek("bus/usb/devices/1-6/authorized", v);
+	ok = ok && v[0] == '0';
+	tally_check(ok, "ifaces: an interface's write that fails puts the "
+	    "device out whole, said");
 }
 
 static void
@@ -563,7 +623,7 @@ main(void)
 	const char	*tmp = getenv("TMPDIR");
 	char		 rm[sizeof(root) + 16];
 
-	tally_plan(14);
+	tally_plan(16);
 	(void)snprintf(root, sizeof(root), "%s/test_dev_agent.XXXXXX",
 	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
 	if (mkdtemp(root) == NULL) {
@@ -573,11 +633,27 @@ main(void)
 	if (fake_usb("1-1", "0627", "0001", "QEMU USB Keyboard", "0") != 0 ||
 	    fake_usb("1-2", "06zz", "0001", "bad", "0") != 0 ||
 	    fake_usb("1-3", "0627", "0001", "bad", "2") != 0 ||
-	    fake_usb("1-4", "0627", "0001", "QEMU USB Keyboard", "0") != 0) {
+	    fake_usb("1-4", "0627", "0001", "QEMU USB Keyboard", "0") != 0 ||
+	    fake("bus/usb/devices/1-1/1-1:1.0/bInterfaceClass", "03") != 0 ||
+	    fake("bus/usb/devices/1-1/1-1:1.0/authorized", "0") != 0 ||
+	    fake_usb("1-5", "0525", "a4a2", "RNDIS/Ethernet Gadget", "0") != 0 ||
+	    fake("bus/usb/devices/1-5/1-5:1.0/bInterfaceClass", "02") != 0 ||
+	    fake("bus/usb/devices/1-5/1-5:1.0/authorized", "0") != 0 ||
+	    fake("bus/usb/devices/1-5/1-5:1.0/net/usb0/address", "") != 0 ||
+	    fake("bus/usb/devices/1-5/1-5:1.1/bInterfaceClass", "0a") != 0 ||
+	    fake("bus/usb/devices/1-5/1-5:1.1/authorized", "0") != 0 ||
+	    fake("bus/usb/devices/1-5/1-5:1.2/bInterfaceClass", "03") != 0 ||
+	    fake("bus/usb/devices/1-5/1-5:1.2/authorized", "0") != 0 ||
+	    fake("bus/usb/devices/1-5/1-5:1.3/authorized", "0") != 0 ||
+	    fake_usb("1-6", "0525", "a4a2", "RNDIS/Ethernet Gadget", "0") != 0 ||
+	    fake("bus/usb/devices/1-6/1-6:1.0/bInterfaceClass", "02") != 0 ||
+	    fake("bus/usb/devices/1-6/1-6:1.0/authorized/x", "") != 0 ||
+	    fake("bus/usb/drivers_probe", "") != 0) {
 		perror("fake sysfs");
 		return (1);
 	}
 	test_agent();
+	test_ifaces();
 	test_table();
 	test_input();
 	test_translate();

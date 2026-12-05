@@ -95,9 +95,10 @@
  *             program's; the place's stays the dom0's; dev_vm removed
  *             again after
  *   devnet    boot 32, dev_vm still on: a USB network adapter
- *             (--usb-net) plugged into dev.vm's xHCI, let in by F7,
- *             its frames redirected to its port; F9's consent under the
- *             password, the monitor's gate open, the lease still on the
+ *             (--usb-net) plugged into dev.vm's xHCI, let in by F7 as
+ *             a network adapter (no HID interface of it), its frames
+ *             redirected to its port; F9's consent under the password,
+ *             the monitor's gate open, the lease still on the
  *             PCI NIC; F5's v: dev.vm's link first, the lease on it; v
  *             again: on the NIC; the NIC's cable out, the lease on
  *             dev.vm's link
@@ -238,7 +239,8 @@
 #define DEVNET_BOOT	32		/* devnet: dev.vm's adapter the uplink */
 /* qemu's usb-net in dev.vm, as the compositor says it, then let in. */
 #define DEVNET_ADAPTER	"0525:a4a2 class 02, not authorized"
-#define DEVNET_AUTH	"dev: 1-1 0525:a4a2 authorized"
+#define DEVNET_AUTH	"dev: 1-1 0525:a4a2 authorized, a network adapter: " \
+			    "its HID interfaces not"
 /* dev.vm's agent: its frames to its port (guest.c's dev_link). */
 #define DEVNET_REDIRECT	"the adapter, its frames through the port"
 /* F9's consent, the monitor's gate, then the net VM's lease on it. */
@@ -3450,10 +3452,10 @@ devvm_leg:
 	    "until F7 accepted it, then its motion a program's%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	tally_check(boot_why(DEVNET_BOOT)[0] == '\0', "devnet: a USB network "
-	    "adapter in dev.vm let in by F7, its frames to its port; F9's "
-	    "consent under the password; the gate open; F5's v puts its link "
-	    "first and last, the lease follows; the PCI NIC's cable out, and "
-	    "the net VM's lease on dev.vm's link%s%s",
+	    "adapter in dev.vm let in by F7 as one, its frames to its port; "
+	    "F9's consent under the password; the gate open; F5's v puts its "
+	    "link first and last, the lease follows; the PCI NIC's cable out, "
+	    "and the net VM's lease on dev.vm's link%s%s",
 	    boot_why(DEVNET_BOOT)[0] != '\0' ? ": " : "",
 	    boot_why(DEVNET_BOOT));
 

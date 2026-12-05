@@ -3961,7 +3961,8 @@ dev_link_read(int lfd, int rt)
 /*
  * The device VM's role (swm_dev=usb, which only -O writes): its kernel held
  * to what dev.vm is given -- no modules, and no USB device authorized at its
- * arrival on any of the controllers' root hubs, read back from sysfs as 0 --
+ * arrival on any of the controllers' root hubs, nor an interface of one,
+ * read back from sysfs as 0 --
  * then its bus, on which the compositor's handshake comes first, each device
  * said (dev_agent.h) and each AUTH carried out.  The kernel's uevents are
  * heard before the walk, so no device comes unsaid between them; one said
@@ -3988,7 +3989,7 @@ guest_dev_usb(void)
 	DIR			*d;
 	socklen_t		 salen;
 	ssize_t			 n;
-	char			 p[PATH_MAX], v[16], line[96];
+	char			 p[PATH_MAX], q[PATH_MAX], v[16], line[96];
 	int			 hubs = 0, devs = 0, st, fd, ufd, lfd, rt, rc;
 	int			 i;
 
@@ -4022,10 +4023,18 @@ guest_dev_usb(void)
 	dev_link_walk(rt);
 	while ((e = readdir(d)) != NULL) {
 		if (strncmp(e->d_name, "usb", 3) == 0) {
-			/* A root hub: its devices wait for dom0's word. */
+			/*
+			 * A root hub: its devices wait for dom0's word, their
+			 * interfaces for the agent's.
+			 */
 			if (snprintf(p, sizeof(p), "/sys/bus/usb/devices/%s",
 			    e->d_name) >= (int)sizeof(p) ||
 			    sys_line(p, "authorized_default", v,
+			    sizeof(v)) != 0 || strcmp(v, "0") != 0 ||
+			    snprintf(q, sizeof(q), "%s/interface_authorized_"
+			    "default", p) >= (int)sizeof(q) ||
+			    sys_put(q, "0") != 0 || sys_line(p,
+			    "interface_authorized_default", v,
 			    sizeof(v)) != 0 || strcmp(v, "0") != 0) {
 				guest_say("dev: a root hub authorizes its "
 				    "devices\n");
