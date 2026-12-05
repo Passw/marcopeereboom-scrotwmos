@@ -1023,6 +1023,7 @@ check-backup-vm.needs = libcompat libsession libkeys swmtool ttd tt \
 check-months.needs = $(check-backup-vm.needs)
 
 check-vm.needs = swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
+check-vm-cold.needs = $(check-vm.needs)
 
 # A VM's frames as dma-bufs: only where the monitor reads the GPUs (PID 1
 # on a kernel with pci-stub); elsewhere it fails, it never skips to a
@@ -3300,7 +3301,7 @@ install-proof:
 # The whole ladder in one word: build everything, and every suite this
 # box can run, at once; each suite's output whole as it ends (-O).
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-CHECK_ALL = all vmm test check-fuzz check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-backup-vm check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
+CHECK_ALL = all vmm test check-fuzz check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-vm-cold check-backup-vm check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
 check-all: $(CHECK_ALL)
 
 # Each suite is a make of regress/Makefile of its own (REGRESS), after
@@ -3322,7 +3323,8 @@ check-all: $(CHECK_ALL)
 # suite's needs.
 REGRESS_SUITES = test check-x11 check-wl check-e2e check-compositor-e2e \
     check-x11-e2e check-container check-ns check-seat check-root \
-    check-build check-backup-vm check-months check-vm check-vm-dmabuf \
+    check-build check-backup-vm check-months check-vm check-vm-cold \
+    check-vm-dmabuf \
     check-sleep-resume check-power-off check-handoff check-vm-switch \
     check-vm-switch-nics check-fuzz check-tsan check-kernel check-install \
     check-boot \
@@ -3360,9 +3362,15 @@ check-ta-%: regress-tools $(check-ta.needs)
 # that boots them runs after it, never while they are written, and so
 # does kernel-host.
 ifneq ($(filter check-build,$(RUN_GOALS)),)
-check-kernel check-vm check-root check-install check-boot check-backup-vm \
-    check-months check-vm-switch check-hostboot check-gfx-fuzz \
-    kernel-host: | check-build
+check-kernel check-vm check-vm-cold check-root check-install check-boot \
+    check-backup-vm check-months check-vm-switch check-hostboot \
+    check-gfx-fuzz kernel-host: | check-build
+endif
+
+# A timing: check-vm-cold runs after the run's other goals, alone, not
+# beside suites that load the box.
+ifneq ($(filter check-vm-cold,$(RUN_GOALS)),)
+check-vm-cold: | $(filter-out check-vm-cold,$(RUN_GOALS))
 endif
 
 regress: swm-x11
@@ -3384,4 +3392,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer vmm stub musl-root root-prefix-gone musl-root-again glibc-root glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer vmm stub musl-root root-prefix-gone musl-root-again glibc-root glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-cold check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt
