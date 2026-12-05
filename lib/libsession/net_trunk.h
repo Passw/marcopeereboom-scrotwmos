@@ -79,11 +79,16 @@ struct net_trunk {
 	int		ready;		/* READY of this gen taken */
 	int		lease;		/* its uplink holds a lease (UPLINK) */
 	uint64_t	ready_by;	/* READY due by then */
-	uint64_t	sent;		/* bit tag - 1: the trunk took its ADD */
-	uint64_t	chan_sent;	/* bit: its ADD went on the channel */
-	uint64_t	dropping;	/* bit: its DEL owed or gone, the slot
-					 * held until DROPPED */
-	uint64_t	del_owed;	/* bit: its DEL waits for room */
+	/* Bit arrays, bit tag - 1 (setbit). */
+	uint8_t		sent[NET_SWITCH_TAG_BYTES];	/* the trunk took its
+							 * ADD */
+	uint8_t		chan_sent[NET_SWITCH_TAG_BYTES]; /* its ADD went on
+							  * the channel */
+	uint8_t		dropping[NET_SWITCH_TAG_BYTES];	/* its DEL owed or
+							 * gone, the slot held
+							 * until DROPPED */
+	uint8_t		del_owed[NET_SWITCH_TAG_BYTES];	/* its DEL waits for
+							 * room */
 	uint64_t	drop_ms[NET_SWITCH_PORTS];	/* when each tag's DEL
 							 * was owed */
 	int		chan_pend;	/* a record waits for room */
@@ -164,16 +169,15 @@ int	net_trunk_chan_owed(struct net_trunk *t, const int *ports,
 
 /*
  * Send an ADD for every live port the trunk was not sent: ports[tag - 1]
- * is the port's switch end, or -1; a tag whose bit is in taps
- * (NET_TRUNK_TAG_BIT) is a container's tap, its ADD an ADD_TAP.  0 when
+ * is the port's switch end, or -1; a tag whose bit is in taps (a bit
+ * array, bit tag - 1) is a container's tap, its ADD an ADD_TAP.  0 when
  * all went or one waits for room (net_trunk_wants_write); -1 when the
  * trunk must be killed: gone, a send that failed otherwise, or none taken
  * for NET_TRUNK_STALL_MS while one waits -- a trunk that takes them
  * slowly is not stalled.
  */
-#define NET_TRUNK_TAG_BIT(tag)	(1ULL << ((tag) - 1))
 int	net_trunk_ctl_owed(struct net_trunk *t, const int *ports,
-	    uint64_t taps, uint64_t now);
+	    const uint8_t *taps, uint64_t now);
 
 /*
  * The port for tag is released: a DEL if the trunk was sent its ADD.  0

@@ -24,6 +24,7 @@
  * launches, polls and reaps; this decides.
  */
 
+#include <sys/param.h>	/* howmany, NBBY */
 #include <sys/types.h>
 
 #include <stddef.h>
@@ -156,28 +157,10 @@ int	mon_screen_gfx_reaped(struct mon_screen *s, pid_t pid, uint64_t now);
 /* Whether the backoff came to its longest wait: 1 once, until a reset. */
 int	mon_screen_capped(struct mon_screen *s);
 
-/* A set of the monitor's slots, a bit each. */
+/* A set of the monitor's slots, a bit each (setbit, <sys/param.h>). */
 struct mon_slots {
-	uint64_t	w[(MONITOR_MAX_SESSIONS + 63) / 64];
+	uint8_t		b[howmany(MONITOR_MAX_SESSIONS, NBBY)];
 };
-
-static inline void
-mon_slots_set(struct mon_slots *m, int i)
-{
-	m->w[i / 64] |= 1ULL << (i % 64);
-}
-
-static inline void
-mon_slots_clear(struct mon_slots *m, int i)
-{
-	m->w[i / 64] &= ~(1ULL << (i % 64));
-}
-
-static inline int
-mon_slots_has(const struct mon_slots *m, int i)
-{
-	return ((m->w[i / 64] >> (i % 64)) & 1);
-}
 
 /*
  * An end of the screen, and the sessions whose sources were in its last

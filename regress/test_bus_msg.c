@@ -935,7 +935,8 @@ test_net_stats(void)
 	    "stats: the uplink with no ifindex, refused");
 	s.up.ifindex = 2;
 	s.up.rx_bytes = 9;
-	s.held = 1ULL | 1ULL << (BUS_NET_STATS_PORTS - 1);
+	setbit(s.held, 0);
+	setbit(s.held, BUS_NET_STATS_PORTS - 1);
 	s.port[0].ifindex = 3;
 	s.port[BUS_NET_STATS_PORTS - 1].ifindex = 4;
 	s.port[0].drops = 1;
@@ -948,10 +949,14 @@ test_net_stats(void)
 	tally_check(bus_msg_validate_net_stats(&s) == -1,
 	    "stats: no uplink with its counts, refused");
 	s.uplink = 1;
-	s.held |= 1ULL << BUS_NET_STATS_PORTS;
+	setbit(s.held, BUS_NET_STATS_PORTS);
 	tally_check(bus_msg_validate_net_stats(&s) == -1,
 	    "stats: a port past the switch's, refused");
-	s.held &= ~(1ULL << BUS_NET_STATS_PORTS);
+	clrbit(s.held, BUS_NET_STATS_PORTS);
+	setbit(s.held, BUS_NET_STATS_HELD * NBBY - 1);
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: the last bit of held's padding, refused");
+	clrbit(s.held, BUS_NET_STATS_HELD * NBBY - 1);
 	s.port[1].tx_pkts = 1;
 	tally_check(bus_msg_validate_net_stats(&s) == -1,
 	    "stats: a port not held with a count, refused");
@@ -2791,7 +2796,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(523);
+	tally_plan(524);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

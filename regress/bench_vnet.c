@@ -515,7 +515,7 @@ main(void)
 
 	pingpong("pingpong tap", 0, 1);
 	pingpong("pingpong trunk 1 port", 1, 1);
-	pingpong("pingpong trunk 32 ports", 1, NET_SWITCH_PORTS);
+	pingpong("pingpong trunk, every port", 1, NET_SWITCH_PORTS);
 	stream("stream tap", 0, 1, 1);
 	stream("stream trunk 1/1 port", 1, 1, 1);
 	stream("stream trunk 1/32 active", 1, NET_SWITCH_PORTS, 1);

@@ -37,7 +37,8 @@
 
 struct net_agent {
 	const char	*lower;		/* the trunk's device, "eth0": its log */
-	uint64_t	 held;		/* bit tag - 1: a port it has up */
+	uint8_t		 held[BUS_NET_STATS_HELD];	/* bit tag - 1: a port
+							 * it has up */
 	uint64_t	 peer_minor;	/* the compositor's bus minor */
 	void		(*say)(const char *line);	/* the log */
 	int		 pid1;		/* PID 1's end for a port's ADD and DEL */

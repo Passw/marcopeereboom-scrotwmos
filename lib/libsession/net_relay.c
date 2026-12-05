@@ -36,7 +36,7 @@ void
 net_relay_trunk(struct net_relay *r, uint64_t gen)
 {
 	r->gen = gen;
-	r->dels = 0;
+	memset(r->dels, 0, sizeof(r->dels));
 	r->ready = 0;
 	r->timed = 0;
 	r->time_ms = 0;
@@ -82,7 +82,7 @@ net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
 	}
 	if (in->op != MON_SYNC_DEL)
 		return (0);
-	r->dels |= 1ULL << (in->tag - 1);
+	setbit(r->dels, in->tag - 1);
 	out->hdr.type = BUS_MSG_NET_PORT_DEL;
 	out->hdr.len = sizeof(out->u.net_port_del);
 	out->u.net_port_del.tag = in->tag;
@@ -158,9 +158,9 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	    NET_SWITCH_PORTS) != 0)
 		return (-1);
 	tag = m->u.net_port_dropped.tag;
-	if ((r->dels & 1ULL << (tag - 1)) == 0)
+	if (isclr(r->dels, tag - 1))
 		return (-1);
-	r->dels &= ~(1ULL << (tag - 1));
+	clrbit(r->dels, tag - 1);
 	out->op = MON_SYNC_DROPPED;
 	out->tag = tag;
 	return (1);
@@ -212,8 +212,8 @@ net_relay_rate(const struct net_relay *r, uint32_t tag,
 	} else {
 		now = &r->stats.port[tag - 1];
 		was = &r->stats_was.port[tag - 1];
-		in_now = (r->stats.held >> (tag - 1)) & 1;
-		in_was = (r->stats_was.held >> (tag - 1)) & 1;
+		in_now = isset(r->stats.held, tag - 1) != 0;
+		in_was = isset(r->stats_was.held, tag - 1) != 0;
 	}
 	if (!in_now)
 		return (-1);

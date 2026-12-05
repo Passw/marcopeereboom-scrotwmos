@@ -237,12 +237,12 @@ mon_screen_ended(struct mon_screen *s, const struct mon_slots *in_scene,
 
 	memset(named, 0, sizeof(*named));
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (!mon_slots_has(in_scene, i)) {
+		if (isclr(in_scene->b, i)) {
 			s->ends[i] = 0;
 			continue;
 		}
 		if (++s->ends[i] >= SCREEN_ENDS_NAMED) {
-			mon_slots_set(named, i);
+			setbit(named->b, i);
 			s->ends[i] = 0;
 		}
 	}

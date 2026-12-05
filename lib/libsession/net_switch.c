@@ -41,8 +41,8 @@
 #define NS		1000000000ULL
 #define NS_MS		1000000ULL
 
-/* bytag holds slot + 1 in a byte, 0 for none. */
-_Static_assert(NET_SWITCH_PORTS < 256, "a slot + 1 must fit bytag");
+/* bytag holds slot + 1, 0 for none. */
+_Static_assert(NET_SWITCH_PORTS < UINT16_MAX, "a slot + 1 must fit bytag");
 /*
  * The longest token wait is the largest debt -- an ETH_FRAME_LEN frame
  * charged on a single token -- at the least rate, a byte a second.  It
@@ -257,7 +257,7 @@ port_take(struct net_switch *sw, int fd, uint16_t tag, uint64_t rate,
 	p->burst = burst;
 	p->tokens = (int64_t)burst;
 	p->stamp = now;
-	sw->bytag[tag] = (uint8_t)(slot + 1);
+	sw->bytag[tag] = (uint16_t)(slot + 1);
 	return (0);
 }
 

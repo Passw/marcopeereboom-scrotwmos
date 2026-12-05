@@ -33,12 +33,14 @@
  * (BUS_MINOR_NET_REACH).
  */
 
+#include <sys/param.h>	/* howmany, NBBY, isset */
+
 #include <stddef.h>
 #include <stdint.h>
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	16	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	17	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -53,7 +55,8 @@
 					 * 15: DEV_USB, DEV_GONE, DEV_AUTH,
 					 * DEV_INPUT; 16: SPAWN_JOB,
 					 * _ARG, _IN, _STOP, _OUT, _EXIT,
-					 * _IN_TAKEN, _OUT_TAKEN */
+					 * _IN_TAKEN, _OUT_TAKEN; 17:
+					 * NET_STATS for 257 ports */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -61,10 +64,10 @@
 /* The minor NET_UPLINK_MODE needs from the net VM (see below). */
 #define BUS_MINOR_NET_MODE	11
 /*
- * The minor NET_STATS needs from the compositor, and its NICs' size from
- * the net VM (see below).
+ * The minor NET_STATS needs from the compositor, and its size, a count
+ * for each of its ports, from the net VM (see below).
  */
-#define BUS_MINOR_NET_STATS	13
+#define BUS_MINOR_NET_STATS	17
 /*
  * The minor of a session's menus: it says when one opens and closes
  * (MENU), and takes a POINTER press on surface 0 as a press outside
@@ -1091,8 +1094,9 @@ _Static_assert(sizeof(struct bus_net_uplink) == 64, "the uplink is packed");
  * net VM, rx and tx as the session sees them (the device's tx is the
  * session's rx), and each NIC's.  Each count carries its device's
  * ifindex: a new one is a new device, its counters from 0.  drops: the
- * device's rx_dropped and tx_dropped.  A port whose bit is not in held,
- * and the uplink with uplink 0, are zeros.  BUS_NET_STATS_PORTS is the
+ * device's rx_dropped and tx_dropped.  held is a bit array, bit tag - 1
+ * (isset), padded to 64-bit words; a port whose bit is not in it, and
+ * the uplink with uplink 0, are zeros.  BUS_NET_STATS_PORTS is the
  * switch's NET_SWITCH_PORTS.
  *
  * nic: each network function the net VM has a device of, nnic of them,
@@ -1101,7 +1105,8 @@ _Static_assert(sizeof(struct bus_net_uplink) == 64, "the uplink is packed");
  * monitor names the same function by it; a count not read is zeros.
  * Past nnic, zeros.  BUS_NET_STATS_NICS is the VMM's most functions.
  */
-#define BUS_NET_STATS_PORTS	33
+#define BUS_NET_STATS_PORTS	257
+#define BUS_NET_STATS_HELD	(howmany(BUS_NET_STATS_PORTS, 64) * 8)
 #define BUS_NET_STATS_NICS	8
 struct bus_net_count {
 	uint64_t	ifindex;	/* not 0 */
@@ -1118,14 +1123,15 @@ struct bus_net_nic {
 struct bus_net_stats {
 	uint64_t		ms;
 	uint64_t		uplink;		/* 1: up counted; 0 none */
-	uint64_t		held;		/* bit tag - 1 */
+	uint8_t			held[BUS_NET_STATS_HELD]; /* bit tag - 1 */
 	struct bus_net_count	up;
 	struct bus_net_count	port[BUS_NET_STATS_PORTS];
 	uint64_t		nnic;		/* <= BUS_NET_STATS_NICS */
 	struct bus_net_nic	nic[BUS_NET_STATS_NICS];
 };
 _Static_assert(sizeof(struct bus_net_count) == 48 &&
-    sizeof(struct bus_net_stats) == 24 + 48 * (1 + BUS_NET_STATS_PORTS) +
+    sizeof(struct bus_net_stats) == 16 + BUS_NET_STATS_HELD +
+    48 * (1 + BUS_NET_STATS_PORTS) +
     8 + 56 * BUS_NET_STATS_NICS, "the counters are packed");
 
 /*

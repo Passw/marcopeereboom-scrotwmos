@@ -287,12 +287,12 @@ int	net_port_down(int s, const char *lower, uint32_t tag);
 
 /*
  * Whether the net VM takes a NET_PORT_ADD: tag in 1..maxtag (the
- * switch's ports, at most 64), not in held (bit tag - 1: a port it has
- * up), and addr (host order) the tag's plan, net_tap_plan(tag)'s guest
- * end -- the address is the monitor's plan of the tag, never a choice.
- * Pure: 1 or 0.
+ * switch's ports), not in held (a bit array of maxtag bits, bit tag - 1:
+ * a port it has up), and addr (host order) the tag's plan,
+ * net_tap_plan(tag)'s guest end -- the address is the monitor's plan of
+ * the tag, never a choice.  Pure: 1 or 0.
  */
-int	net_port_add_valid(uint64_t tag, uint64_t addr, uint64_t held,
+int	net_port_add_valid(uint64_t tag, uint64_t addr, const uint8_t *held,
 	    uint64_t maxtag);
 
 /*

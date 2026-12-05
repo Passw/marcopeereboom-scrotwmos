@@ -45,7 +45,6 @@ static int	join_down(struct net_agent *, const struct bus_net_wifi_join *);
 static int	mode_down(struct net_agent *,
 		    const struct bus_net_uplink_mode *);
 
-_Static_assert(NET_SWITCH_PORTS <= 64, "held has a bit a tag");
 _Static_assert(NET_SWITCH_PORTS == BUS_NET_STATS_PORTS,
     "NET_STATS has a count a port");
 _Static_assert(BUS_NET_STATS_NICS == VFIO_FN_MAX,
@@ -198,7 +197,7 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 			say(a, "failed to come up", tag);
 			return (-1);
 		}
-		a->held |= 1ULL << (tag - 1);
+		setbit(a->held, tag - 1);
 		say(a, "up", tag);
 		return (0);
 	case BUS_MSG_NET_PORT_DEL:
@@ -213,7 +212,7 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 			say(a, "failed to come down or was not flushed", tag);
 			return (-1);
 		}
-		a->held &= ~(1ULL << (tag - 1));
+		clrbit(a->held, tag - 1);
 		say(a, "down", tag);
 		if (a->peer_minor < BUS_MINOR_NET_PORT)
 			return (0);
@@ -490,7 +489,7 @@ net_agent_stats(const char *lower, const char *uplink,
 	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++)
 		if (net_port_name(name, sizeof(name), lower, tag) == 0 &&
 		    count_read(name, 1, &s->port[tag - 1]) == 0)
-			s->held |= 1ULL << (tag - 1);
+			setbit(s->held, tag - 1);
 	for (i = 0; i < nnic && i < BUS_NET_STATS_NICS; i++) {
 		s->nic[i].at = nic[i].at;
 		if (nic[i].name[0] != '\0')

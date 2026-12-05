@@ -731,11 +731,13 @@ bus_msg_validate_net_stats(const struct bus_net_stats *s)
 	int	i, j;
 
 	if (s == NULL || s->uplink > 1 ||
-	    (s->held >> BUS_NET_STATS_PORTS) != 0 ||
 	    !net_count_ok(&s->up, s->uplink == 1))
 		return (-1);
+	for (i = BUS_NET_STATS_PORTS; i < BUS_NET_STATS_HELD * NBBY; i++)
+		if (isset(s->held, i))
+			return (-1);
 	for (i = 0; i < BUS_NET_STATS_PORTS; i++)
-		if (!net_count_ok(&s->port[i], (s->held >> i) & 1))
+		if (!net_count_ok(&s->port[i], isset(s->held, i)))
 			return (-1);
 	if (s->nnic > BUS_NET_STATS_NICS)
 		return (-1);

@@ -36,7 +36,9 @@
 
 struct net_relay {
 	uint64_t	gen;	/* the trunk's, from its TRUNK record */
-	uint64_t	dels;	/* bit tag - 1: a DEL relayed, not answered */
+	uint8_t		dels[NET_SWITCH_TAG_BYTES];	/* bit tag - 1: a DEL
+							 * relayed, not
+							 * answered */
 	int		ready;	/* the handshake taken, minor 8 or more */
 	int		timed;	/* a NET_TIME relayed, at time_ms */
 	uint64_t	time_ms;
@@ -57,7 +59,6 @@ struct net_relay {
 	struct bus_net_stats		stats_was;
 	int				nstats;
 };
-_Static_assert(NET_SWITCH_PORTS <= 64, "dels holds a bit a tag");
 
 /* A new trunk bus, of generation gen: nothing relayed, not ready. */
 void	net_relay_trunk(struct net_relay *r, uint64_t gen);

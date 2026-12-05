@@ -512,7 +512,7 @@ $(B)/test_helper_wire: private CFLAGS += -DSWMTOOL_TEST='"$(abspath \
 # net_dhcp.c built in (SWM_DOM0_DHCP; the host libsession has the stubs):
 # net_agent_wired reads each link's carrier (net_dhcp_carrier).
 $(B)/test_net_tap: ../lib/libsession/net_dhcp.c $(LIBSESSION) $(LIBBUS) \
-    $(LIBCOMPAT) ../lib/libsession/net_dhcp.h
+    $(LIBCOMPAT) ../lib/libsession/net_dhcp.h net_tags.h
 $(B)/test_net_tap: private CFLAGS += -DSWM_DOM0_DHCP
 
 $(B)/test_net_dns: $(LIBSESSION) $(LIBCOMPAT)
@@ -558,13 +558,14 @@ $(B)/test_net_switch: private CFLAGS += $(UBSAN)
 # The trunk's book against a socketpair trunk end, trapping on undefined
 # behavior as the switch core's test does.
 $(B)/test_net_trunk: ../lib/libsession/net_trunk.c $(LIBSESSION) $(LIBBUS) \
-    $(LIBCOMPAT) ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.h
+    $(LIBCOMPAT) ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.h \
+    net_tags.h
 $(B)/test_net_trunk: private CFLAGS += $(UBSAN)
 
 # The sync channel's records and the relay's rules, as the monitor
 # and the compositor take them.
 $(B)/test_mon_sync: $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) \
-    ../lib/libsession/mon_sync.h ../lib/libsession/net_relay.h
+    ../lib/libsession/mon_sync.h ../lib/libsession/net_relay.h net_tags.h
 $(B)/test_mon_sync: private CFLAGS += $(UBSAN)
 
 # The async channel: its pair, its record, the monitor's drop and count,

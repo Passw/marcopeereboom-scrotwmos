@@ -36,6 +36,7 @@
 #include "lib/libsession/session.h"
 #include "regress/fail_on.h"
 #include "tally.h"
+#include "net_tags.h"
 
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -687,7 +688,8 @@ test_relay(void)
 	in = rec(MON_SYNC_DEL, 3, 2, 0);
 	tally_check(net_relay_from_mon(&r, &in, &b) == 1 &&
 	    b.hdr.type == BUS_MSG_NET_PORT_DEL && b.u.net_port_del.tag == 2 &&
-	    r.dels == 1U << 1, "relay: a DEL: NET_PORT_DEL, remembered");
+	    net_tags_are(r.dels, NET_TAG_BIT(2)),
+	    "relay: a DEL: NET_PORT_DEL, remembered");
 	m = dropped(3);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED of another tag: close");
@@ -697,30 +699,31 @@ test_relay(void)
 	m = dropped(2);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 &&
 	    out.op == MON_SYNC_DROPPED && out.gen == 3 && out.tag == 2 &&
-	    r.dels == 0, "relay: the DROPPED of the DEL: relayed, once");
+	    net_tags_are(r.dels, 0),
+	    "relay: the DROPPED of the DEL: relayed, once");
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second DROPPED of it: close");
 	/*
 	 * With a DEL of tag 1 waiting, so only the relay's own rules can
-	 * refuse: a DROPPED of 33 (on x86 1U << 32 is bit 0, tag 1's), and
-	 * a PONG or a frame whose first field reads 1.
+	 * refuse: a DROPPED past the ports, and a PONG or a frame whose
+	 * first field reads 1.
 	 */
 	ready(&r, &c);
 	in = rec(MON_SYNC_DEL, 3, 1, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(NET_SWITCH_PORTS + 1);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 &&
-	    r.dels == 1,
+	    net_tags_are(r.dels, NET_TAG_BIT(1)),
 	    "relay: a DROPPED past the ports, a DEL waiting: close");
 	m = dropped(1);
 	m.hdr.type = BUS_MSG_FRAME_DAMAGE;
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 &&
-	    r.dels == 1,
+	    net_tags_are(r.dels, NET_TAG_BIT(1)),
 	    "relay: a frame after READY, its first field a waiting tag: "
 	    "close");
 	m.hdr.type = BUS_MSG_PONG;
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 &&
-	    r.dels == 1,
+	    net_tags_are(r.dels, NET_TAG_BIT(1)),
 	    "relay: a PONG, none asked, its first field a waiting tag: "
 	    "close");
 	net_relay_lost(&r, &out);
@@ -790,7 +793,7 @@ nstats(uint64_t ms, uint64_t rx, uint64_t tx, uint64_t ifindex)
 	m.u.net_stats.up.rx_bytes = rx * 2;
 	m.u.net_stats.up.tx_bytes = tx * 2;
 	m.u.net_stats.up.drops = 7;
-	m.u.net_stats.held = 1ULL << 2;
+	setbit(m.u.net_stats.held, 2);
 	m.u.net_stats.port[2].ifindex = ifindex;
 	m.u.net_stats.port[2].rx_bytes = rx;
 	m.u.net_stats.port[2].tx_bytes = tx;
@@ -940,7 +943,7 @@ test_relay_stats(void)
 	    rt.rx_kib == NET_RATE_NONE, "stats: the same ms: not known");
 	/* The port gone from the newer; then back, not in the older. */
 	m = nstats(8000, 6000000, 9000, 6);
-	m.u.net_stats.held = 0;
+	memset(m.u.net_stats.held, 0, sizeof(m.u.net_stats.held));
 	memset(&m.u.net_stats.port[2], 0, sizeof(m.u.net_stats.port[2]));
 	m.u.net_stats.uplink = 0;
 	memset(&m.u.net_stats.up, 0, sizeof(m.u.net_stats.up));
@@ -953,7 +956,7 @@ test_relay_stats(void)
 	tally_check(net_relay_rate(&r, 3, &rt) == 0 &&
 	    rt.rx_kib == NET_RATE_NONE, "stats: back, not in the older: "
 	    "not known");
-	m.u.net_stats.held |= 1ULL << NET_SWITCH_PORTS;
+	setbit(m.u.net_stats.held, NET_SWITCH_PORTS);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 9000, &out) == -1,
 	    "stats: one the bus refuses: close");
 	net_relay_trunk(&r, 4);

@@ -2334,7 +2334,7 @@ test_trunk_tx(void)
 /*
  * The control socket: DEL closes the port; a port the switch refuses
  * (EEXIST, EINVAL, ENOSPC, ENOENT) is logged, its fd closed, and the
- * trunk runs on; every one of 32 slots serves; a record ahead of the
+ * trunk runs on; every slot serves; a record ahead of the
  * monitor's EOF is taken before it, and the EOF halts the trunk as a
  * peer's hang-up; a record the ends disagree on halts it as broken.
  * The control socket is the io thread's to read, so a client's EOF is
@@ -2358,10 +2358,10 @@ test_trunk_ctl(void)
 		    NET_SWITCH_RATE_MAX, 0, NULL);
 	tally_check(port_live(cl[NET_SWITCH_PORTS - 1],
 	    10 + NET_SWITCH_PORTS - 1),
-	    "trunk ctl: the 32nd port, in the last slot, alone, serves");
-	c = trunk_port(99, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	    "trunk ctl: the last port, in the last slot, alone, serves");
+	c = trunk_port(4090, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
 	tally_check(peer_eof(c) && vmm_halt == 0,
-	    "trunk ctl: a 33rd port (ENOSPC): its fd closed, no halt");
+	    "trunk ctl: one port more (ENOSPC): its fd closed, no halt");
 	(void)close(c);
 	ctl_send(NET_SWITCH_CTL_DEL, 10, 0, 0, -1);
 	tally_check(peer_eof(cl[0]), "trunk ctl: DEL frees a slot");
@@ -2371,17 +2371,17 @@ test_trunk_ctl(void)
 	(void)close(c);
 	tally_check(port_live(cl[1], 11),
 	    "trunk ctl: the first port for the tag still serves");
-	c = trunk_port(60, 0, NET_SWITCH_RATE_MAX, 0, NULL);
+	c = trunk_port(4091, 0, NET_SWITCH_RATE_MAX, 0, NULL);
 	tally_check(peer_eof(c) && vmm_halt == 0,
 	    "trunk ctl: an ADD of rate 0 (EINVAL): its fd closed");
 	(void)close(c);
-	ctl_send(NET_SWITCH_CTL_DEL, 98, 0, 0, -1);
+	ctl_send(NET_SWITCH_CTL_DEL, 4092, 0, 0, -1);
 	ctl_send(NET_SWITCH_CTL_DEL, 11, 0, 0, -1);
 	tally_check(peer_eof(cl[1]) && vmm_halt == 0,
 	    "trunk ctl: a DEL of a tag with no port (ENOENT): no halt");
 
 	/* An ADD, then the monitor gone at once. */
-	c = trunk_port(70, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
+	c = trunk_port(4093, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
 	(void)close(mon_fd);
 	mon_fd = -1;
 	tally_check(wait_halt(VMM_HALT_PEER),
@@ -2391,7 +2391,7 @@ test_trunk_ctl(void)
 	tally_check(fcntl(dev_fd, F_GETFD) == -1,
 	    "trunk ctl: the io thread closed the control socket");
 	client_frame(f, sizeof(f), 6);
-	tagged(t, f, sizeof(f), 70);
+	tagged(t, f, sizeof(f), 4093);
 	tx_frame(0, t, sizeof(t));
 	tally_check(peer_recv(c, got, sizeof(got)) == (ssize_t)sizeof(f) &&
 	    memcmp(got, f, sizeof(f)) == 0,

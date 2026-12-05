@@ -434,7 +434,7 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 
 #define HELPER_NET_NAME		16	/* IFNAMSIZ */
 #define HELPER_NET_DNS		3	/* NET_DHCP_DNS_MAX */
-#define HELPER_NET_PORTS	33	/* NET_SWITCH_PORTS */
+#define HELPER_NET_PORTS	257	/* NET_SWITCH_PORTS */
 #define HELPER_NET_NICS		VFIO_FN_MAX	/* the trunk's functions */
 /*
  * A network function F5 names: its address ("" none), ids and class; the

@@ -319,10 +319,10 @@ test_named(void)
 	fprintf(stderr, "--- the named ---\n");
 	memset(&a, 0, sizeof(a));
 	memset(&none, 0, sizeof(none));
-	mon_slots_set(&a, 3);
+	setbit(a.b, 3);
 	ab = a;
-	mon_slots_set(&ab, 7);
-	mon_slots_set(&ab, last);
+	setbit(ab.b, 7);
+	setbit(ab.b, last);
 	mon_screen_init(&s);
 	mon_screen_ended(&s, &ab, &got);
 	tally_check(memcmp(&got, &none, sizeof(got)) == 0,

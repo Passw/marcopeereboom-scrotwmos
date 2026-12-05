@@ -76,10 +76,6 @@
 #include <string.h>
 #include <unistd.h>
 
-_Static_assert(NET_SWITCH_PORTS <= 64, "a bit a port in the book");
-
-#define TAG_BIT(tag)	NET_TRUNK_TAG_BIT(tag)
-
 void
 net_trunk_init(struct net_trunk *t)
 {
@@ -123,10 +119,10 @@ net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
 	t->lease = 0;
 	t->lived = 0;
 	t->ready_by = now + NET_TRUNK_RELAY_MS;
-	t->sent = 0;
-	t->chan_sent = 0;
-	t->dropping = 0;
-	t->del_owed = 0;
+	memset(t->sent, 0, sizeof(t->sent));
+	memset(t->chan_sent, 0, sizeof(t->chan_sent));
+	memset(t->dropping, 0, sizeof(t->dropping));
+	memset(t->del_owed, 0, sizeof(t->del_owed));
 	t->chan_pend = 0;
 	t->pend_ms = 0;
 	t->start_ms = now;
@@ -167,21 +163,21 @@ net_trunk_chan_owed(struct net_trunk *t, const int *ports, const int *reach)
 		return (0);
 	t->chan_pend = 0;
 	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++) {
-		if ((t->del_owed & TAG_BIT(tag)) == 0)
+		if (isclr(t->del_owed, tag - 1))
 			continue;
 		if (chan_send(t, MON_SYNC_DEL, tag, 0, 0, -1) != 0)
 			goto pending;
-		t->del_owed &= ~TAG_BIT(tag);
+		clrbit(t->del_owed, tag - 1);
 	}
 	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++) {
-		if (ports[tag - 1] < 0 || (t->sent & TAG_BIT(tag)) == 0 ||
-		    ((t->chan_sent | t->dropping) & TAG_BIT(tag)) != 0)
+		if (ports[tag - 1] < 0 || isclr(t->sent, tag - 1) ||
+		    isset(t->chan_sent, tag - 1) || isset(t->dropping, tag - 1))
 			continue;
 		(void)net_tap_plan(tag, &nt);
 		if (chan_send(t, MON_SYNC_ADD, tag, nt.guest_addr,
 		    (uint64_t)reach[tag - 1], -1) != 0)
 			goto pending;
-		t->chan_sent |= TAG_BIT(tag);
+		setbit(t->chan_sent, tag - 1);
 	}
 	return (0);
 pending:
@@ -198,8 +194,8 @@ net_trunk_start_failed(struct net_trunk *t, uint64_t now)
 }
 
 int
-net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t taps,
-    uint64_t now)
+net_trunk_ctl_owed(struct net_trunk *t, const int *ports,
+    const uint8_t *taps, uint64_t now)
 {
 	struct net_switch_ctl	r;
 	uint32_t		tag;
@@ -207,16 +203,16 @@ net_trunk_ctl_owed(struct net_trunk *t, const int *ports, uint64_t taps,
 	if (t->pid == -1 || t->killed)
 		return (0);
 	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++) {
-		if (ports[tag - 1] < 0 || (t->sent & TAG_BIT(tag)) != 0)
+		if (ports[tag - 1] < 0 || isset(t->sent, tag - 1))
 			continue;
 		memset(&r, 0, sizeof(r));
-		r.op = (taps & TAG_BIT(tag)) != 0 ? NET_SWITCH_CTL_ADD_TAP :
+		r.op = isset(taps, tag - 1) ? NET_SWITCH_CTL_ADD_TAP :
 		    NET_SWITCH_CTL_ADD;
 		r.tag = tag;
 		r.rate = NET_SWITCH_PORT_RATE;
 		r.burst = NET_SWITCH_PORT_BURST;
 		if (net_switch_ctl_send(t->ctl, &r, ports[tag - 1]) == 0) {
-			t->sent |= TAG_BIT(tag);
+			setbit(t->sent, tag - 1);
 			t->pend_ms = 0;		/* it takes: no stall */
 			continue;
 		}
@@ -236,9 +232,9 @@ net_trunk_del(struct net_trunk *t, uint32_t tag)
 	struct net_switch_ctl	r;
 
 	if (tag < 1 || tag > NET_SWITCH_PORTS ||
-	    (t->sent & TAG_BIT(tag)) == 0)
+	    isclr(t->sent, tag - 1))
 		return (0);
-	t->sent &= ~TAG_BIT(tag);
+	clrbit(t->sent, tag - 1);
 	if (t->pid == -1 || t->killed)
 		return (0);
 	memset(&r, 0, sizeof(r));
@@ -252,12 +248,12 @@ net_trunk_release(struct net_trunk *t, uint32_t tag, uint64_t now)
 {
 	if (tag < 1 || tag > NET_SWITCH_PORTS)
 		return (0);
-	if ((t->chan_sent & TAG_BIT(tag)) == 0 || t->pid == -1 ||
+	if (isclr(t->chan_sent, tag - 1) || t->pid == -1 ||
 	    t->killed)
 		return (net_trunk_del(t, tag) == 0 ? 0 : -1);
-	t->chan_sent &= ~TAG_BIT(tag);
-	t->dropping |= TAG_BIT(tag);
-	t->del_owed |= TAG_BIT(tag);
+	clrbit(t->chan_sent, tag - 1);
+	setbit(t->dropping, tag - 1);
+	setbit(t->del_owed, tag - 1);
 	t->drop_ms[tag - 1] = now;
 	return (1);
 }
@@ -293,10 +289,10 @@ net_trunk_chan_rec(struct net_trunk *t, const struct mon_sync_rec *r, int fd)
 		return (NET_TRUNK_REC_UPLINK);
 	default:	/* MON_SYNC_DROPPED, its tag 1..NET_SWITCH_PORTS */
 		tag = (uint32_t)r->tag;
-		if ((t->dropping & TAG_BIT(tag)) == 0 ||
-		    (t->del_owed & TAG_BIT(tag)) != 0)
+		if (isclr(t->dropping, tag - 1) ||
+		    isset(t->del_owed, tag - 1))
 			return (NET_TRUNK_REC_BAD);
-		t->dropping &= ~TAG_BIT(tag);
+		clrbit(t->dropping, tag - 1);
 		return (net_trunk_del(t, tag) == 0 ? NET_TRUNK_REC_FREE :
 		    NET_TRUNK_REC_FREE_KILL);
 	}
@@ -312,7 +308,7 @@ net_trunk_overdue(const struct net_trunk *t, uint64_t now)
 	if (!t->ready && now > t->ready_by)
 		return (1);
 	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++)
-		if ((t->dropping & TAG_BIT(tag)) != 0 &&
+		if (isset(t->dropping, tag - 1) &&
 		    now - t->drop_ms[tag - 1] > NET_TRUNK_RELAY_MS)
 			return (1);
 	return (0);

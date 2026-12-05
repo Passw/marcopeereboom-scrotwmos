@@ -131,6 +131,7 @@
 #ifndef _NET_SWITCH_H_
 #define _NET_SWITCH_H_
 
+#include <sys/param.h>	/* howmany, NBBY, setbit */
 #include <sys/types.h>
 #include <sys/socket.h>	/* before the fallbacks */
 #include <sys/uio.h>
@@ -156,12 +157,13 @@
 #endif
 
 /*
- * One for each of the first 32 sessions' slots, a tag its slot + 1 (a
- * networked session in a later slot has no port: privsep.c); and one
- * past them, NET_TAG_BACKUP, ttvm's when its place is NFS or SMB.  The
- * net VM's NET_STATS has a count for each (BUS_NET_STATS_PORTS).
+ * One for each session's slot, a tag its slot + 1; and one past them,
+ * NET_TAG_BACKUP, ttvm's when its place is NFS or SMB.  The net VM's
+ * NET_STATS has a count for each (BUS_NET_STATS_PORTS).  A set of tags
+ * is a bit array, tag - 1 its bit (setbit, <sys/param.h>).
  */
-#define NET_SWITCH_PORTS	33
+#define NET_SWITCH_PORTS	(MONITOR_MAX_SESSIONS + 1)
+#define NET_SWITCH_TAG_BYTES	howmany(NET_SWITCH_PORTS, NBBY)
 #define NET_TAG_BACKUP		NET_SWITCH_PORTS
 #define NET_SWITCH_SEGS		(UIO_MAXIOV - 1)	/* a chain's segments */
 #define NET_SWITCH_VIDS		4096	/* every 12-bit VLAN ID */
@@ -210,7 +212,7 @@ struct net_switch_port {
 
 struct net_switch {
 	struct net_switch_port	port[NET_SWITCH_PORTS];
-	uint8_t			bytag[NET_SWITCH_VIDS];	/* slot + 1 */
+	uint16_t		bytag[NET_SWITCH_VIDS];	/* slot + 1 */
 	unsigned		next;		/* round-robin cursor */
 	uint64_t		trunk_bad;	/* see net_switch_down */
 	uint64_t		trunk_unknown;	/* a tag no port has */

@@ -34,6 +34,7 @@
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_nl.h"
 #include "tally.h"
+#include "net_tags.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/net_tap.h"
@@ -530,27 +531,33 @@ test_port_down(int s, const char *lower)
 static void
 test_add_ok(void)
 {
-	struct net_tap	p1, p32, p33;
+	struct net_tap	p1, p200, pn, past;
+	uint8_t		none[NET_SWITCH_TAG_BYTES] = { 0 };
+	uint8_t		one[NET_SWITCH_TAG_BYTES] = { 0 };
+	const uint32_t	n = NET_SWITCH_PORTS;
 
+	setbit(one, 0);
 	(void)net_tap_plan(1, &p1);
-	(void)net_tap_plan(32, &p32);
-	(void)net_tap_plan(33, &p33);
-	tally_check(net_port_add_valid(1, p1.guest_addr, 0, 32) &&
-	    net_port_add_valid(32, p32.guest_addr, 0, 32),
-	    "add ok: tags 1 and 32 at their plans");
-	tally_check(!net_port_add_valid(0, p1.guest_addr, 0, 32) &&
-	    !net_port_add_valid(33, p33.guest_addr, 0, 32),
-	    "add ok: tag 0 and 33, past the ports, refused");
-	tally_check(!net_port_add_valid(1, p1.guest_addr, 1, 32) &&
-	    net_port_add_valid(2, p1.guest_addr + 4, 1, 32),
+	(void)net_tap_plan(200, &p200);
+	(void)net_tap_plan(n, &pn);
+	(void)net_tap_plan(n + 1, &past);
+	tally_check(net_port_add_valid(1, p1.guest_addr, none, n) &&
+	    net_port_add_valid(200, p200.guest_addr, none, n) &&
+	    net_port_add_valid(n, pn.guest_addr, none, n),
+	    "add ok: tags 1, 200 and the last, the backup's, at their plans");
+	tally_check(!net_port_add_valid(0, p1.guest_addr, none, n) &&
+	    !net_port_add_valid(n + 1, past.guest_addr, none, n),
+	    "add ok: tag 0 and one past the ports refused");
+	tally_check(!net_port_add_valid(1, p1.guest_addr, one, n) &&
+	    net_port_add_valid(2, p1.guest_addr + 4, one, n),
 	    "add ok: a held tag refused, the next taken");
-	tally_check(!net_port_add_valid(1, p1.host_addr, 0, 32) &&
-	    !net_port_add_valid(1, p32.guest_addr, 0, 32) &&
-	    !net_port_add_valid(1, p1.guest_addr | 1ULL << 32, 0, 32),
+	tally_check(!net_port_add_valid(1, p1.host_addr, none, n) &&
+	    !net_port_add_valid(1, p200.guest_addr, none, n) &&
+	    !net_port_add_valid(1, p1.guest_addr | 1ULL << 32, none, n),
 	    "add ok: not the tag's plan (its .1, another's, bit 32) refused");
-	tally_check(!net_port_add_valid(1, p1.guest_addr, 0, 65) &&
-	    net_port_add_valid(64, p1.guest_addr + 63 * 4, 0, 64),
-	    "add ok: a bound past 64 passes nothing; 64 is held's width");
+	tally_check(!net_port_add_valid(1, p1.guest_addr, none,
+	    BUS_NET_TAG_MAX + 1),
+	    "add ok: a bound past the wire's tags passes nothing");
 }
 
 static char	said[256];
@@ -641,12 +648,13 @@ test_agent_pid1(void)
 	b = 1;
 	tally_check(write(sv[0], &b, 1) == 1 &&
 	    agent(&a, BUS_MSG_NET_PORT_ADD, 4, p4.guest_addr, &r) == -1 &&
-	    a.held == 0 && asked(sv, NET_AGENT_ADD, 4),
+	    net_tags_are(a.held, 0) && asked(sv, NET_AGENT_ADD, 4),
 	    "agent: an ADD PID 1 did not do: stopped, not held");
 	b = 0;
 	tally_check(write(sv[0], &b, 1) == 1 &&
 	    agent(&a, BUS_MSG_NET_PORT_ADD, 4, p4.guest_addr, &r) == 0 &&
-	    a.held == 1ULL << 3 && asked(sv, NET_AGENT_ADD, 4) &&
+	    net_tags_are(a.held, NET_TAG_BIT(4)) &&
+	    asked(sv, NET_AGENT_ADD, 4) &&
 	    strstr(said, ".4 up") != NULL,
 	    "agent: an ADD asks PID 1 for { ADD, 4 }, then held");
 	tally_check(write(sv[0], &b, 1) == 1 &&
@@ -656,7 +664,7 @@ test_agent_pid1(void)
 	b = 1;
 	tally_check(write(sv[0], &b, 1) == 1 &&
 	    agent(&a, BUS_MSG_NET_PORT_DEL, 4, 0, &r) == -1 &&
-	    r.hdr.type == 0 && a.held == 1ULL << 3,
+	    r.hdr.type == 0 && net_tags_are(a.held, NET_TAG_BIT(4)),
 	    "agent: a DEL PID 1 did not do: stopped, no DROPPED, still held");
 	(void)read(sv[0], rec, sizeof(rec));
 	(void)close(sv[0]);
@@ -819,7 +827,7 @@ test_agent(int s, const char *lower)
 
 	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr,
 	    &r) == 0 &&
-	    a.held == 1ULL << 2 && vlan_is(name, 3, lower) &&
+	    net_tags_are(a.held, NET_TAG_BIT(3)) && vlan_is(name, 3, lower) &&
 	    strstr(said, ".3 up") != NULL && r.hdr.type == 0,
 	    "agent: ADD tag 3 at its plan: up, held, said, no reply");
 	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr,
@@ -828,7 +836,8 @@ test_agent(int s, const char *lower)
 	    "agent: ADD tag 3 again: refused, said");
 	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, 4, p3.guest_addr,
 	    &r) == 0 &&
-	    strstr(said, "refused") != NULL && a.held == 1ULL << 2,
+	    strstr(said, "refused") != NULL &&
+	    net_tags_are(a.held, NET_TAG_BIT(3)),
 	    "agent: ADD tag 4 at tag 3's address: refused");
 	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, NET_SWITCH_PORTS + 1,
 	    p4.guest_addr, &r) == 0 && strstr(said, "refused") != NULL,
@@ -836,7 +845,7 @@ test_agent(int s, const char *lower)
 	tally_check(agent(&a, BUS_MSG_NET_PORT_DEL, 3, 0, &r) == 1 &&
 	    r.hdr.type == BUS_MSG_NET_PORT_DROPPED &&
 	    r.hdr.len == sizeof(r.u.net_port_dropped) &&
-	    r.u.net_port_dropped.tag == 3 && a.held == 0 &&
+	    r.u.net_port_dropped.tag == 3 && net_tags_are(a.held, 0) &&
 	    if_nametoindex(name) == 0 && strstr(said, ".3 down") != NULL,
 	    "agent: DEL tag 3: down, not held, DROPPED 3");
 	tally_check(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 1 &&
@@ -903,7 +912,7 @@ caged(int what, int s, const char *lower, int rd, int wr)
 		in.u.net_port_add.addr = p.guest_addr;
 		in.u.net_port_add.reach = BUS_NET_REACH_GUEST;
 		if (net_agent_msg(&a, &in, &reply) != 0 ||
-		    a.held != 1ULL << (6 - 1))
+		    !net_tags_are(a.held, NET_TAG_BIT(6)))
 			_exit(1);
 		in.hdr.type = BUS_MSG_NET_PORT_DEL;
 		if (net_agent_msg(&a, &in, &reply) != 1)
@@ -1019,6 +1028,7 @@ static void
 test_stats_live(const char *lower)
 {
 	struct bus_net_stats	st;
+	uint8_t			rest[BUS_NET_STATS_HELD];
 	struct net_nic		nic[3];
 	char			name[IFNAMSIZ];
 	unsigned int		up, p1, p2;
@@ -1044,15 +1054,19 @@ test_stats_live(const char *lower)
 	    st.nic[2].c.ifindex == 0 && st.nic[3].at == 0,
 	    "stats live: each NIC by its function, one with no device and "
 	    "one unnamed zeros");
-	tally_check(p1 != 0 && p2 != 0 && (st.held & 3) == 3 &&
+	tally_check(p1 != 0 && p2 != 0 && isset(st.held, 0) &&
+	    isset(st.held, 1) &&
 	    st.port[0].ifindex == p1 && st.port[1].ifindex == p2,
 	    "stats live: ports 1 and 2 held, each its VLAN's ifindex");
-	tally_check((st.held >> 2) == 0, "stats live: no other port held");
+	memcpy(rest, st.held, sizeof(rest));
+	rest[0] &= ~3;
+	tally_check(net_tags_are(rest, 0), "stats live: no other port held");
 	tally_check(bus_msg_validate_net_stats(&st) == 0,
 	    "stats live: what PID 1 reads, the bus takes");
 	net_agent_stats(lower, "", NULL, 0, 7, &st);
 	tally_check(st.uplink == 0 && st.up.ifindex == 0 &&
-	    (st.held & 3) == 3 && st.nnic == 0,
+	    isset(st.held, 0) &&
+	    isset(st.held, 1) && st.nnic == 0,
 	    "stats live: no uplink, no NIC: none counted");
 }
 

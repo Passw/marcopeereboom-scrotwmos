@@ -19,6 +19,7 @@
 #include "lib/libsession/sysfs.h"
 
 #include <sys/ioctl.h>
+#include <sys/param.h>	/* isclr */
 #include <sys/socket.h>
 
 #include <net/if.h>
@@ -460,14 +461,13 @@ net_port_down(int s, const char *lower, uint32_t tag)
 
 /* Whether the net VM takes an ADD (net_tap.h). */
 int
-net_port_add_valid(uint64_t tag, uint64_t addr, uint64_t held,
+net_port_add_valid(uint64_t tag, uint64_t addr, const uint8_t *held,
     uint64_t maxtag)
 {
 	struct net_tap	nt;
 
-	return (maxtag <= sizeof(held) * CHAR_BIT &&
-	    tag >= BUS_NET_TAG_MIN && tag <= maxtag &&
-	    (held & 1ULL << (tag - 1)) == 0 &&
+	return (tag >= BUS_NET_TAG_MIN && tag <= maxtag &&
+	    maxtag <= BUS_NET_TAG_MAX && isclr(held, tag - 1) &&
 	    net_tap_plan((uint32_t)tag, &nt) == 0 && addr == nt.guest_addr);
 }
 

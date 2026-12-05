@@ -300,8 +300,8 @@ static struct helper_gpu_hangs	monitor_hang_book;
 static int			monitor_hang_gate_ok;
 static int			monitor_hang_wedged;
 static void			monitor_hang_gate(void);
-_Static_assert(NET_TAG_BACKUP - 1 <= MONITOR_MAX_SESSIONS,
-    "each switch port a slot's");
+_Static_assert(NET_TAG_BACKUP - 1 == MONITOR_MAX_SESSIONS,
+    "a switch port for each slot, and the backup's");
 
 /* dom0_net = dhcp in dom0.conf; see privsep.h.  Default 0. */
 int				privsep_dhcp;
@@ -851,7 +851,7 @@ monitor_alloc_session(void)
 			memset(&msessions[i], 0, sizeof(msessions[i]));
 			/* A new session in the slot: no screen end counted. */
 			mon_screen_forget(&monitor_screen, i);
-			mon_slots_clear(&monitor_screen_in_scene, i);
+			clrbit(monitor_screen_in_scene.b, i);
 			msessions[i].lock_fd = -1;
 			msessions[i].port.fd = -1;
 			mon_gfx_init(&msessions[i].gfx);
@@ -2832,7 +2832,7 @@ handle_screen_scene(int ctl_fd)
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
 			if (msessions[i].active &&
 			    strcmp(msessions[i].name, body->name[k]) == 0)
-				mon_slots_set(&in, i);
+				setbit(in.b, i);
 	}
 	monitor_screen_in_scene = in;
 	rv = send_status(ctl_fd, body->n <= HELPER_SCENE_NAMES ? 0 : 1);
@@ -8525,18 +8525,6 @@ handle_create(int ctl_fd)
 		ms->nic_waits = cfg.net == SESSION_NET_NONE &&
 		    net_trunk_nic_waits(ct, monitor_trunk_can_run(),
 		    monitor_nat_nic, privsep_byol, cfg.run_uid);
-		/*
-		 * The switch has a port for the first slots alone (tag =
-		 * slot + 1, below NET_TAG_BACKUP): one past them has no
-		 * network, said.
-		 */
-		if (cfg.net == SESSION_NET_SWITCH &&
-		    cfg.net_tag >= NET_TAG_BACKUP) {
-			warnx("session %s: %s, but slot %u has no switch "
-			    "port: no network", cfg.name != NULL ? cfg.name :
-			    "-", session_reach_name(cfg.reach), cfg.net_tag - 1);
-			cfg.net = SESSION_NET_NONE;
-		}
 		if (cfg.net == SESSION_NET_SWITCH)
 			warnx("session %s: %s, on the switch: the net VM "
 			    "routes it", cfg.name != NULL ? cfg.name : "-",
@@ -9901,21 +9889,21 @@ monitor_trunk_tick(void)
 	int			reach[NET_SWITCH_PORTS];
 	int			i, ctl, live = 0;
 	int			startable;
-	uint64_t		taps = 0;
+	uint8_t			taps[NET_SWITCH_TAG_BYTES] = { 0 };
 
 	monitor_chan_drain();
 	now = (uint64_t)monitor_now_ms();
 	if (net_trunk_overdue(&monitor_trunk, now))
 		monitor_trunk_kill("had no reply through the compositor "
 		    "within the relay's deadline");
-	/* The slots with a switch port: one tag each, below the backup's. */
-	for (i = 0; i < NET_TAG_BACKUP - 1; i++) {
+	/* Each slot's switch port: its tag the slot + 1. */
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ports[i] = msessions[i].active ? msessions[i].port.fd : -1;
 		reach[i] = msessions[i].port.reach;
 		if (ports[i] >= 0 && msessions[i].tap) {
-			taps |= NET_TRUNK_TAG_BIT(i + 1);
-			if ((monitor_trunk.sent & NET_TRUNK_TAG_BIT(i + 1)) ==
-			    0 && !monitor_tap_ready(&msessions[i]))
+			setbit(taps, i);
+			if (isclr(monitor_trunk.sent, i) &&
+			    !monitor_tap_ready(&msessions[i]))
 				ports[i] = -1;	/* not in its netns yet */
 		}
 		if (ports[i] >= 0)
@@ -10398,7 +10386,7 @@ monitor_screen_named(uint64_t now)
 	mon_screen_ended(&monitor_screen, &monitor_screen_in_scene, &named);
 	memset(&monitor_screen_in_scene, 0, sizeof(monitor_screen_in_scene));
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
-		if (mon_slots_has(&named, i) && msessions[i].active) {
+		if (isset(named.b, i) && msessions[i].active) {
 			warnx("screen: session %s's windows were up at %d "
 			    "ends in a row", msessions[i].name,
 			    SCREEN_ENDS_NAMED);
