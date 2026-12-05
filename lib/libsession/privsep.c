@@ -228,6 +228,12 @@ struct monitor_session {
 	int		gpu_sig;
 	uint64_t	gpu_term_at;
 	uint64_t	gpu_kill_at;
+	/*
+	 * Its cgroup outlived its end (session_cleanup): the root it is
+	 * under, NULL none.  The slot, and so its uid, held till the group
+	 * is gone (monitor_cgroups_again).
+	 */
+	const char	*cg_stays;
 };
 
 int				privsep_sync_fd = -1;
@@ -800,13 +806,15 @@ _Static_assert(SESSION_DISP_UIDS >= MONITOR_MAX_SESSIONS,
     "a disposable uid for each slot");
 
 /*
- * Is the slot taken: live, or still ending (its port, or its vmm-gfx,
- * whose cgroup is under it).
+ * Is the slot taken: live, or still ending (its port, its vmm-gfx, whose
+ * cgroup is under it, or its own cgroup).  A disposable's uid is free
+ * only with its slot (monitor_disp_uid).
  */
 static int
 monitor_slot_held(const struct monitor_session *ms)
 {
-	return (ms->port.held || mon_gfx_holds(&ms->gfx, ms->active));
+	return (ms->port.held || mon_gfx_holds(&ms->gfx, ms->active) ||
+	    ms->cg_stays != NULL);
 }
 
 /*
@@ -1518,7 +1526,11 @@ monitor_session_end(struct monitor_session *ms, int clean)
 	session_template_unlock(ms->lock_fd, clean);
 	ms->lock_fd = -1;
 	monitor_session_release(ms);
-	(void)session_cleanup(ms->name);
+	ms->cg_stays = session_cleanup(ms->name) != 0 ? SESSION_CGROUP_ROOT :
+	    NULL;
+	if (ms->cg_stays != NULL)
+		warnx("session %s: its cgroup stays; its slot and uid are "
+		    "held till it goes", ms->name);
 	ms->active = 0;
 	mon_gfx_kill(&ms->gfx);
 	monitor_gfx_cgroup_ends(ms);
@@ -5921,6 +5933,25 @@ monitor_trunk_gone(int status, uint32_t code, int raise)
 	monitor_held_free_all();
 }
 
+/*
+ * The cgroups that outlived their sessions' ends, tried again each pass
+ * of the loop (a second at most): one gone frees its slot.
+ */
+static void
+monitor_cgroups_again(void)
+{
+	int	i;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		if (msessions[i].cg_stays != NULL && !msessions[i].active &&
+		    session_cgroup_gone(msessions[i].cg_stays,
+		    msessions[i].name) == 0) {
+			msessions[i].cg_stays = NULL;
+			warnx("session %s: its cgroup is gone; its slot is "
+			    "free", msessions[i].name);
+		}
+}
+
 /* Reap dead session children, clean up their cgroups. */
 static void
 reap_sessions(void)
@@ -8420,16 +8451,15 @@ handle_create(int ctl_fd)
 	}
 
 	/*
-	 * Reject duplicate session names: a slot holds its name until its
-	 * vmm-gfx, whose cgroup is under it, is reaped too.
+	 * Reject duplicate session names: a slot holds its name as long as
+	 * it is held (monitor_slot_held), its cgroup's name with it.
 	 */
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (mon_gfx_holds(&msessions[i].gfx, msessions[i].active) &&
-		    cfg.name != NULL &&
+		if (monitor_slot_held(&msessions[i]) && cfg.name != NULL &&
 		    strcmp(msessions[i].name, cfg.name) == 0) {
 			send_error(ctl_fd, msessions[i].active ?
 			    "duplicate session name" :
-			    "session name still held by its ending vmm-gfx");
+			    "session name still held by its ending session");
 			goto out_free;
 		}
 	}
@@ -11151,6 +11181,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 */
 		monitor_hang_pass();
 		reap_sessions();
+		monitor_cgroups_again();
 		tt_tick(monitor_tt);		/* a home's points, their copies */
 		/*
 		 * The alerts: an ALERT_LOST while any are lost (mon_async.h);

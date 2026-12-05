@@ -1377,6 +1377,12 @@ int	session_kill(pid_t pid, int grace_ms, int timeout_ms, int *statusp);
  * Harmless if no cgroup was created (returns 0).
  */
 int	session_cleanup(const char *name);
+/*
+ * The cgroup name under root (SESSION_CGROUP_ROOT, _GFX_ROOT,
+ * _GFXVM_ROOT) again, for one that stayed: its tasks killed, one rmdir,
+ * no wait and nothing said.  0 gone, or -1.
+ */
+int	session_cgroup_gone(const char *root, const char *name);
 /* The same for the vmm-gfx of the VM name, under SESSION_CGROUP_GFX_ROOT. */
 int	session_gfx_cleanup(const char *name);
 /* The cgroup root a session of kind is under: the sessions', or vmm-gfx's. */

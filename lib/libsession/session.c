@@ -6216,54 +6216,23 @@ session_cfg_cgroup_root(const struct session_config *cfg)
 	    session_cgroup_root(cfg->kind));
 }
 
-/* The cgroup name under root: its peaks said, its tasks killed, gone. */
+/*
+ * The cgroup name under root killed and removed: each task in it killed
+ * (cgroup.kill), then an rmdir, tries times, CGROUP_RMDIR_STEP_MS
+ * apart.  0 gone, or -1.
+ */
 static int
-cgroup_remove(const char *root, const char *name)
+cgroup_end(const char *root, const char *name, int tries)
 {
-	static const char	*peaks[] = {
-	    "pids.peak", "memory.peak", "memory.swap.peak"
-	};
-	char			 path[SESSION_PATH_MAX], kpath[SESSION_PATH_MAX];
-	size_t			 p;
-	int			 i;
+	char	path[SESSION_PATH_MAX], kpath[SESSION_PATH_MAX];
+	int	i;
 
-	if (name == NULL || name[0] == '\0')
+	if (name == NULL || name[0] == '\0' ||
+	    strlen(name) >= SESSION_NAME_MAX ||
+	    validate_session_name(name) != 0 ||
+	    snprintf_safe(path, sizeof(path), "%s/%s", root, name) != 0 ||
+	    snprintf_safe(kpath, sizeof(kpath), "%s/cgroup.kill", path) != 0)
 		return (-1);
-
-	if (strlen(name) >= SESSION_NAME_MAX)
-		return (-1);
-
-	if (validate_session_name(name) != 0)
-		return (-1);
-
-	if (snprintf_safe(path, sizeof(path), "%s/%s", root, name) != 0)
-		return (-1);
-
-	/*
-	 * The most it held at once, said before the group goes: what its
-	 * pids.max and memory.max must allow -- tasks (threads, each),
-	 * bytes, swapped bytes.  A kernel with no such file, or no group,
-	 * says nothing of it.
-	 */
-	for (p = 0; p < sizeof(peaks) / sizeof(peaks[0]); p++) {
-		char	peak[32];
-		ssize_t	n;
-
-		if (snprintf_safe(kpath, sizeof(kpath), "%s/%s/%s", root,
-		    name, peaks[p]) != 0)
-			return (-1);
-		if ((i = open(kpath, O_RDONLY | O_CLOEXEC)) < 0)
-			continue;
-		n = read(i, peak, sizeof(peak) - 1);
-		(void)close(i);
-		if (n <= 0)
-			continue;
-		peak[n] = '\0';
-		peak[strcspn(peak, "\n")] = '\0';
-		warnx("%s %s: %s %s", strcmp(root, SESSION_CGROUP_GFX_ROOT) ==
-		    0 ? "vmm-gfx" : strcmp(root, SESSION_CGROUP_GFXVM_ROOT) ==
-		    0 ? "gfx VM" : "session", name, peaks[p], peak);
-	}
 
 	/*
 	 * Whatever the session left running goes first: cgroup.kill
@@ -6274,9 +6243,6 @@ cgroup_remove(const char *root, const char *name)
 	 * ENOENT: the rmdir below is the arbiter, and rmdir of a
 	 * missing directory already reports clean.
 	 */
-	if (snprintf_safe(kpath, sizeof(kpath),
-	    "%s/%s/cgroup.kill", root, name) != 0)
-		return (-1);
 	(void)sys_put(kpath, "1");
 
 	/*
@@ -6284,14 +6250,55 @@ cgroup_remove(const char *root, const char *name)
 	 * asynchronous; EBUSY means the group is still emptying, so
 	 * give it a bounded moment.
 	 */
-	for (i = 0; i < CGROUP_RMDIR_TRIES; i++) {
+	for (i = 0; i < tries; i++) {
+		if (i > 0)
+			(void)poll(NULL, 0, CGROUP_RMDIR_STEP_MS);
 		if (rmdir(path) == 0 || errno == ENOENT)
 			return (0);
 		if (errno != EBUSY)
 			return (-1);
-		(void)poll(NULL, 0, CGROUP_RMDIR_STEP_MS);
 	}
 	return (-1);
+}
+
+/*
+ * The cgroup name under root: the most it held said, then ended
+ * (cgroup_end), waited for.
+ */
+static int
+cgroup_remove(const char *root, const char *name)
+{
+	static const char	*peaks[] = {
+	    "pids.peak", "memory.peak", "memory.swap.peak"
+	};
+	char			 kpath[SESSION_PATH_MAX], peak[32];
+	size_t			 p;
+	ssize_t			 n;
+	int			 fd;
+
+	/*
+	 * The most it held at once, said before the group goes: what its
+	 * pids.max and memory.max must allow -- tasks (threads, each),
+	 * bytes, swapped bytes.  A kernel with no such file, or no group,
+	 * says nothing of it.
+	 */
+	for (p = 0; name != NULL && validate_session_name(name) == 0 &&
+	    p < sizeof(peaks) / sizeof(peaks[0]); p++) {
+		if (snprintf_safe(kpath, sizeof(kpath), "%s/%s/%s", root,
+		    name, peaks[p]) != 0 ||
+		    (fd = open(kpath, O_RDONLY | O_CLOEXEC)) < 0)
+			continue;
+		n = read(fd, peak, sizeof(peak) - 1);
+		(void)close(fd);
+		if (n <= 0)
+			continue;
+		peak[n] = '\0';
+		peak[strcspn(peak, "\n")] = '\0';
+		warnx("%s %s: %s %s", strcmp(root, SESSION_CGROUP_GFX_ROOT) ==
+		    0 ? "vmm-gfx" : strcmp(root, SESSION_CGROUP_GFXVM_ROOT) ==
+		    0 ? "gfx VM" : "session", name, peaks[p], peak);
+	}
+	return (cgroup_end(root, name, CGROUP_RMDIR_TRIES));
 }
 
 /*
@@ -6848,6 +6855,12 @@ int
 session_cleanup(const char *name)
 {
 	return (cgroup_remove(SESSION_CGROUP_ROOT, name));
+}
+
+int
+session_cgroup_gone(const char *root, const char *name)
+{
+	return (cgroup_end(root, name, 1));
 }
 
 int
