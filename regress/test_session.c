@@ -4264,10 +4264,13 @@ test_template(void)
 	default_config(&cfg);
 	cfg.kind = SESSION_KIND_VM;
 	cfg.sclass = SESSION_CLASS_DISPOSABLE;
-	cfg.gpu_use = SESSION_GPU_GRAPHICS;
+	cfg.gpu_use = SESSION_GPU_COMPUTE;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "disposable") != NULL,
-	    "disposable: refused with a held GPU");
+	    "disposable: refused computing on a GPU");
+	cfg.gpu_use = SESSION_GPU_GRAPHICS;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "disposable: graphics, a shared path's, taken");
 	default_config(&cfg);
 	cfg.kind = SESSION_KIND_VM;
 	cfg.sclass = SESSION_CLASS_DISPOSABLE;

@@ -7940,9 +7940,22 @@ monitor_vm_gpu_kills(void)
 }
 
 /*
+ * 1: cfg, a disposable that asks for graphics, would start on path with
+ * no GPU.  It is not started then: never on the CPU.
+ */
+static int
+monitor_disp_gpuless(const struct session_config *cfg, const char *path)
+{
+	return (cfg->sclass == SESSION_CLASS_DISPOSABLE &&
+	    cfg->gpu_use == SESSION_GPU_GRAPHICS && (path == NULL ||
+	    path[0] == '\0' || strcmp(path, "none") == 0));
+}
+
+/*
  * A VM's GPU device: the tree asked for its path and the path its VMM is
  * given (-G), into cfg.  A held GPU goes only to a VM whose session_gpu
- * asks for it (graphics or compute), never to the next VM to start.  Its
+ * asks for it (graphics or compute), never to the next VM to start, nor
+ * to a disposable: its graphics are a shared path's or none.  Its
  * image has native-context Mesa when the tree's signed index says so
  * and the monitor holds the overlay to it (session_nctx_open): only a VM
  * on the tree's guest-std, never one on a kernel of its own; else, with
@@ -7974,7 +7987,8 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 	*fallback = "none";
 	why[0] = '\0';
 	*given = -1;
-	if (cfg->gpu_use != SESSION_GPU_NONE)
+	if (cfg->gpu_use != SESSION_GPU_NONE &&
+	    cfg->sclass != SESSION_CLASS_DISPOSABLE)
 		monitor_vm_whole(cfg, &pick, given);
 	if (cfg->kernel_path == NULL) {
 		if (session_launcher_tree(root, sizeof(root), NULL, line,
@@ -8087,7 +8101,9 @@ monitor_gfx_gpu(const struct session_config *cfg, struct mon_gfx_gpu *gpu,
  * compositor's end only until the CREATE answer carries it.  A frame
  * channel that cannot be made: frames copied, a line.  A port, pipe or
  * ADD that fails: the next path down (fallback), as for a VM not a
- * client, with ALERT_GPU_NOT_GIVEN.  The VMM's pid, or -1.
+ * client, with ALERT_GPU_NOT_GIVEN; for a disposable that asks for
+ * graphics, none is no start (monitor_disp_gpuless).  The VMM's pid, or
+ * -1.
  */
 static pid_t
 monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
@@ -8143,6 +8159,12 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 			(void)close(ep[1]);
 		if (fp[0] >= 0)
 			(void)close(fp[0]);
+		*alert = ALERT_GPU_NOT_GIVEN;
+		if (monitor_disp_gpuless(cfg, fallback)) {
+			warnx("session %s: a disposable that asks for "
+			    "graphics is not started without", ms->name);
+			return (-1);
+		}
 		cfg->vm_gpu = fallback;
 		pid = mon_gfx_launch(&ms->gfx, cfg, idx, gpu, monitor_launch,
 		    &lost);
@@ -8489,6 +8511,14 @@ handle_create(int ctl_fd)
 	if (cfg.kind == SESSION_KIND_VM)
 		gpucode = monitor_vm_gpu(&cfg, gpuline, sizeof(gpuline),
 		    &gfxvm_slot, &gfxvm_down, &given);
+	/* A disposable that asks for graphics: no shared path, no start. */
+	if (monitor_disp_gpuless(&cfg, cfg.vm_gpu)) {
+		warnx("session %s: %s; a disposable that asks for graphics "
+		    "is not started without", cfg.name, gpuline[0] != '\0' ?
+		    gpuline : "no GPU path");
+		send_error(ctl_fd, "a disposable's graphics: no GPU path");
+		goto out_files;
+	}
 	/* Its whole GPU, the slot's from here: every end gives it back. */
 	ms->gpu = given + 1;
 

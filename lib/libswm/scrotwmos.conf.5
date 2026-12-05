@@ -1601,9 +1601,16 @@ It runs
 .Ic session_program ,
 takes no
 .Ic session_uid
-(the monitor gives each start its own),
-and no
-.Ic session_gpu .
+(the monitor gives each start its own).
+With
+.Ic session_gpu
+.Li graphics
+it draws on a GPU the VMs share, native context or the gfx VM, never
+the held GPU; with no such path its start is refused and logged, not
+run on the CPU.
+A browser's shape asks for it; a viewer's runs without.
+It takes no
+.Li compute .
 On a box with a sealed config, the shape's lines there hold each of
 its starts.
 Its

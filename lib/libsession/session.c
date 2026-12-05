@@ -1981,12 +1981,16 @@ session_config_validate(const struct session_config *cfg,
 			return (-1);
 		}
 	} else if (cfg->sclass == SESSION_CLASS_DISPOSABLE) {
-		/* Used once: a vm, with nothing held for the boot. */
+		/*
+		 * Used once: a vm, with nothing held for the boot.  Its
+		 * graphics are a shared path's (monitor_vm_gpu), never the
+		 * held GPU, and no computing.
+		 */
 		if (cfg->kind != SESSION_KIND_VM ||
-		    cfg->gpu_use != SESSION_GPU_NONE) {
+		    cfg->gpu_use == SESSION_GPU_COMPUTE) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen, "a disposable is a "
-				    "vm with no held GPU");
+				    "vm, and computes on no GPU");
 			return (-1);
 		}
 	} else if (SESSION_DISP_UID_IS(cfg->session_uid)) {
