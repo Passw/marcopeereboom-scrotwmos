@@ -1015,6 +1015,12 @@ int	session_disk_ro(const struct session_config *cfg);
  * a disposable's, whose uid is past the block, its slot's.
  */
 uint32_t	session_nat_index(uid_t uid);
+/*
+ * The flavor of the tree's signed kernel a VM with no session_kernel
+ * boots: the monitor's VMs their own, a disposable its own, else
+ * guest-std.
+ */
+const char	*session_flavor(const struct session_config *cfg);
 int	session_vm_files_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_vm_files_close(struct session_config *cfg);

@@ -1983,15 +1983,29 @@ session_config_validate(const struct session_config *cfg,
 		}
 	} else if (cfg->sclass == SESSION_CLASS_DISPOSABLE) {
 		/*
-		 * Used once: a vm, with nothing held for the boot.  Its
-		 * graphics are a shared path's (monitor_vm_gpu), never the
-		 * held GPU, and no computing.
+		 * Used once: a vm, with nothing held for the boot, on the
+		 * tree's disposable kernel (session_flavor), which has no
+		 * FUSE for a share.  Its graphics are a shared path's
+		 * (monitor_vm_gpu), never the held GPU, and no computing.
 		 */
 		if (cfg->kind != SESSION_KIND_VM ||
 		    cfg->gpu_use == SESSION_GPU_COMPUTE) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen, "a disposable is a "
 				    "vm, and computes on no GPU");
+			return (-1);
+		}
+		if (cfg->kernel_path != NULL) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen, "a disposable boots "
+				    "the tree's disposable kernel: no "
+				    "session_kernel");
+			return (-1);
+		}
+		if (cfg->share) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen, "a disposable never "
+				    "sees its owner's files: no session_share");
 			return (-1);
 		}
 	} else if (SESSION_DISP_UID_IS(cfg->session_uid)) {
@@ -2616,6 +2630,27 @@ session_launcher_tree(char *root, size_t rootlen, uid_t *owner,
 	    errlen));
 }
 
+const char *
+session_flavor(const struct session_config *cfg)
+{
+	/* The net VM, the gfx VM, the screen VM and ttvm boot their own. */
+	if (cfg->net == SESSION_NET_TRUNK)
+		return ("netvm");
+	if (cfg->gfxvm)
+		return ("gfxvm");
+	if (cfg->screen)
+		return ("screen");
+	if (cfg->backup)
+		return ("ttvm");
+	if (cfg->devvm)
+		return ("devvm");
+	if (cfg->sclass != SESSION_CLASS_DISPOSABLE)
+		return ("guest-std");
+	/* A disposable with no network: the one with no IP stack. */
+	return (cfg->net == SESSION_NET_NONE ? "disposable-nonet" :
+	    "disposable");
+}
+
 /*
  * The signed blob, when the config names no explicit kernel: resolved
  * from the tree and opened by the launcher, not the session uid.  The
@@ -2801,14 +2836,8 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * any kernel, which is why a flipped VM boots at all.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->kernel_path == NULL) {
-		/*
-		 * The net VM, the gfx VM and the screen VM boot their own;
-		 * each a literal.
-		 */
-		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
-		    "netvm" : cfg->gfxvm ? "gfxvm" :
-		    cfg->screen ? "screen" : cfg->backup ? "ttvm" :
-		    cfg->devvm ? "devvm" : "guest-std", errbuf, errlen) != 0)
+		if (session_blob_open(cfg, name, session_flavor(cfg), errbuf,
+		    errlen) != 0)
 			return (-1);
 	}
 	/*

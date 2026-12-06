@@ -8581,6 +8581,42 @@ handle_create(int ctl_fd)
 	}
 
 	/*
+	 * A VM's NIC: a nat VM's tap and its routing/NAT, built below
+	 * (session_net_open), by the monitor, in the host netns while still
+	 * privileged; or a switch VM's port pair.  The tap or the port's
+	 * client end is inherited by the launch and handed to the VMM; the
+	 * VMM keeps its own empty netns.  Its path is decided first: a
+	 * disposable's kernel follows it (session_flavor).
+	 */
+	cfg.net_tag = monitor_slot_tag(ms);
+	/*
+	 * SESSION_NET_NAT means the port.  With a trunk that can run and an
+	 * uplink for it, a nat VM or container takes the switch and the net
+	 * VM routes it; without (no net VM, as in a rescue world, or no
+	 * uplink), a VM the dom0's tap and NAT below, as before, or none; a
+	 * container the same NAT on a veth on BYOL, else none, never the
+	 * dom0's tap (net_trunk_nat_path).  The reach goes with it.
+	 */
+	if (cfg.net == SESSION_NET_NAT) {
+		ct = cfg.kind == SESSION_KIND_CONTAINER;
+		cfg.net = net_trunk_nat_path(ct, monitor_trunk_can_run(),
+		    monitor_nics_ok(), monitor_nat_nic, privsep_byol,
+		    cfg.run_uid);
+		ms->nic_waits = cfg.net == SESSION_NET_NONE &&
+		    net_trunk_nic_waits(ct, monitor_trunk_can_run(),
+		    monitor_nat_nic, privsep_byol, cfg.run_uid);
+		if (cfg.net == SESSION_NET_SWITCH)
+			warnx("session %s: %s, on the switch: the net VM "
+			    "routes it", cfg.name != NULL ? cfg.name : "-",
+			    session_reach_name(cfg.reach));
+		else if (cfg.net == SESSION_NET_NONE)
+			warnx("session %s: %s, %s", cfg.name != NULL ?
+			    cfg.name : "-", session_reach_name(cfg.reach),
+			    !ct ? "but the dom0 takes no lease; no NIC" :
+			    cfg.run_uid == 0 ? "as uid 0: no network" :
+			    "but no net VM routes it: no network");
+	}
+	/*
 	 * A VM's files are opened here, by the monitor, as the session's
 	 * own uid (run_uid is the session_uid after the flip above), hashed
 	 * and recorded, and reach the VMM as descriptors with the digests
@@ -8620,40 +8656,6 @@ handle_create(int ctl_fd)
 		goto out_files;
 	}
 
-	/*
-	 * A VM's NIC: a nat VM's tap and its routing/NAT, built here, by the
-	 * monitor, in the host netns while still privileged; or a switch VM's
-	 * port pair.  The tap or the port's client end is inherited by the
-	 * launch and handed to the VMM; the VMM keeps its own empty netns.
-	 */
-	cfg.net_tag = monitor_slot_tag(ms);
-	/*
-	 * SESSION_NET_NAT means the port.  With a trunk that can run and an
-	 * uplink for it, a nat VM or container takes the switch and the net
-	 * VM routes it; without (no net VM, as in a rescue world, or no
-	 * uplink), a VM the dom0's tap and NAT below, as before, or none; a
-	 * container the same NAT on a veth on BYOL, else none, never the
-	 * dom0's tap (net_trunk_nat_path).  The reach goes with it.
-	 */
-	if (cfg.net == SESSION_NET_NAT) {
-		ct = cfg.kind == SESSION_KIND_CONTAINER;
-		cfg.net = net_trunk_nat_path(ct, monitor_trunk_can_run(),
-		    monitor_nics_ok(), monitor_nat_nic, privsep_byol,
-		    cfg.run_uid);
-		ms->nic_waits = cfg.net == SESSION_NET_NONE &&
-		    net_trunk_nic_waits(ct, monitor_trunk_can_run(),
-		    monitor_nat_nic, privsep_byol, cfg.run_uid);
-		if (cfg.net == SESSION_NET_SWITCH)
-			warnx("session %s: %s, on the switch: the net VM "
-			    "routes it", cfg.name != NULL ? cfg.name : "-",
-			    session_reach_name(cfg.reach));
-		else if (cfg.net == SESSION_NET_NONE)
-			warnx("session %s: %s, %s", cfg.name != NULL ?
-			    cfg.name : "-", session_reach_name(cfg.reach),
-			    !ct ? "but the dom0 takes no lease; no NIC" :
-			    cfg.run_uid == 0 ? "as uid 0: no network" :
-			    "but no net VM routes it: no network");
-	}
 	/*
 	 * A nat client asks its gateway when dom0's lease (monitor_lease_apply)
 	 * or, on byol, the host's resolver (monitor_resolv_read) sends 53 on.

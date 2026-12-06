@@ -45,12 +45,11 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
 # throttled write; vm_clip 5, the VM's clipboard; vm_disposable 10, a
 # disposable of vm1; vm_open 12, a file of vm1 opened in a disposable,
-# then saved and copied out of it into vm1;
-# vm_shape_job 9, a shape started for a job, what it
-# wrote read while it runs and packed at its end, its network the
-# host's cap of its own, a networked one started, and one its
-# session_timeout ends.
-PLAN=167
+# then saved and copied out of it into vm1; vm_shape_job 10, a shape
+# started for a job, what it wrote read while it runs and packed at its
+# end, its network the host's cap of its own, a networked one started,
+# its kernel the disposable flavor, and one its session_timeout ends.
+PLAN=168
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -280,11 +279,11 @@ session_disk[vm2]	= $DISK2
 session_cpu_max[vm2]	= 150
 session_uid[vm2]	= 500002
 # A disposable of vm1 (vm_disposable): gvim, on vm1's workspace, gone
-# when its program ends and its window closes.
+# when its program ends and its window closes.  A shape names no
+# kernel: it boots the tree's disposable one.
 session_class[dsp]	= disposable
 session_isolation[dsp]	= vm
 session_daemon[dsp]	= $VMM
-session_kernel[dsp]	= $BLOBFILE
 session_disk[dsp]	= $DISK3
 session_program[dsp]	= gvim
 session_disposable[vm1]	= dsp
@@ -295,7 +294,6 @@ bind[disposable]	= MOD+Shift+F7
 session_class[dop]	= disposable
 session_isolation[dop]	= vm
 session_daemon[dop]	= $VMM
-session_kernel[dop]	= $BLOBFILE
 session_disk[dop]	= $DISK3
 session_program[dop]	= openarg
 session_disposable[vm1]	= dop
@@ -319,14 +317,12 @@ bind[outchk]		= MOD+Shift+F12
 session_class[jb]	= disposable
 session_isolation[jb]	= vm
 session_daemon[jb]	= $VMM
-session_kernel[jb]	= $BLOBFILE
 session_disk[jb]	= $DISK3
 session_jobs[jb]	= 1
 # The same with a timeout of 5 s (vm_shape_job): its job ended at it.
 session_class[jbt]	= disposable
 session_isolation[jbt]	= vm
 session_daemon[jbt]	= $VMM
-session_kernel[jbt]	= $BLOBFILE
 session_disk[jbt]	= $DISK3
 session_jobs[jbt]	= 1
 session_timeout[jbt]	= 5
@@ -335,7 +331,6 @@ session_timeout[jbt]	= 5
 session_class[jbn]	= disposable
 session_isolation[jbn]	= vm
 session_daemon[jbn]	= $VMM
-session_kernel[jbn]	= $BLOBFILE
 session_disk[jbn]	= $DISK3
 session_jobs[jbn]	= 1
 session_net[jbn]	= guest
@@ -1145,6 +1140,22 @@ vm_shape_job() {
 		echo "    uid ${_u:-none}, its slot's nat guest end $_a"
 		grep -E "jbn-[0-9]+" "$LOG" | tail -8 | sed 's/^/    /'
 		fail "a networked shape did not start ($_leg)"
+	fi
+	# Each shape boots the tree's disposable kernel by the network the
+	# monitor gave it: jb, with none, the one with no IP stack; jbn, with
+	# a NIC (nat or the switch), the one with it, or the one with no IP
+	# stack when the monitor found it no NIC.
+	_jbn=disposable-[0-9]
+	grep -qE "session jbn-[0-9]+: guest, .*(no NIC|no network)" "$LOG" &&
+	    _jbn=disposable-nonet-
+	if grep -qE "session jb-[0-9]+: kernel [^ ]*/Image-disposable-nonet-" \
+	    "$LOG" && grep -qE "session jbn-[0-9]+: kernel [^ ]*/Image-$_jbn" \
+	    "$LOG"; then
+		pass "a shape's kernel follows its network ($_leg)"
+	else
+		grep -E "session jbn?-[0-9]+: (kernel|guest|net )" "$LOG" |
+		    tail -4 | sed 's/^/    /'
+		fail "a shape's kernel does not follow its network ($_leg)"
 	fi
 	kill "$_ap" 2>/dev/null
 	wait "$_ap" 2>/dev/null

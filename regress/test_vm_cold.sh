@@ -117,7 +117,6 @@ session_uid[vm1]	= $VMUID
 session_class[cold]	= disposable
 session_isolation[cold]	= vm
 session_daemon[cold]	= $VMM
-session_kernel[cold]	= $BLOBFILE
 session_disk[cold]	= $SHAPE_DISK
 session_program[cold]	= testapp
 session_disposable[vm1]	= cold

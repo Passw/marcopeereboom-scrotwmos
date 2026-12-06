@@ -5012,6 +5012,14 @@ session_check_shapes(struct swm_screen *s, struct swm_session *ss)
 		if (ss->gpu == SWM_SESSION_GPU_COMPUTE)
 			config_fatal("session %s: a disposable computes on no "
 			    "GPU", ss->name);
+		/* Its kernel is the tree's, with no FUSE (session.c). */
+		if (ss->kernel != NULL)
+			config_fatal("session %s: a disposable boots the "
+			    "tree's disposable kernel, not session_kernel",
+			    ss->name);
+		if (ss->share)
+			config_fatal("session %s: a disposable never sees its "
+			    "owner's files: no session_share", ss->name);
 		/* Its starts' names, shape-N, are its guest's user too. */
 		if (strlen(ss->name) > BUS_DISP_NAME_MAX)
 			config_fatal("session %s: a disposable's name is %d "

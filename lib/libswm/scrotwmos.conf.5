@@ -1622,6 +1622,14 @@ and
 .Li lan
 cut each other to
 .Li none .
+It takes no
+.Ic session_kernel :
+it boots the tree's disposable kernel, with no modules and no FUSE, and
+with no IP stack when its network is
+.Li none .
+It takes no
+.Ic session_share :
+it never sees its owner's files.
 Its disk is read-only: what it writes is kept in its memory and ends
 with it.
 On byol that memory can go to the host's swap, as any process's can;

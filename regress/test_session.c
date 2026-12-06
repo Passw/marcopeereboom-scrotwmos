@@ -4301,6 +4301,30 @@ test_template(void)
 	    "a session's nat index is its uid, as before");
 	cfg.net = SESSION_NET_NONE;
 	cfg.session_uid = SESSION_UID_FLOOR;
+	cfg.kernel_path = "/k";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "disposable kernel") != NULL,
+	    "disposable: its own session_kernel refused");
+	cfg.kernel_path = NULL;
+	/* A share that passes every share check: refused all the same. */
+	cfg.share = 1;
+	cfg.share_dir = "/srv";
+	cfg.share_gid = SESSION_UID_FLOOR + 4242;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "session_share") != NULL,
+	    "disposable: a share refused");
+	cfg.share = 0;
+	cfg.share_dir = NULL;
+	cfg.share_gid = 0;
+	cfg.net = SESSION_NET_NONE;
+	ASSERT(strcmp(session_flavor(&cfg), "disposable-nonet") == 0,
+	    "disposable: with no network, the kernel with no IP stack");
+	cfg.net = SESSION_NET_SWITCH;
+	ASSERT(strcmp(session_flavor(&cfg), "disposable") == 0,
+	    "disposable: with a network, the disposable kernel");
+	cfg.sclass = SESSION_CLASS_NONE;
+	ASSERT(strcmp(session_flavor(&cfg), "guest-std") == 0,
+	    "a session that is not a disposable: guest-std");
 
 	/* A disposable's uid is the monitor's to give, to a disposable alone. */
 	default_config(&cfg);
