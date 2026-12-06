@@ -291,6 +291,11 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #               bandwidth, no IP, disk or share); the agent as /init and
 #               the gfx VM's static vmm-gfx (MUSL_GFXVM), the gfx VM's
 #               (x86_64 only)
+#   disposable  guest-std's config and kernel/disposable.fragment (no
+#               FUSE); guest-std's initramfs without the modules, a
+#               disposable's
+#   disposable-nonet  disposable's, and kernel/disposable-nonet.fragment
+#               (no IP stack), a disposable's with session_net none
 #   screen      guest-std's config and kernel/screen.fragment (no
 #               network, disk or share; virtio-gpu with no KMS); the
 #               static swm-screen alone as /init, the screen VM's
@@ -328,17 +333,21 @@ KIMAGE = $(if $(filter aarch64,$(KHOSTARCH)),Image,bzImage)
 KBASE = kernel/config.base.$(KHOSTARCH)
 SWM_KEYMAP_LAYOUT ?= us
 
-# The VMs whose kernel is guest-std's with an overlay of their own,
-# kernel/<role>.fragment: the net VM, the gfx VM, the screen VM, ttvm and
-# the device VM.
-KROLES = netvm gfxvm screen ttvm devvm
-# A flavor's config flavor, fragment, per-arch fragment, overlay.
+# The VMs whose kernel is guest-std's with no modules
+# (kernel/nomodules.fragment) and an overlay of their own,
+# kernel/<role>.fragment: the net VM, the gfx VM, the screen VM, ttvm,
+# the device VM and the disposables.  kunder_<role> is the role whose
+# overlay goes under its own.
+KROLES = netvm gfxvm screen ttvm devvm disposable disposable-nonet
+kunder_disposable-nonet = disposable
+# A flavor's config flavor, fragment, per-arch fragment, overlays.
 kcfg = $(if $(filter installer,$(1)),host,$(if $(filter $(KROLES),\
 	$(1)),guest-std,$(1)))
 kfrag = $(or $(if $(filter guest-std,$(call kcfg,$(1))),$(KERNEL_FRAGMENT)), \
 	kernel/$(call kcfg,$(1)).fragment)
 karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
-kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
+kover = $(if $(filter $(1),$(call kcfg,$(1))),,$(foreach r,$(if $(filter \
+	$(KROLES),$(1)),nomodules) $(kunder_$(1)) $(1),kernel/$(r).fragment))
 # Its initramfs source and the uid kbuild maps it from: a cpio list for a
 # guest (its entries root's), a tree the build user owns for the dom0 and
 # the installer.
@@ -712,6 +721,7 @@ GFXVM_LIST = $(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n
 SCREEN_LIST = $(call klist,$(KOUT)/swm-screen)
 TTVM_LIST = $(call klist,$(KOUT)/swm-tt)
 DEVVM_LIST = $(KLIST)
+DISP_LIST = $(KLIST_GUEST)
 $(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp \
     $(KOUT)/wpa_supplicant $(call value_file,$(KOUT)/.list-netvm,NETVM_LIST)
 	@printf '$(NETVM_LIST)' > $@
@@ -727,6 +737,10 @@ $(KOUT)/initramfs-ttvm.list: $(KOUT)/swm-tt \
 $(KOUT)/initramfs-devvm.list: $(KOUT)/init \
     $(call value_file,$(KOUT)/.list-devvm,DEVVM_LIST)
 	@printf '$(DEVVM_LIST)' > $@
+$(foreach r,disposable disposable-nonet,$(eval \
+    $(KOUT)/initramfs-$(r).list: $(KOUT)/init $(KOUT)/mkfs.xfs \
+    $(call value_file,$(KOUT)/.list-$(r),DISP_LIST) ; \
+	@printf '$$(DISP_LIST)' > $$@))
 $(KOUT)/%.devnodes:
 	mkdir -p $(@D)
 	printf 'nod /dev/console 0600 0 0 c 5 1\n' > $@
@@ -963,7 +977,8 @@ SCREEN_MAX = 18996736
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config $(KVERIFY_SRCS) | $(SWMTOOL_BIN)
 	rm -f $@
-	@case $* in guest-std|netvm|ttvm|devvm) n=$$(wc -c < $<); \
+	@case $* in guest-std|netvm|ttvm|devvm|disposable*) \
+	    n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
 	    "is new" >&2; exit 1; } ;; gfxvm) n=$$(wc -c < $<); \
@@ -987,14 +1002,16 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
 
 # Every VM's kernel: guest-std, the net VM's (the trunk, -T), ttvm, the
-# device VM's, and on x86_64 the gfx VM's (-W), whose image carries the
-# gfx VM's static vmm-gfx: on x86_64 make kernel builds the musl root's
-# whole static Mesa prefix first, when it is not there.  And the screen
+# device VM's, the disposables' two, and on x86_64 the gfx VM's (-W),
+# whose image carries the gfx VM's static vmm-gfx: on x86_64 make kernel
+# builds the musl root's whole static Mesa prefix first, when it is not
+# there.  And the screen
 # VM's, whose swm-screen draws on the display GPU through native
 # context, Intel's alone.
 KX86 = $(if $(filter x86_64,$(KHOSTARCH)),gfxvm screen)
 kernel: $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,ttvm) \
-    $(call KDONE,devvm) $(foreach f,$(KX86),$(call KDONE,$(f)))
+    $(call KDONE,devvm) $(call KDONE,disposable) \
+    $(call KDONE,disposable-nonet) $(foreach f,$(KX86),$(call KDONE,$(f)))
 
 # The kernel targets' own properties (regress/test_build.sh), after the
 # kernels: it runs make kernel again, so make test does not.
@@ -2499,7 +2516,7 @@ check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm
 # default is the build tree, not there on the appliance); and the tree a
 # VM's kernel is found and verified in, as the launcher walks up to it
 # from swm-wl (kernel/TREE, the marker; kernel.pub; the signed index
-# and the guest-std, netvm, ttvm, screen and gfxvm blobs), verified here
+# and the VM blobs, VM_FLAVORS), verified here
 # as the launcher will; and beside the blobs the guest's native-context Mesa and the
 # manifest of the glibc root that built it (make nctx-mesa), verified the
 # same way: dom0 only carries them, for a VM.  Its version is the commit
@@ -2520,10 +2537,11 @@ PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 # release's kernels/ ($(REL)/kernels), which swmtool lays in each world's
 # kernel store; the package carries none.  VM_LINES prints the first line
 # of each, as the launcher takes it.
-VM_FLAVORS = guest-std netvm ttvm devvm screen gfxvm nctx-mesa \
-	nctx-mesa-manifest $(addprefix gpu-fw-,$(GPUFW_FAMS))
+VM_FLAVORS = guest-std netvm ttvm devvm disposable disposable-nonet screen \
+	gfxvm nctx-mesa nctx-mesa-manifest $(addprefix gpu-fw-,$(GPUFW_FAMS))
 VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,ttvm) \
-	$(call KDONE,devvm) $(call KDONE,screen) $(call KDONE,gfxvm) \
+	$(call KDONE,devvm) $(call KDONE,disposable) \
+	$(call KDONE,disposable-nonet) $(call KDONE,screen) $(call KDONE,gfxvm) \
 	$(KOUT)/.indexed-nctx-mesa $(KOUT)/.indexed-gpu-fw
 VM_LINES = awk -v f='$(VM_FLAVORS)' 'BEGIN { n = split(f, a, " "); \
 	for (i = 1; i <= n; i++) w[a[i]] = 1 } ($$1 in w) && !s[$$1]++' \
@@ -3158,7 +3176,7 @@ $(REL)/swmstub.signed: $(STUB_EFI) $(call value_file,$(REL)/.sign,SIGN_LINE) \
 # byol's tree: what byol_tree copies.  The kernel index whole, so after
 # every flavor that writes a line in it.
 BYOL_INPUTS = mk/byol-tree.mk $(BYOL_SIZES_SET) $(VM_KDONE) \
-	$(call KDONE,host) $(call KBLOB,guest-std) \
+	$(call KDONE,host) $(foreach k,$(BYOL_KERNELS),$(call KBLOB,$(k))) \
 	$(call byol_from,$(call byol_take,$(BUILDDIR),$(MUSL_GFX)))
 $(REL)/byol/.made: $(BYOL_INPUTS)
 	$(call byol_tree,$(REL)/byol,$(BUILDDIR),$(MUSL_GFX))

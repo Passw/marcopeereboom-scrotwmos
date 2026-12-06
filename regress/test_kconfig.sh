@@ -24,7 +24,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=17
+PLAN=19
 unset MAKEFLAGS MFLAGS MAKELEVEL
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/kconfig.XXXXXX")
@@ -103,6 +103,28 @@ if kcheck "$C" "$WORK/over-y" "$WORK/f$N" > "$WORK/out" 2>&1; then
 else
 	sed 's/^/    /' "$WORK/out"
 	fail "the overlay's line wins over the base's that contradicts it"
+fi
+
+# Overlays over overlays: each wins over the ones before it, and the
+# last one's line is the one checked.
+printf 'CONFIG_D=n\n' > "$WORK/over-n"
+N=$((N + 1))
+printf 'CONFIG_D=n\n' > "$WORK/f$N"
+if kcheck "$C" "$WORK/over-n $WORK/over-y" "$WORK/f$N" > "$WORK/out" 2>&1
+then
+	pass "the last overlay's line wins over an overlay before it"
+else
+	sed 's/^/    /' "$WORK/out"
+	fail "the last overlay's line wins over an overlay before it"
+fi
+if kcheck "$C" "$WORK/over-y $WORK/over-n" "$WORK/f$N" > "$WORK/out" 2>&1
+then
+	fail "an overlay before the last wins nothing over it" "it passed"
+elif grep -qF "'CONFIG_D=n' did not take" "$WORK/out"; then
+	pass "an overlay before the last wins nothing over it"
+else
+	sed 's/^/    /' "$WORK/out"
+	fail "an overlay before the last wins nothing over it"
 fi
 
 if kcheck "$WORK/none" "" "$WORK/f1" > "$WORK/out" 2>&1; then

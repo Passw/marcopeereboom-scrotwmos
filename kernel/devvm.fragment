@@ -48,15 +48,7 @@ CONFIG_INPUT_EVDEV=y
 # them for the browser's sandbox).
 # CONFIG_USER_NS is not set
 
-# No modules: the kernel is the signed blob, whole.  guest-std's are
-# NVIDIA's driver alone, stated off below with what goes with them.
-# CONFIG_MODULES is not set
-# CONFIG_STRICT_MODULE_RWX is not set
-# CONFIG_MODPROBE_PATH is not set
-
 # No screen: its VMM makes no pixel window, so no GPU device.
 # CONFIG_DRM is not set
 # CONFIG_DRM_VIRTIO_GPU is not set
 # CONFIG_DRM_VIRTIO_GPU_KMS is not set
-# CONFIG_DRM_NVIDIA_OPEN is not set
-# CONFIG_DRM_NOUVEAU is not set

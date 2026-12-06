@@ -19,12 +19,13 @@
 # was merged from (the kernel rules, after merge_config.sh and
 # olddefconfig).
 #
-# $(call kconfig_check,<.config>,<fragments>,<overlay>) is one shell
+# $(call kconfig_check,<.config>,<fragments>,<overlays>) is one shell
 # command, true when every directive a fragment states is in the
-# .config as stated, else each line that did not take and false.  The
+# .config as stated, else each line that did not take and false.  An
 # overlay (a flavor over another: installer over host, netvm over
-# guest-std) wins the merge for the symbols it names, so a base line for
-# one of those is checked as the overlay's, not its own.
+# guest-std) wins the merge for the symbols it names, and so does each
+# overlay over the ones before it (disposable-nonet over disposable), so a
+# line for one of those is checked as the last overlay's, not its own.
 #
 #     make -f mk/kconfig.mk kconfig-check CONFIG= FRAGS= OVERLAY=
 #
@@ -66,14 +67,16 @@ $(call kconfig_frags,$(2))( die() { echo "kconfig-check: $$*" >&2; exit 1; }; \
     for f in $(2) $$o; do n=$${f##*/}; \
     [ -f "$$f" ] && [ -r "$$f" ] || die "cannot read $$f"; \
     { cat "$$f" && echo; } | tr -d '\r' > "$$t" || die "cannot read $$f"; \
+    u=" $$o "; case "$$u" in *" $$f "*) u=$${u#*" $$f "} ;; esac; \
     while IFS= read -r l; do \
     case "$$l" in \
     'CONFIG_'*=*) s=$${l%%=*} ;; \
     '# CONFIG_'*' is not set') s=$${l#\# }; s=$${s% is not set} ;; \
     *) s= ;; \
     esac; \
-    if [ -n "$$o" ] && [ "$$f" != "$$o" ] && [ -n "$$s" ] && \
-        grep -qE "^(# )?$$s[= ]" "$$o"; then continue; fi; \
+    w=; for g in $$u; do [ -z "$$s" ] || \
+        ! grep -qE "^(# )?$$s[= ]" "$$g" || w=1; done; \
+    [ -z "$$w" ] || continue; \
     case "$$l" in \
     '') continue ;; \
     '# CONFIG_'*' is not set') grep -q "^$$s=" "$$c" || continue ;; \

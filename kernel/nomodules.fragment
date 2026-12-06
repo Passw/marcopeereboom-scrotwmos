@@ -1,0 +1,12 @@
+# No modules, for each VM kernel but guest-std's: the kernel is the
+# signed blob, whole.  guest-std's modules are NVIDIA's driver alone,
+# nouveau behind it, for a GPU held whole, which none of these VMs
+# holds.  Each role's overlay goes over this one (kunder_<role>,
+# Makefile).
+# CONFIG_MODULES is not set
+# What guest-std states for its modules goes with them: no loader, no
+# module text to protect, no modprobe path to empty, and the drivers.
+# CONFIG_STRICT_MODULE_RWX is not set
+# CONFIG_MODPROBE_PATH is not set
+# CONFIG_DRM_NVIDIA_OPEN is not set
+# CONFIG_DRM_NOUVEAU is not set

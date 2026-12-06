@@ -1,0 +1,11 @@
+# A disposable's kernel: guest-std (guest-std.fragment, merged first),
+# with no modules (nomodules.fragment, under this one), less what a VM
+# used once, for what is not trusted, does not need.  A symbol stated
+# here wins over the ones under it (kconfig_check checks this line, not
+# theirs).  Its initramfs is guest-std's without the modules.  The
+# no-network one, disposable-nonet.fragment, goes over this.
+
+# No FUSE: a disposable never sees its owner's files, so no share and no
+# virtio-fs driver to parse what the host serves.
+# CONFIG_FUSE_FS is not set
+# CONFIG_VIRTIO_FS is not set

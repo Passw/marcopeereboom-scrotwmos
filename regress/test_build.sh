@@ -51,7 +51,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=96
+PLAN=97
 # The kernel key the makes below sign with: the caller's RELEASE_KEY, the
 # TEST kernel key when none is given, as a check goal's (KERNEL_KEY_DEFAULT,
 # lib/libkeys/release.mk); the stub's and swmtool's keys stay the caller's.
@@ -647,22 +647,44 @@ fi
 # ── The VMs' images ─────────────────────────────────────────────────
 
 # make kernel's flavors on x86_64: one line each of guest-std, netvm,
-# ttvm, the device VM's devvm, the gfx VM's gfxvm and the screen VM's
-# screen in the index.  The index holds lines of others too: the Mesa
+# ttvm, the device VM's devvm, the disposables' disposable and
+# disposable-nonet, the gfx VM's gfxvm and the screen VM's screen in the
+# index.  The index holds lines of others too: the Mesa
 # overlay's (nctx-mesa), the GSP firmware's (gpu-fw), each held by its
 # own cases, and the host's and the installer's kernels once make
-# kernel-host or make install-media ran in the tree: these read the six
-# VM flavors' alone.  The make kernel above has made it.
-if [ "$(awk '$1 ~ /^(guest-std|netvm|ttvm|devvm|gfxvm|screen)$/ { print $1 }' \
-    "$OUT/index" | sort | uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = \
-    "devvm:1 gfxvm:1 guest-std:1 netvm:1 screen:1 ttvm:1 " ]
+# kernel-host or make install-media ran in the tree: these read the
+# eight VM flavors' alone.  The make kernel above has made it.
+_k='guest-std|netvm|ttvm|devvm|disposable|disposable-nonet|gfxvm|screen'
+if [ "$(awk -v k="^($_k)\$" '$1 ~ k { print $1 }' "$OUT/index" | sort |
+    uniq -c | awk '{ printf "%s:%s ", $2, $1 }')" = "devvm:1 \
+disposable:1 disposable-nonet:1 gfxvm:1 guest-std:1 netvm:1 screen:1 ttvm:1 " ]
 then
-	pass "make kernel indexes six flavors, guest-std, netvm, ttvm," \
-	    "devvm, gfxvm, screen"
+	pass "make kernel indexes eight flavors, one line each"
 else
 	sed 's/^/    /' "$OUT/index"
-	fail "the index is not one line each of guest-std, netvm, ttvm," \
-	    "devvm, gfxvm, screen"
+	fail "the index is not one line each of the eight VM flavors"
+fi
+# The disposables' images: no modules and no FUSE; the no-network one
+# with no IP stack and no NIC, its sockets (AF_UNIX) kept; the other
+# with guest-std's network.
+_dcfg="$OUT/obj/disposable/.config"
+_ncfg="$OUT/obj/disposable-nonet/.config"
+_off=$(grep -HE '^CONFIG_(MODULES|FUSE_FS|VIRTIO_FS)=' "$_dcfg" "$_ncfg" \
+    2> /dev/null; grep -HE '^CONFIG_(INET|IP_PNP|VIRTIO_NET)=' "$_ncfg" \
+    2> /dev/null)
+_on=0
+for _s in NET UNIX DRM_VIRTIO_GPU VIRTIO_BLK OVERLAY_FS USER_NS; do
+	grep -q "^CONFIG_$_s=y" "$_ncfg" 2> /dev/null || _on=1
+	grep -q "^CONFIG_$_s=y" "$_dcfg" 2> /dev/null || _on=1
+done
+for _s in INET IP_PNP VIRTIO_NET; do
+	grep -q "^CONFIG_$_s=y" "$_dcfg" 2> /dev/null || _on=1
+done
+if [ "$_on" -eq 0 ] && [ -z "$_off" ]; then
+	pass "the disposables' configs: no modules or FUSE, no IP for none"
+else
+	echo "$_off" | sed 's/^/    /'
+	fail "the disposables' configs are not what their fragments state"
 fi
 # The screen VM's image: its config
 # what kernel/screen.fragment states, virtio-gpu with no KMS beside no
@@ -736,11 +758,11 @@ else
 fi
 _vf=$(mkvar VM_FLAVORS)
 if [ "$(printf '%s\n' $_vf | sort | tr '\n' ' ')" = \
-    "devvm gfxvm gpu-fw-ga10x gpu-fw-tu10x guest-std nctx-mesa nctx-mesa-manifest netvm screen ttvm " ]; then
-	pass "the release's VM kernels: the six kernels, nctx-mesa and its manifest, gpu-fw a family"
+    "devvm disposable disposable-nonet gfxvm gpu-fw-ga10x gpu-fw-tu10x guest-std nctx-mesa nctx-mesa-manifest netvm screen ttvm " ]; then
+	pass "the release's VM kernels: the eight kernels, nctx-mesa and its manifest, gpu-fw a family"
 else
 	echo "    $_vf"
-	fail "the release's VM kernels are not the six kernels, nctx-mesa and its manifest, gpu-fw"
+	fail "the release's VM kernels are not the eight kernels, nctx-mesa and its manifest, gpu-fw"
 fi
 
 

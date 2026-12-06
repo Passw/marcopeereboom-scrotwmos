@@ -1,0 +1,9 @@
+# A disposable with session_net = none: disposable's kernel
+# (disposable.fragment, merged before) with no IP stack.  The VMM gives it
+# no network device.  The socket layer stays, as AF_UNIX needs it: the
+# guest's compositor and its programs talk over it.
+# CONFIG_INET is not set
+# CONFIG_IP_PNP is not set
+# CONFIG_VIRTIO_NET is not set
+CONFIG_NET=y
+CONFIG_UNIX=y

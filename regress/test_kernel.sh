@@ -104,10 +104,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and eighty over swm-vmm; the qemu boot leg (hello plus
+# verifier) and eighty-one over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) and the PCI reference boots (two) need qemu;
 # the qemu wire leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((89 + (1 - VMM_OK) * 3))
+PLAN=$((90 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -335,7 +335,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 80
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 81
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -806,6 +806,28 @@ else
 	else
 		tail -n 4 "$WORK/vmm-kblob.out" "$WORK/vmm-kblob.err" | sed 's/^/    /'
 		fail "swm-vmm -k did not boot the tampered blob from its descriptor, or misrecorded it"
+	fi
+	# The disposables' kernels, each its index's blob, boot under
+	# swm-vmm and power off: the one with an IP stack, which no box
+	# without a network path boots as a session, and the one with none.
+	_dok=1
+	for _f in disposable disposable-nonet; do
+		_b=$(awk -v f="$_f" '$1 == f { print $4; exit }' "$OUT/index")
+		if [ -z "$_b" ] || ! timeout 60 "$VMM" -k 8 -t 20 \
+		    8< "$OUT/$_b" < /dev/null > "$WORK/vmm-$_f.out" \
+		    2> "$WORK/vmm-$_f.err" || ! grep -q ' hello' \
+		    "$WORK/vmm-$_f.out" || ! grep -q 'guest powered off' \
+		    "$WORK/vmm-$_f.err"; then
+			echo "    $_f: ${_b:-no line in the index}"
+			tail -n 3 "$WORK/vmm-$_f.out" "$WORK/vmm-$_f.err" \
+			    2> /dev/null | sed 's/^/    /'
+			_dok=0
+		fi
+	done
+	if [ "$_dok" -eq 1 ]; then
+		pass "the disposables' two kernels boot under swm-vmm"
+	else
+		fail "a disposable's kernel did not boot under swm-vmm"
 	fi
 	# Nothing said it is the tree's blob, so it is not taken for one:
 	# the same bytes, on -k with no -B, get ttyS0 (vmm/main.c).  The

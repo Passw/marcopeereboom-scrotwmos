@@ -46,11 +46,15 @@ endif
 index_file = $(if $(2),$(if $(filter $(1),$(firstword $(2))),$(word 4,$(2)), \
 	$(call index_file,$(1),$(wordlist 5,$(words $(2)),$(2)))))
 byol_index = $(file <$(1)/kernel/index)
-byol_guest = $(call index_file,guest-std,$(call byol_index,$(1)))
-byol_nctx = $(call index_file,nctx-mesa,$(call byol_index,$(1)))
-byol_nman = $(call index_file,nctx-mesa-manifest,$(call byol_index,$(1)))
-byol_kernel_files = $(call byol_guest,$(1)) $(call byol_guest,$(1)).sig \
-	$(call byol_nctx,$(1)) $(call byol_nman,$(1))
+# What byol's sessions boot, each a line of the index: the kernels, each
+# with its signature (a session's guest-std, a disposable's two), and the
+# native-context Mesa and its manifest.
+BYOL_KERNELS = guest-std disposable disposable-nonet
+BYOL_ARCHIVES = nctx-mesa nctx-mesa-manifest
+byol_file = $(call index_file,$(2),$(call byol_index,$(1)))
+byol_kernel_files = $(foreach k,$(BYOL_KERNELS),$(call byol_file,$(1),$(k)) \
+	$(call byol_file,$(1),$(k)).sig) $(foreach a,$(BYOL_ARCHIVES),$(call \
+	byol_file,$(1),$(a)))
 BYOL_VM_SIZES = $(wildcard vm/recipes/sizes/*.yaml)
 BYOL_CT_SIZES = $(wildcard ct/recipes/sizes/*.yaml)
 BYOL_SIZES = $(BYOL_VM_SIZES) $(BYOL_CT_SIZES)
@@ -97,11 +101,10 @@ $(BYOL_SIZES_SET): FORCE
 	    printf '%s\n' $(BYOL_SIZES) > $@
 
 define byol_tree
-@[ -n '$(call byol_guest,$(2))' ] || { echo "byol tree: no guest-std" \
-    "in $(2)/kernel/index (make kernel)" >&2; exit 1; }
-@[ -n '$(call byol_nctx,$(2))' ] && [ -n '$(call byol_nman,$(2))' ] || \
-    { echo "byol tree: no nctx-mesa in $(2)/kernel/index" \
-    "(make nctx-mesa)" >&2; exit 1; }
+@for f in $(foreach f,$(BYOL_KERNELS) $(BYOL_ARCHIVES),$(f):$(call \
+    byol_file,$(2),$(f))); do case $$f in *:) echo "byol tree: no" \
+    "$${f%:} in $(2)/kernel/index (make kernel nctx-mesa)" >&2; \
+    exit 1 ;; esac; done
 @[ -n '$(BYOL_VM_SIZES)' ] || { echo "byol tree: no" \
     "vm/recipes/sizes/*.yaml, swmtool vm create's sizes" >&2; exit 1; }
 @[ -n '$(BYOL_CT_SIZES)' ] || { echo "byol tree: no" \

@@ -21,22 +21,12 @@ CONFIG_VLAN_8021Q=y
 # them for the browser's sandbox).
 # CONFIG_USER_NS is not set
 
-# No modules: the kernel is the signed blob, whole.  guest-std's are
-# NVIDIA's driver alone, stated off below.
-# CONFIG_MODULES is not set
-# What guest-std states for its modules goes with them: no loader, no
-# module text to protect, no modprobe path to empty.
-# CONFIG_STRICT_MODULE_RWX is not set
-# CONFIG_MODPROBE_PATH is not set
-
 # The net VM has no screen: its VMM (-T) makes no pixel window and so no
 # GPU device, and its kernel carries no driver for one.  The driver and
 # its KMS are guest-std's and are stated off here too.
 # CONFIG_DRM is not set
 # CONFIG_DRM_VIRTIO_GPU is not set
 # CONFIG_DRM_VIRTIO_GPU_KMS is not set
-# CONFIG_DRM_NVIDIA_OPEN is not set
-# CONFIG_DRM_NOUVEAU is not set
 
 # The net VM's clock beside dom0's: ptp_kvm's /dev/ptp_kvm, read with
 # PTP_SYS_OFFSET_PRECISE (bin/swm-ntp), its cross-timestamp on the
