@@ -49,6 +49,7 @@
 #include "bin/swm-wl/wl_menu.h"
 #include "bin/swm-wl/wl_log.h"
 #include "lib/libbus/bus_conn.h"
+#include "lib/libbus/bus_ctl.h"
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/seccomp_app.h"
@@ -65,6 +66,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lib/libcompat/rw.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libcompat/closefrom.h"	/* closefrom() shim on musl / glibc < 2.34 */
 #include <time.h>
@@ -74,9 +76,11 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <linux/magic.h>	/* TMPFS_MAGIC */
 #include <linux/sync_file.h>
 
 #include <drm_fourcc.h>
@@ -2492,6 +2496,686 @@ bus_handle_spawn_out_taken(struct bus_msg *msg)
 		spawn_job_watch(st, 1);
 }
 
+/* --- a file opened in a disposable (bus_msg.h OPEN, FILE_IN) ----------- */
+
+/*
+ * The session's side.  Its MIME handler is this program, -o, placed in
+ * the runtime directory with a desktop file and a mimeapps.list that
+ * names it for every type (open_place); the session's programs find them
+ * first, through XDG_DATA_DIRS and XDG_CONFIG_DIRS (spawn_build_envp),
+ * and nothing is written into the session's root.  The handler passes
+ * the file and its type, as the session's own MIME data says, on
+ * OPEN_SOCK; the bytes go to the compositor in OPEN_DATAs, never more
+ * than BUS_SPAWN_WINDOW out, and the handler is told the end.  A type no
+ * viewer line names it opens with the session's own handler, the one it
+ * had before.  One at a time.  The disposable's side: FILE_IN's bytes go
+ * to BUS_OPEN_PATH, once, and the program the compositor then runs
+ * opens it; one that cannot be written ends the open (FILE_FAILED).
+ */
+#define OPEN_SOCK	"scrotwm-open"
+#define OPEN_PLACE	"scrotwm"		/* in the runtime directory */
+#define OPEN_DESKTOP	"scrotwm-open.desktop"
+#define OPEN_DATA_DIRS	"/usr/local/share:/usr/share"	/* the spec's */
+#define OPEN_CONF_DIRS	"/etc/xdg"
+/* The fallback's mark: the pid of the handler that ran gio. */
+#define OPEN_FROM	"SCROTWM_OPEN_FROM"
+/* The handler's answer: opened, not, or no viewer: its own handler's. */
+#define OPEN_ANS_OPENED	0
+#define OPEN_ANS_NOT	1
+#define OPEN_ANS_LOCAL	2
+
+static void	spawn_tracked(uint64_t, char *const [], const char *, int);
+
+struct open_out {
+	int		 cfd;		/* the handler */
+	int		 fd;		/* its file */
+	uint64_t	 id;
+	uint64_t	 len, sent, out;
+	int		 end_sent;
+};
+static struct open_out		*opening;
+static int			 asking_fd = -1;
+static struct wl_event_source	*asking_src;
+static uint64_t			 open_next_id = 1;
+static int			 file_fd = -1, file_done;
+/* The last file asked, which the real keyboard may open here (OPEN_HERE). */
+static uint64_t			 last_id;
+static char			 last_path[PATH_MAX];
+/* The children's XDG_DATA_DIRS and XDG_CONFIG_DIRS, the handler's first. */
+static char			 open_env[2][2 * PATH_MAX];
+static int			 open_placed;
+
+/*
+ * The session's own data or config dirs: var's, each entry under the
+ * handler's place in the runtime directory taken out, def when none is
+ * left.  So the handler's fallback, and open_here, never find it.
+ */
+static const char *
+open_own(const char *var, const char *def)
+{
+	static char	 own[2][2 * PATH_MAX];
+	const char	*v = getenv(var), *rt = getenv("XDG_RUNTIME_DIR"), *e;
+	char		 mine[PATH_MAX], *o = own[var[4] == 'C'];
+	size_t		 n, ml = 0, ol = 0;
+
+	o[0] = '\0';
+	if (rt != NULL)
+		ml = (size_t)snprintf(mine, sizeof(mine), "%s/%s/", rt,
+		    OPEN_PLACE);
+	for (; v != NULL && *v != '\0'; v += n + (e != NULL)) {
+		e = strchr(v, ':');
+		n = e != NULL ? (size_t)(e - v) : strlen(v);
+		if (n == 0 || (rt != NULL && ml < sizeof(mine) && n >= ml - 1 &&
+		    strncmp(v, mine, ml - 1) == 0 &&
+		    (v[ml - 1] == '/' || n == ml - 1)))
+			continue;
+		if (ol + n + 2 > sizeof(own[0]))
+			break;
+		if (ol > 0)
+			o[ol++] = ':';
+		memcpy(o + ol, v, n);
+		o[ol += n] = '\0';
+	}
+	return (ol > 0 ? o : def);
+}
+
+/* name in dfd, mode, made new or emptied, len bytes of data: 0, or -1. */
+static int
+open_put(int dfd, const char *name, mode_t mode, const void *data,
+    size_t len)
+{
+	int	fd, rv;
+
+	if ((fd = openat(dfd, name, O_WRONLY | O_CREAT | O_TRUNC |
+	    O_NOFOLLOW | O_CLOEXEC, mode)) < 0)
+		return (-1);
+	rv = write_exact(fd, data, len, NULL);
+	if (close(fd) != 0)
+		rv = -1;
+	return (rv);
+}
+
+/* name in dfd, a directory of ours, 0700, made or found so: its fd. */
+static int
+open_dir(int dfd, const char *name)
+{
+	struct stat	st;
+	int		fd;
+
+	if (mkdirat(dfd, name, 0700) != 0 && errno != EEXIST)
+		return (-1);
+	if ((fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+	    st.st_uid != getuid() || (st.st_mode & 07777) != 0700) {
+		close(fd);
+		errno = EPERM;
+		return (-1);
+	}
+	return (fd);
+}
+
+/*
+ * The types the session's user names in a mimeapps.list of their own,
+ * which come before the handler's: each told the compositor once
+ * (OPEN_OWN), which says the ones a viewer line names.  Read at the
+ * start and at each ask, as the user may write one any time.  Parsed
+ * here, in the session, never in dom0.
+ */
+#define OPEN_OWN_MAX	64
+static char	open_own_told[OPEN_OWN_MAX][BUS_OPEN_TYPE_MAX];
+static int	open_own_n;
+
+static void
+open_own_lists(void)
+{
+	const char	*home = getenv("HOME"), *ch, *dh, *dt;
+	char		 path[PATH_MAX], line[512], *eq;
+	struct bus_msg	 msg;
+	FILE		*f;
+	size_t		 i, n;
+	int		 in;
+
+	if (bus.peer_minor < BUS_MINOR_OPEN || home == NULL)
+		return;
+	for (i = 0; i < 3; i++) {
+		ch = getenv("XDG_CONFIG_HOME");
+		dh = getenv("XDG_DATA_HOME");
+		dt = getenv("XDG_CURRENT_DESKTOP");
+		if (i == 0)
+			n = ch != NULL && ch[0] == '/' ? (size_t)snprintf(path,
+			    sizeof(path), "%s/mimeapps.list", ch) :
+			    (size_t)snprintf(path, sizeof(path),
+			    "%s/.config/mimeapps.list", home);
+		else if (i == 1)
+			n = dh != NULL && dh[0] == '/' ? (size_t)snprintf(path,
+			    sizeof(path), "%s/applications/mimeapps.list", dh) :
+			    (size_t)snprintf(path, sizeof(path),
+			    "%s/.local/share/applications/mimeapps.list", home);
+		else if (dt != NULL && dt[0] != '\0' &&
+		    strcspn(dt, ":/") > 0)
+			n = (size_t)snprintf(path, sizeof(path),
+			    "%s/%.*s-mimeapps.list", ch != NULL && ch[0] == '/' ?
+			    ch : home, (int)strcspn(dt, ":/"), dt);
+		else
+			continue;
+		if (n >= sizeof(path) || (f = fopen(path, "re")) == NULL)
+			continue;
+		in = 0;
+		while (fgets(line, sizeof(line), f) != NULL) {
+			line[strcspn(line, "\r\n")] = '\0';
+			if (line[0] == '[') {
+				in = strcmp(line, "[Default Applications]") == 0;
+				continue;
+			}
+			if (!in || (eq = strchr(line, '=')) == NULL)
+				continue;
+			*eq = '\0';
+			memset(&msg, 0, sizeof(msg));
+			msg.hdr.type = BUS_MSG_OPEN_OWN;
+			msg.hdr.len = sizeof(msg.u.open_own);
+			(void)strlcpy(msg.u.open_own.type, line,
+			    sizeof(msg.u.open_own.type));
+			if (bus_msg_validate_open_own(&msg.u.open_own) != 0)
+				continue;
+			for (n = 0; n < (size_t)open_own_n; n++)
+				if (strcmp(open_own_told[n], line) == 0)
+					break;
+			if (n < (size_t)open_own_n || open_own_n == OPEN_OWN_MAX)
+				continue;
+			(void)strlcpy(open_own_told[open_own_n++], line,
+			    sizeof(open_own_told[0]));
+			(void)bus_conn_send(&bus, &msg);
+		}
+		(void)fclose(f);
+	}
+}
+
+/*
+ * The handler placed, when the runtime directory is a tmpfs: this
+ * program, its desktop file, a mimeapps.list naming it for every type
+ * the session's MIME data knows, and the children's directories.  The
+ * place must be a directory of this uid's alone, 0700; a link, another
+ * owner's, or a mode wider is refused, said.
+ */
+static void
+open_place(void)
+{
+	struct statfs	 sf;
+	const char	*rt = getenv("XDG_RUNTIME_DIR"), *d, *e;
+	char		 dir[PATH_MAX / 2], line[256];
+	char		*buf = NULL, *nb;
+	size_t		 len = 0, n;
+	FILE		*f = NULL, *t;
+	int		 rfd = -1, dfd = -1, sfd = -1, afd = -1, cfd = -1;
+	int		 in, fd;
+	ssize_t		 r = 0;
+
+	if (rt == NULL || rt[0] != '/' || strlen(rt) + sizeof(OPEN_PLACE) >=
+	    sizeof(dir) || statfs(rt, &sf) != 0 || sf.f_type != TMPFS_MAGIC) {
+		wlr_log(WLR_INFO, "open: no tmpfs runtime directory; no "
+		    "MIME handler placed");
+		goto told;
+	}
+	(void)snprintf(dir, sizeof(dir), "%s/%s", rt, OPEN_PLACE);
+	if ((rfd = open(rt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
+	    (dfd = open_dir(rfd, OPEN_PLACE)) < 0 ||
+	    (sfd = open_dir(dfd, "share")) < 0 ||
+	    (afd = open_dir(sfd, "applications")) < 0 ||
+	    (cfd = open_dir(dfd, "config")) < 0)
+		goto fail;
+	/* This program, so the handler has a path in every session. */
+	if ((in = open("/proc/self/exe", O_RDONLY | O_CLOEXEC)) < 0)
+		goto fail;
+	for (;;) {
+		if ((nb = realloc(buf, len + 65536)) == NULL) {
+			r = -1;
+			break;
+		}
+		buf = nb;
+		if ((r = read(in, buf + len, 65536)) <= 0)
+			break;
+		len += (size_t)r;
+	}
+	close(in);
+	if (r < 0 || open_put(dfd, "scrotwmd", 0700, buf, len) != 0)
+		goto fail;
+	n = (size_t)snprintf(buf, 65536, "[Desktop Entry]\nType=Application\n"
+	    "Name=Open in a disposable\nNoDisplay=true\n"
+	    "Exec=%s/scrotwmd -o %%f\n", dir);
+	if (open_put(afd, OPEN_DESKTOP, 0600, buf, n) != 0)
+		goto fail;
+	/* Every type the session's MIME data knows: each data dir's types. */
+	if ((fd = openat(cfd, "mimeapps.list", O_WRONLY | O_CREAT | O_TRUNC |
+	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0 ||
+	    (f = fdopen(fd, "w")) == NULL)
+		goto fail;
+	(void)fputs("[Default Applications]\n", f);
+	for (d = open_own("XDG_DATA_DIRS", OPEN_DATA_DIRS); *d != '\0';
+	    d += n + (e != NULL)) {
+		e = strchr(d, ':');
+		n = e != NULL ? (size_t)(e - d) : strlen(d);
+		(void)snprintf(line, sizeof(line), "%.*s/mime/types", (int)n,
+		    d);
+		if ((t = fopen(line, "re")) == NULL)
+			continue;
+		while (fgets(line, sizeof(line), t) != NULL) {
+			line[strcspn(line, "\n")] = '\0';
+			if (line[0] != '\0' && strchr(line, '/') != NULL)
+				(void)fprintf(f, "%s=" OPEN_DESKTOP "\n", line);
+		}
+		(void)fclose(t);
+	}
+	if (fclose(f) != 0) {
+		f = NULL;
+		goto fail;
+	}
+	f = NULL;
+	(void)snprintf(open_env[0], sizeof(open_env[0]),
+	    "XDG_DATA_DIRS=%s/share:%s", dir, open_own("XDG_DATA_DIRS",
+	    OPEN_DATA_DIRS));
+	(void)snprintf(open_env[1], sizeof(open_env[1]),
+	    "XDG_CONFIG_DIRS=%s/config:%s", dir, open_own("XDG_CONFIG_DIRS",
+	    OPEN_CONF_DIRS));
+	open_placed = 1;
+	wlr_log(WLR_INFO, "open: the MIME handler in %s", dir);
+	goto done;
+fail:
+	wlr_log(WLR_ERROR, "open: %s: %s; no MIME handler placed", dir,
+	    strerror(errno));
+done:
+	if (f != NULL)
+		(void)fclose(f);
+	free(buf);
+	if (cfd >= 0)
+		close(cfd);
+	if (afd >= 0)
+		close(afd);
+	if (sfd >= 0)
+		close(sfd);
+	if (dfd >= 0)
+		close(dfd);
+	if (rfd >= 0)
+		close(rfd);
+told:
+	open_own_lists();
+}
+
+/*
+ * The type of file as the session's MIME data says (gio info), into
+ * type; application/octet-stream when it says none.
+ */
+static void
+open_type(const char *file, char *type, size_t len)
+{
+	char	 line[512], *v;
+	FILE	*f;
+	int	 pfd[2];
+	pid_t	 pid;
+
+	(void)strlcpy(type, "application/octet-stream", len);
+	if (pipe2(pfd, O_CLOEXEC) != 0 || (pid = fork()) < 0)
+		return;
+	if (pid == 0) {
+		if (dup2(pfd[1], STDOUT_FILENO) < 0)
+			_exit(127);
+		(void)setenv("XDG_DATA_DIRS", open_own("XDG_DATA_DIRS",
+		    OPEN_DATA_DIRS), 1);
+		execlp("gio", "gio", "info", "-a", "standard::content-type",
+		    "--", file, (char *)NULL);
+		_exit(127);
+	}
+	close(pfd[1]);
+	if ((f = fdopen(pfd[0], "r")) != NULL) {
+		while (fgets(line, sizeof(line), f) != NULL)
+			if ((v = strstr(line, "standard::content-type: ")) !=
+			    NULL) {
+				v += strlen("standard::content-type: ");
+				v[strcspn(v, "\n")] = '\0';
+				if (v[0] != '\0')
+					(void)strlcpy(type, v, len);
+			}
+		(void)fclose(f);
+	} else
+		close(pfd[0]);
+	(void)waitpid(pid, NULL, 0);
+}
+
+/*
+ * scrotwmd -o: file opened in a disposable by the session's scrotwmd; 0
+ * when it opened there or here, 1 when not.  A type no viewer line names
+ * opens with the session's own handler (gio open, the directories it
+ * had before this one's).
+ */
+static int __attribute__((__noreturn__))
+open_ask(const char *file)
+{
+	struct iovec	 iov;
+	char		 path[PATH_MAX], sock[BUS_CTL_PATH_MAX];
+	char		 msg[BUS_OPEN_TYPE_MAX + PATH_MAX];
+	size_t		 tl;
+	const char	*from = getenv(OPEN_FROM);
+	char		 me[32];
+	uint8_t		 b = OPEN_ANS_NOT;
+	int		 fd, sfd;
+
+	/* Run by its own fallback: never round again. */
+	if (from != NULL && strtoll(from, NULL, 10) == (long long)getppid())
+		errx(1, "open: %s: the session's own handler is this one",
+		    file);
+	if (realpath(file, path) == NULL || (fd = open(path, O_RDONLY |
+	    O_CLOEXEC)) < 0)
+		err(1, "open: %s", file);
+	open_type(path, msg, BUS_OPEN_TYPE_MAX);
+	tl = strlen(msg) + 1;
+	memcpy(msg + tl, path, strlen(path) + 1);
+	if (bus_ctl_path_of(OPEN_SOCK, sock, sizeof(sock)) != 0 ||
+	    (sfd = bus_ctl_connect(sock)) < 0)
+		err(1, "open: no session to ask");
+	iov.iov_base = msg;
+	iov.iov_len = tl + strlen(path) + 1;
+	if (bus_send_rights(sfd, &iov, 1, fd, 0) != (ssize_t)iov.iov_len)
+		err(1, "open: %s", sock);
+	if (read(sfd, &b, 1) != 1)
+		b = OPEN_ANS_NOT;
+	if (b == OPEN_ANS_OPENED)
+		exit(0);
+	if (b != OPEN_ANS_LOCAL)
+		errx(1, "open: %s: not opened", file);
+	(void)setenv("XDG_DATA_DIRS", open_own("XDG_DATA_DIRS",
+	    OPEN_DATA_DIRS), 1);
+	(void)setenv("XDG_CONFIG_DIRS", open_own("XDG_CONFIG_DIRS",
+	    OPEN_CONF_DIRS), 1);
+	(void)snprintf(me, sizeof(me), "%lld", (long long)getpid());
+	(void)setenv(OPEN_FROM, me, 1);
+	execlp("gio", "gio", "open", "--", path, (char *)NULL);
+	err(1, "open: gio");
+}
+
+/* The handler told: an OPEN_ANS_*; then it is let go. */
+static void
+open_out_end(uint8_t ans)
+{
+	if (opening == NULL)
+		return;
+	(void)write(opening->cfd, &ans, 1);
+	close(opening->cfd);
+	close(opening->fd);
+	free(opening);
+	opening = NULL;
+}
+
+/* What the window has room for goes, then the end. */
+static void
+open_out_pump(void)
+{
+	struct bus_msg	msg;
+	ssize_t		n;
+	size_t		want;
+
+	while (opening != NULL && !opening->end_sent &&
+	    opening->out + BUS_SPAWN_CHUNK <= BUS_SPAWN_WINDOW) {
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_OPEN_DATA;
+		msg.hdr.len = sizeof(msg.u.open_data);
+		msg.u.open_data.id = opening->id;
+		want = opening->len - opening->sent;
+		if (want > BUS_SPAWN_CHUNK)
+			want = BUS_SPAWN_CHUNK;
+		n = 0;
+		/* A file cut short ends early: the compositor refuses it. */
+		if (want > 0 && (n = pread(opening->fd, msg.u.open_data.data,
+		    want, (off_t)opening->sent)) <= 0)
+			n = 0;
+		msg.u.open_data.n = (uint64_t)n;
+		if (bus_conn_send(&bus, &msg) != 0) {
+			open_out_end(OPEN_ANS_NOT);
+			return;
+		}
+		opening->sent += (uint64_t)n;
+		opening->out += (uint64_t)n;
+		if (n == 0)
+			opening->end_sent = 1;
+	}
+}
+
+/*
+ * The handler's ask, when it comes: its type and path, NUL-terminated
+ * each, and its file beside them.  Read as the loop finds it readable,
+ * never waited for.
+ */
+static int
+open_read(int cfd, uint32_t mask, void *data)
+{
+	struct bus_msg	 msg;
+	struct msghdr	 mh;
+	struct iovec	 iov;
+	struct stat	 sb;
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	}		 cbuf;
+	char		 ask[BUS_OPEN_TYPE_MAX + PATH_MAX + 1];
+	const char	*why = NULL, *path;
+	ssize_t		 n;
+	size_t		 tl;
+	int		 fd;
+	uint8_t		 no = OPEN_ANS_NOT;
+
+	(void)data;
+	memset(ask, 0, sizeof(ask));
+	memset(&mh, 0, sizeof(mh));
+	iov.iov_base = ask;
+	iov.iov_len = sizeof(ask) - 1;
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cbuf.buf;
+	mh.msg_controllen = sizeof(cbuf.buf);
+	n = recvmsg(cfd, &mh, MSG_CMSG_CLOEXEC | MSG_DONTWAIT);
+	if (n < 0 && (errno == EAGAIN || errno == EINTR) &&
+	    !(mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
+		return (0);
+	fd = n > 0 ? bus_cmsg_take(&mh) : -1;
+	/* Off the loop now: answered once, below or at OPEN_DONE. */
+	wl_event_source_remove(asking_src);
+	asking_src = NULL;
+	asking_fd = -1;
+	tl = strnlen(ask, BUS_OPEN_TYPE_MAX);
+	path = ask + tl + 1;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_OPEN;
+	msg.hdr.len = sizeof(msg.u.open);
+	msg.u.open.id = open_next_id;
+	if (n <= 0 || fd < 0 || tl == BUS_OPEN_TYPE_MAX ||
+	    (size_t)n < tl + 2 || path[0] != '/')
+		why = "no file";
+	else if (bus.peer_minor < BUS_MINOR_OPEN)
+		why = "the compositor opens none";
+	else if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode))
+		why = "not a file";
+	else {
+		memcpy(msg.u.open.type, ask, tl);
+		msg.u.open.len = (uint64_t)sb.st_size;
+		if (bus_msg_validate_open(&msg.u.open) != 0)
+			why = "a bad type, or a file past 1 GiB";
+		else if ((opening = calloc(1, sizeof(*opening))) == NULL)
+			why = "no memory";
+	}
+	if (why != NULL) {
+		wlr_log(WLR_ERROR, "open: refused: %s", why);
+		(void)write(cfd, &no, 1);
+		if (fd >= 0)
+			close(fd);
+		close(cfd);
+		return (0);
+	}
+	open_own_lists();
+	opening->cfd = cfd;
+	opening->fd = fd;
+	opening->id = open_next_id++;
+	opening->len = msg.u.open.len;
+	last_id = opening->id;
+	(void)strlcpy(last_path, path, sizeof(last_path));
+	wlr_log(WLR_INFO, "open: type %s, %llu bytes", msg.u.open.type,
+	    (unsigned long long)opening->len);
+	if (bus_conn_send(&bus, &msg) != 0) {
+		open_out_end(OPEN_ANS_NOT);
+		return (0);
+	}
+	open_out_pump();
+	return (0);
+}
+
+/* A handler connects: watched for its ask; one at a time, else refused. */
+static int
+open_accept(int lfd, uint32_t mask, void *data)
+{
+	uint8_t	no = OPEN_ANS_NOT;
+	int	cfd;
+
+	(void)mask;
+	(void)data;
+	while ((cfd = accept4(lfd, NULL, NULL, SOCK_NONBLOCK |
+	    SOCK_CLOEXEC)) >= 0) {
+		if (opening != NULL || asking_fd >= 0 ||
+		    (asking_src = wl_event_loop_add_fd(event_loop, cfd,
+		    WL_EVENT_READABLE, open_read, NULL)) == NULL) {
+			wlr_log(WLR_ERROR, "open: refused: one at a time");
+			(void)write(cfd, &no, 1);
+			close(cfd);
+			continue;
+		}
+		asking_fd = cfd;
+	}
+	return (0);
+}
+
+/* The socket handlers ask on; none when it cannot be made, said. */
+static void
+open_listen(void)
+{
+	char	path[BUS_CTL_PATH_MAX];
+	int	fd;
+
+	if (bus_ctl_path_of(OPEN_SOCK, path, sizeof(path)) != 0 ||
+	    (fd = bus_ctl_listen(path)) < 0) {
+		wlr_log(WLR_ERROR, "open: no %s socket: %s", OPEN_SOCK,
+		    strerror(errno));
+		return;
+	}
+	if (wl_event_loop_add_fd(event_loop, fd, WL_EVENT_READABLE,
+	    open_accept, NULL) == NULL)
+		wlr_log(WLR_ERROR, "open: %s not watched", path);
+}
+
+static void
+bus_handle_open_taken(struct bus_msg *msg)
+{
+	const struct bus_spawn_taken	*t = &msg->u.open_taken;
+
+	if (bus_msg_validate_spawn_taken(t) != 0 || opening == NULL ||
+	    t->id != opening->id || t->n > opening->out) {
+		wlr_log(WLR_ERROR, "OPEN_TAKEN: invalid payload");
+		return;
+	}
+	opening->out -= t->n;
+	open_out_pump();
+}
+
+static void
+bus_handle_open_done(struct bus_msg *msg)
+{
+	const struct bus_spawn_exit	*e = &msg->u.open_done;
+
+	if (bus_msg_validate_open_done(e) != 0 || opening == NULL ||
+	    e->id != opening->id) {
+		wlr_log(WLR_ERROR, "OPEN_DONE: invalid payload");
+		return;
+	}
+	wlr_log(WLR_INFO, "open: %s", e->flags & BUS_OPEN_NO_VIEWER ?
+	    "no viewer, opened here" : e->flags != 0 ? "refused" : "opened");
+	open_out_end(e->flags & BUS_OPEN_NO_VIEWER ? OPEN_ANS_LOCAL :
+	    e->flags != 0 ? OPEN_ANS_NOT : OPEN_ANS_OPENED);
+}
+
+/*
+ * OPEN_HERE, the real keyboard's through the compositor: the last file
+ * asked opens with the session's own handler after all, as a spawn.
+ */
+static void
+bus_handle_open_here(struct bus_msg *msg)
+{
+	char	 dd[2 * PATH_MAX + 16], cd[2 * PATH_MAX + 16];
+	char	*argv[] = { (char *)"/bin/sh", (char *)"-c",
+		    (char *)"exec \"$@\"", (char *)"sh", (char *)"env", dd, cd,
+		    (char *)"gio", (char *)"open", (char *)"--", last_path,
+		    NULL };
+
+	if (bus_msg_validate_spawn_id(&msg->u.open_here) != 0 ||
+	    msg->u.open_here.id != last_id || last_path[0] == '\0') {
+		wlr_log(WLR_ERROR, "OPEN_HERE: no such file");
+		return;
+	}
+	(void)snprintf(dd, sizeof(dd), "XDG_DATA_DIRS=%s",
+	    open_own("XDG_DATA_DIRS", OPEN_DATA_DIRS));
+	(void)snprintf(cd, sizeof(cd), "XDG_CONFIG_DIRS=%s",
+	    open_own("XDG_CONFIG_DIRS", OPEN_CONF_DIRS));
+	wlr_log(WLR_INFO, "open: %s here, as the keyboard asked", last_path);
+	spawn_tracked(0, argv, "open here", 0);
+}
+
+/*
+ * FILE_IN: the bytes to BUS_OPEN_PATH, a file of ours made new, each
+ * chunk answered once written; n 0 closes it.  One file a disposable;
+ * one that cannot be made or written ends it, said (FILE_FAILED).
+ */
+static void
+bus_handle_file_in(struct bus_msg *msg)
+{
+	const struct bus_spawn_data	*d = &msg->u.file_in;
+	struct bus_msg			 ans;
+
+	if (bus_msg_validate_spawn_in(d) != 0 || file_done) {
+		wlr_log(WLR_ERROR, "FILE_IN: invalid payload, or a second");
+		return;
+	}
+	memset(&ans, 0, sizeof(ans));
+	if (file_fd < 0 && ((mkdir(BUS_OPEN_DIR, 0700) != 0 &&
+	    errno != EEXIST) || (file_fd = open(BUS_OPEN_PATH, O_WRONLY |
+	    O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0))
+		goto fail;
+	if (d->n == 0) {
+		file_done = 1;
+		if (close(file_fd) != 0) {
+			file_fd = -1;
+			goto fail;
+		}
+		file_fd = -1;
+		return;
+	}
+	if (write_exact(file_fd, d->data, (size_t)d->n, NULL) != 0)
+		goto fail;
+	ans.hdr.type = BUS_MSG_FILE_TAKEN;
+	ans.hdr.len = sizeof(ans.u.file_taken);
+	ans.u.file_taken.id = d->id;
+	ans.u.file_taken.n = d->n;
+	if (bus_conn_send(&bus, &ans) != 0)
+		wlr_log(WLR_ERROR, "FILE_IN: FILE_TAKEN not sent");
+	return;
+fail:
+	wlr_log(WLR_ERROR, "FILE_IN: %s: %s", BUS_OPEN_PATH, strerror(errno));
+	if (file_fd >= 0)
+		close(file_fd);
+	file_fd = -1;
+	file_done = 1;
+	ans.hdr.type = BUS_MSG_FILE_FAILED;
+	ans.hdr.len = sizeof(ans.u.file_failed);
+	ans.u.file_failed.id = d->id;
+	if (bus_conn_send(&bus, &ans) != 0)
+		wlr_log(WLR_ERROR, "FILE_IN: FILE_FAILED not sent");
+}
+
 /*
  * SPAWN_STOP: the job's group signalled, TERM, then KILL.  A job whose
  * words still come never runs: refused.
@@ -2713,6 +3397,11 @@ spawn_build_envp(char **out, int max, const char *token)
 				continue;
 			if (strncmp(environ[i], "XDG_RUNTIME_DIR=", 17) == 0)
 				continue;
+			/* The handler's directories first (open_place). */
+			if (open_placed &&
+			    (strncmp(environ[i], "XDG_DATA_DIRS=", 14) == 0 ||
+			    strncmp(environ[i], "XDG_CONFIG_DIRS=", 16) == 0))
+				continue;
 			if (!env_allowed(environ[i]))
 				continue;
 			if (strncmp(environ[i], "HOME=", 5) == 0)
@@ -2722,6 +3411,9 @@ spawn_build_envp(char **out, int max, const char *token)
 			out[ei++] = environ[i];
 		}
 	}
+
+	for (i = 0; open_placed && i < 2 && ei < max - 4; i++)
+		out[ei++] = open_env[i];
 
 	/* The root's Chromium flags, as CHROME_FLAGS (chromium_flags). */
 	{
@@ -2880,22 +3572,43 @@ spawn_child(uint64_t ws, char *const argv[], int in_fd, int out_fd,
 static void
 bus_handle_spawn(struct bus_msg *msg)
 {
-	struct spawn_track	*st = NULL;
-	const char		*cmd = NULL, *why = NULL;
-	char			 run[BUS_SPAWN_CMD_MAX + sizeof("exec ")];
-	char			*argv[4];
-	pid_t			 pid = -1;
-	int			 logpipe[2] = { -1, -1 };
+	const char	*cmd = NULL;
+	char		 run[BUS_SPAWN_CMD_MAX + sizeof("exec ")];
+	char		*argv[4];
 
 	if (bus_msg_validate_spawn(&msg->u.spawn) == 0)
 		cmd = (const char *)msg->u.spawn.cmd;
-	if (cmd == NULL)
-		why = "command empty or not NUL-terminated";
-	else if (stopping)
+	if (cmd == NULL || spawn_cmd_exec(cmd, run, sizeof(run)) < 0) {
+		wlr_log(WLR_ERROR, "spawn: %s: refused: %s",
+		    cmd != NULL ? cmd : "-", cmd == NULL ? "command empty or "
+		    "not NUL-terminated" : "no command");
+		spawn_done(BUS_SPAWN_NOT_RUN);
+		return;
+	}
+	argv[0] = (char *)"/bin/sh";
+	argv[1] = (char *)"-c";
+	argv[2] = run;
+	argv[3] = NULL;
+	spawn_tracked(msg->u.spawn.ws, argv, cmd, 1);
+}
+
+/*
+ * argv, a /bin/sh's (spawn_child), run on workspace ws with its output
+ * logged under label, tracked as the keyboard's spawns are.  A SPAWN's
+ * (spawn, 1) is answered SPAWN_DONE, refused or at its end; one of this
+ * program's own (OPEN_HERE) is not.
+ */
+static void
+spawn_tracked(uint64_t ws, char *const argv[], const char *label, int spawn)
+{
+	struct spawn_track	*st = NULL;
+	const char		*why = NULL;
+	pid_t			 pid = -1;
+	int			 logpipe[2] = { -1, -1 };
+
+	if (stopping)
 		/* The stop has its groups: one started now would outlive it. */
 		why = "stopping";
-	else if (spawn_cmd_exec(cmd, run, sizeof(run)) < 0)
-		why = "no command";
 	else if (spawn_count >= SPAWN_TRACK_MAX)
 		why = "the tracking table is full";
 	else if ((st = calloc(1, sizeof(*st))) == NULL)
@@ -2906,36 +3619,33 @@ bus_handle_spawn(struct bus_msg *msg)
 	    WL_EVENT_READABLE, spawn_output_handler, st)) == NULL)
 		why = "its output not watched";
 	else {
-		wlr_log(WLR_INFO, "spawn: %s", cmd);
-		argv[0] = (char *)"/bin/sh";
-		argv[1] = (char *)"-c";
-		argv[2] = run;
-		argv[3] = NULL;
-		if ((pid = spawn_child(msg->u.spawn.ws, argv, -1, logpipe[1],
+		wlr_log(WLR_INFO, "spawn: %s", label);
+		if ((pid = spawn_child(ws, argv, -1, logpipe[1],
 		    logpipe[1])) < 0)
 			why = "no fork";
 	}
 	if (logpipe[1] >= 0)
 		close(logpipe[1]);
 	if (why != NULL) {
-		wlr_log(WLR_ERROR, "spawn: %s: refused: %s",
-		    cmd != NULL ? cmd : "-", why);
+		wlr_log(WLR_ERROR, "spawn: %s: refused: %s", label, why);
 		if (st != NULL && st->source != NULL)
 			wl_event_source_remove(st->source);
 		if (logpipe[0] >= 0)
 			close(logpipe[0]);
 		free(st);
-		spawn_done(BUS_SPAWN_NOT_RUN);
+		if (spawn)
+			spawn_done(BUS_SPAWN_NOT_RUN);
 		return;
 	}
-	wlr_log(WLR_INFO, "spawn: child pid %d: %s", (int)pid, cmd);
+	wlr_log(WLR_INFO, "spawn: child pid %d: %s", (int)pid, label);
 	st->pid = pid;
 	st->pgid = pid;	/* child setsid()s: pgid == pid */
 	st->fd = logpipe[0];
 	st->err_fd = -1;
 	st->in_fd = -1;
+	st->done = !spawn;
 	/* Truncate command for log labels (intentional). */
-	strlcpy(st->cmd, cmd, sizeof(st->cmd));
+	strlcpy(st->cmd, label, sizeof(st->cmd));
 	spawn_table[spawn_count++] = st;
 }
 
@@ -3248,6 +3958,18 @@ bus_handle_msg(struct bus_msg *msg)
 		break;
 	case BUS_MSG_SPAWN_STOP:
 		bus_handle_spawn_stop(msg);
+		break;
+	case BUS_MSG_OPEN_TAKEN:
+		bus_handle_open_taken(msg);
+		break;
+	case BUS_MSG_OPEN_DONE:
+		bus_handle_open_done(msg);
+		break;
+	case BUS_MSG_FILE_IN:
+		bus_handle_file_in(msg);
+		break;
+	case BUS_MSG_OPEN_HERE:
+		bus_handle_open_here(msg);
 		break;
 	case BUS_MSG_SHUTDOWN:
 		bus_handle_shutdown();
@@ -5452,7 +6174,8 @@ listen_unix(const char *path)
 static void __attribute__((__noreturn__))
 usage(void)
 {
-	fprintf(stderr, "usage: scrotwmd [-f fd | -s socket_path | -g]\n");
+	fprintf(stderr, "usage: scrotwmd [-f fd | -s socket_path | -g]\n"
+	    "       scrotwmd -o file\n");
 	exit(1);
 }
 
@@ -5640,8 +6363,12 @@ main(int argc, char *argv[])
 	if (getppid() == 1)
 		net_dhcp_engine_main(argc, argv);
 
-	while ((ch = getopt(argc, argv, "f:gs:")) != -1) {
+	while ((ch = getopt(argc, argv, "f:go:s:")) != -1) {
 		switch (ch) {
+		case 'o':
+			if (argc != optind)
+				usage();
+			open_ask(optarg);
 		case 'g':
 			guest = 1;
 			break;
@@ -5937,6 +6664,10 @@ main(int argc, char *argv[])
 		errx(1, "wl_display_add_socket_auto failed");
 	wayland_socket_name = wl_socket;
 	wlr_log(WLR_INFO, "wayland socket: %s", wayland_socket_name);
+
+	/* Its programs' MIME handler, and where it asks (open_place). */
+	open_place();
+	open_listen();
 
 	/*
 	 * Last: the syscall filter, in the guest only.  It goes here

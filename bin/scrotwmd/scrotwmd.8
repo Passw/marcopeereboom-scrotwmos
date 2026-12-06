@@ -21,6 +21,8 @@
 .Sh SYNOPSIS
 .Nm scrotwmd
 .Op Fl f Ar fd | Fl s Ar socket | Fl g
+.Nm scrotwmd
+.Fl o Ar file
 .Sh DESCRIPTION
 .Nm
 is the display server inside a session.
@@ -40,7 +42,8 @@ Without it, X11 programs fail.
 The root monitor starts
 .Nm
 for each container session, and the guest starts it in a VM.
-Nobody runs it by hand.
+Nobody runs it by hand, but for
+.Fl o .
 In a virtual machine built from the scrotwmos initramfs,
 .Nm
 is also the guest's first process: it mounts the guest's disk, makes
@@ -55,6 +58,28 @@ The options are as follows:
 The bus, already connected, on descriptor
 .Ar fd .
 Every host-side launcher passes it.
+.It Fl o Ar file
+Open
+.Ar file
+in a disposable, as the session's
+.Ic viewer
+lines say
+.Pq Xr scrotwmos.conf 5 :
+the session's MIME handler.
+The running
+.Nm
+places itself in the runtime directory as that handler, and takes the
+file on
+.Pa $XDG_RUNTIME_DIR/scrotwm-open .
+The type is the one the session's MIME data gives
+.Pq Xr gio 1 .
+A type no viewer line names opens with the handler the session had
+before.
+It exits 0 when the file opened, 1 when it did not.
+In the disposable,
+.Nm
+writes the bytes to
+.Pa /tmp/open/file .
 .It Fl g
 Run as a virtual machine's guest, with the bus on the guest's console
 port.

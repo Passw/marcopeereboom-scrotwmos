@@ -44,10 +44,11 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
 # throttled write; vm_clip 5, the VM's clipboard; vm_disposable 9, a
-# disposable of vm1; vm_shape_job 8, a shape started for a job, what it
+# disposable of vm1; vm_open 7, a file of vm1 opened in a disposable;
+# vm_shape_job 8, a shape started for a job, what it
 # wrote read while it runs and packed at its end, its network the
 # host's cap of its own, and one its session_timeout ends.
-PLAN=153
+PLAN=160
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -230,6 +231,20 @@ for _d in "$DISK" "$DISK2"; do
 		    "$ROOT/build/regress/x11_test_client" \
 		    "$WORKDIR/probe.mnt/usr/local/bin/" 2>/dev/null ||
 		    echo "    the clipboard probes did not go into $_d"
+		# The session's own handler for text/plain and text/csv
+		# (vm_open): what it opens says so.
+		printf '#!/bin/sh\necho "swmlocal=$1"\n' > "$WORKDIR/swmlocal"
+		printf '[Desktop Entry]\nType=Application\nName=swmlocal\nExec=/usr/local/bin/swmlocal %%f\nMimeType=text/plain;text/csv;\n' \
+		    > "$WORKDIR/swmlocal.desktop"
+		printf '[Default Applications]\ntext/plain=swmlocal.desktop\ntext/csv=swmlocal.desktop\n' \
+		    > "$WORKDIR/mimeapps.list"
+		sudo -n install -m 0755 "$WORKDIR/swmlocal" \
+		    "$WORKDIR/probe.mnt/usr/local/bin/" 2>/dev/null &&
+		sudo -n install -d "$WORKDIR/probe.mnt/usr/local/share/applications" &&
+		sudo -n install -m 0644 "$WORKDIR/swmlocal.desktop" \
+		    "$WORKDIR/mimeapps.list" \
+		    "$WORKDIR/probe.mnt/usr/local/share/applications/" ||
+		    echo "    the local handler did not go into $_d"
 		sudo -n umount "$WORKDIR/probe.mnt"
 	else
 		echo "    $_d does not mount here; the clipboard probes are not in it"
@@ -272,6 +287,25 @@ session_disk[dsp]	= $DISK3
 session_program[dsp]	= gvim
 session_disposable[vm1]	= dsp
 bind[disposable]	= MOD+Shift+F7
+# A file vm1 opens (vm_open), through its MIME handler (gio open): a
+# text/plain one in dop, which prints its last words and the file, then
+# shows it; no line for text/csv, which vm1 opens itself; open_here.
+session_class[dop]	= disposable
+session_isolation[dop]	= vm
+session_daemon[dop]	= $VMM
+session_kernel[dop]	= $BLOBFILE
+session_disk[dop]	= $DISK3
+session_program[dop]	= openarg
+session_disposable[vm1]	= dop
+viewer[text/plain]	= dop
+program[openarg]	= sh -c 'echo "swmopenarg=\$1 \$2 \$(cat "\$2")"; exec gvim -f --clean -- "\$2"' sh
+program[openit]		= sh -c 'printf a,b > /tmp/o.csv; printf swm-open-ok > /tmp/o.txt; gio open /tmp/o.csv; gio open /tmp/o.txt'
+bind[openit]		= MOD+Shift+F8
+bind[open_here]		= MOD+Shift+F9
+# vm1's user names a viewer's type in a list of their own (vm_open).
+viewer[text/x-swmown]	= dop
+program[ownit]		= sh -c 'mkdir -p ~/.config; printf "%s\\n" "[Default Applications]" text/x-swmown=swmlocal.desktop > ~/.config/mimeapps.list'
+bind[ownit]		= MOD+Shift+F10
 # A job's shape (vm_shape_job): scrotwmctl spawn jb starts one for the
 # job alone, read-only on the disposables' disk.
 session_class[jb]	= disposable
@@ -776,7 +810,8 @@ vm_disposable() {
 	wait_lines_above "$LOG" "workspace 2 shown" "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k F7 -m shift -m logo 2>>"$LOG" || true
-	if [ "$(cat "$WORKDIR/displist" 2>/dev/null)" = dsp ]; then
+	if [ "$(sed -n 1p "$WORKDIR/displist" 2>/dev/null)" = dsp ] &&
+	    [ "$(sed -n 2p "$WORKDIR/displist" 2>/dev/null)" = dop ]; then
 		pass "MOD+Shift+F7 lists vm1's disposables ($_leg)"
 	else
 		sed 's/^/    /' "$WORKDIR/displist" 2>/dev/null
@@ -862,6 +897,73 @@ vm_disposable() {
 		pass "the disposable left its disk as it was ($_leg)"
 	else
 		fail "the disposable's disk not left as it was ($_leg)"
+	fi
+}
+
+# A file of vm1 opened through its MIME handler (viewer[], scrotwmd -o,
+# placed by the agent): a type no line names (text/csv) opens in vm1
+# with its own handler; a text/plain one opens in dop on vm1's
+# workspace, its program given -- and the fixed path, the bytes there;
+# the open is in the record; open_here opens it in vm1 too; its window
+# closed, dop is gone.  $1 the leg.
+vm_open() {
+	_leg="$1"
+	if [ -z "$WTYPE" ]; then
+		skip_note "wtype missing; the open not asserted ($_leg)" 6
+		return
+	fi
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k F10 -m shift -m logo 2>>"$LOG" || true
+	sleep 2
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k F8 -m shift -m logo 2>>"$LOG" || true
+	if wait_log "swmlocal=/tmp/o.csv" "$SERIAL" 300 &&
+	    grep -q "open: vm1, type text/csv: refused, no viewer line" \
+	    "$LOG"; then
+		pass "a type no viewer line names opens in the session ($_leg)"
+	else
+		grep -E "swmlocal|open:" "$SERIAL" "$LOG" | tail -4 | sed 's/^/    /'
+		fail "a file of no viewer's type not opened in the session ($_leg)"
+	fi
+	if wait_log "session dop-[0-9]*: surface .* on ws 2\$" "$LOG" 600; then
+		pass "a text/plain file of vm1 opens in dop on vm1's workspace ($_leg)"
+	else
+		grep -E "dop|open:" "$LOG" | tail -6 | sed 's/^/    /'
+		fail "the open's disposable never reached vm1's workspace ($_leg)"
+	fi
+	if grep -q "swmopenarg=-- /tmp/open/file swm-open-ok" "$SERIAL"; then
+		pass "its program got -- and the fixed path, the bytes there ($_leg)"
+	else
+		grep -E "swmopen" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "the open's program did not get the file ($_leg)"
+	fi
+	if sudo -n "$ROOT/build/bin/scrotwmctl/scrotwmctl" record \
+	    "$WORKDIR/jobs.rec" 2>/dev/null | grep -q \
+	    "open session vm1 type text/plain shape dop len 11"; then
+		pass "the record has the open ($_leg)"
+	else
+		fail "the record has no open of vm1 ($_leg)"
+	fi
+	if grep -q "open: vm1's user opens text/x-swmown with a handler of their own, not in dop" "$LOG"; then
+		pass "a viewer's type in the user's own list is said ($_leg)"
+	else
+		fail "the user's own list not said ($_leg)"
+	fi
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k F9 -m shift -m logo 2>>"$LOG" || true
+	if wait_log "swmlocal=/tmp/o.txt" "$SERIAL" 300; then
+		pass "open_here opens the file in vm1 too ($_leg)"
+	else
+		grep -E "open_here|OPEN_HERE" "$SERIAL" "$LOG" | tail -4 | sed 's/^/    /'
+		fail "open_here did not open the file in vm1 ($_leg)"
+	fi
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k x -m logo 2>>"$LOG" || true
+	if wait_log "session dop-[0-9]*: .*session gone" "$LOG" 300; then
+		pass "the open's disposable ends with its window ($_leg)"
+	else
+		fail "the open's disposable not ended by its window ($_leg)"
 	fi
 }
 
@@ -2318,6 +2420,7 @@ else
 	vm_two privsep
 	vm_clip privsep
 	vm_disposable privsep
+	vm_open privsep
 	vm_shape_job privsep
 	vm_load privsep
 
