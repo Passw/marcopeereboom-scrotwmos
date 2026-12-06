@@ -184,6 +184,7 @@ struct wl_win {
 
 struct wl_screen {
 	struct swm_screen	base;		/* MUST be first */
+	uint64_t		focus_ms;	/* the seat last moved */
 };
 
 struct wl_region {
@@ -729,6 +730,16 @@ const char *ctl_bar_mark(void);
  */
 bool	ctl_record_ok(void);
 uint64_t ctl_record_id(void);
+/*
+ * A pipe of two jobs, each its session's own (SPAWN_OWN): from's what
+ * (FILE_OUT or CLIP_OUT), its output the stdin of to's FILE_IN, as name,
+ * or CLIP_IN; at most BUS_OPEN_MAX or BUS_OWN_CLIP_MAX.  Recorded, timed,
+ * stopped as any job; verb names it.  0, or -1 with no record.
+ */
+int	ctl_pipe(struct bus_session *from, uint64_t what,
+	    struct bus_session *to, const char *name, const char *verb);
+/* from's pipe, if one runs, stopped: whether one did. */
+bool	ctl_pipe_stop(struct bus_session *from);
 int	ctl_rec_put(uint64_t job, const char *kind, const void *data,
 	    size_t len);
 int	ctl_rec_putf(uint64_t job, const char *kind, const char *fmt, ...)
@@ -755,6 +766,16 @@ void	open_here(void);
  * another session's message, where it cannot end at once.
  */
 void	bus_session_drop(struct bus_session *, const char *why);
+/* --- wl_out.c ------------------------------------------------------------ */
+
+/*
+ * Data out of a disposable into its owner, the real keyboard's alone
+ * (bus_msg.h SPAWN_OWN): out_start of the focused window's disposable,
+ * what BUS_OWN_FILE_OUT (save_out) or BUS_OWN_CLIP_OUT (copy_out), a
+ * pipe of two jobs (ctl_pipe).
+ */
+void	out_start(uint64_t what);
+
 /* What the bar says of the sessions' own handlers ("" none). */
 const char *open_bar_mark(void);
 /* A disposable's owner, NULL for any other session; the peer's minor. */

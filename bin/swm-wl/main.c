@@ -1356,8 +1356,12 @@ focus_view(struct wl_win *ww)
 	if (surface == NULL && !wl_win_is_bus(ww))
 		return (false);
 
-	if (s->focus != NULL && s->focus != &ww->w)
-		unfocus_win(WL_WIN(s->focus));
+	if (s->focus != &ww->w) {
+		if (s->focus != NULL)
+			unfocus_win(WL_WIN(s->focus));
+		/* When the seat last moved: the keys' guard (wl_out.c). */
+		wscr.focus_ms = session_now_ms();
+	}
 
 	/* Every window reaching here has a workspace: the refusal
 	 * above turned back anything whose workspace shows nowhere,
@@ -4757,6 +4761,8 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_SPAWN_CUSTOM:		action_spawn_custom(bp->spawn_name); break;
 	case FN_DISPOSABLE:		action_disposable(); break;
 	case FN_OPEN_HERE:		open_here(); break;
+	case FN_SAVE_OUT:		out_start(BUS_OWN_FILE_OUT); break;
+	case FN_COPY_OUT:		out_start(BUS_OWN_CLIP_OUT); break;
 	case FN_FOCUS:			action_focus_pointer(); break;
 	case FN_BUTTON2:		action_button2(); break;
 	case FN_NAME_WORKSPACE:	action_name_workspace(); break;

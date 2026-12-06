@@ -43,12 +43,13 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
-# throttled write; vm_clip 5, the VM's clipboard; vm_disposable 9, a
-# disposable of vm1; vm_open 7, a file of vm1 opened in a disposable;
+# throttled write; vm_clip 5, the VM's clipboard; vm_disposable 10, a
+# disposable of vm1; vm_open 12, a file of vm1 opened in a disposable,
+# then saved and copied out of it into vm1;
 # vm_shape_job 8, a shape started for a job, what it
 # wrote read while it runs and packed at its end, its network the
 # host's cap of its own, and one its session_timeout ends.
-PLAN=160
+PLAN=166
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -224,7 +225,7 @@ make_volume "$ROOTFS" "$DISK" 4G VOLUME_LANG="$VM_LANG" \
 
 # The clipboard probes (vm_clip) into each guest's root, as the guest
 # runs them: the volume mounted here once, before any guest has it.
-for _d in "$DISK" "$DISK2"; do
+for _d in "$DISK" "$DISK2" "$DISK3"; do
 	mkdir -p "$WORKDIR/probe.mnt"
 	if sudo -n mount -o loop "$_d" "$WORKDIR/probe.mnt" 2>/dev/null; then
 		sudo -n install -m 0755 "$ROOT/build/regress/wl_testapp" \
@@ -298,7 +299,7 @@ session_disk[dop]	= $DISK3
 session_program[dop]	= openarg
 session_disposable[vm1]	= dop
 viewer[text/plain]	= dop
-program[openarg]	= sh -c 'echo "swmopenarg=\$1 \$2 \$(cat "\$2")"; exec gvim -f --clean -- "\$2"' sh
+program[openarg]	= sh -c 'echo "swmopenarg=\$1 \$2 \$(cat "\$2")"; exec wl_testapp -t dcp -e "focus;copy swm-copy-out"' sh
 program[openit]		= sh -c 'printf a,b > /tmp/o.csv; printf swm-open-ok > /tmp/o.txt; gio open /tmp/o.csv; gio open /tmp/o.txt'
 bind[openit]		= MOD+Shift+F8
 bind[open_here]		= MOD+Shift+F9
@@ -306,6 +307,12 @@ bind[open_here]		= MOD+Shift+F9
 viewer[text/x-swmown]	= dop
 program[ownit]		= sh -c 'mkdir -p ~/.config; printf "%s\\n" "[Default Applications]" text/x-swmown=swmlocal.desktop > ~/.config/mimeapps.list'
 bind[ownit]		= MOD+Shift+F10
+# Out of dop into vm1 (vm_open): the real keyboard's save and copy;
+# then vm1 shows what it got, the file in ~/Downloads and the paste.
+bind[save_out]		= MOD+Shift+F11
+bind[copy_out]		= MOD+Shift+Tab
+program[outchk]		= sh -c 'for f in ~/Downloads/dop-*; do echo "swmsaved=\$(cat "\$f")"; done; ls ~/Downloads | sed "s/^/swmsavels=/"; exec wl_testapp -t vcp -e "focus;sync;paste"'
+bind[outchk]		= MOD+Shift+F12
 # A job's shape (vm_shape_job): scrotwmctl spawn jb starts one for the
 # job alone, read-only on the disposables' disk.
 session_class[jb]	= disposable
@@ -798,7 +805,7 @@ vm_app() {
 vm_disposable() {
 	_leg="$1"
 	if [ -z "$WTYPE" ]; then
-		skip_note "wtype missing; the disposable not asserted ($_leg)" 9
+		skip_note "wtype missing; the disposable not asserted ($_leg)" 10
 		return
 	fi
 	# The disk is the disposable uid's, 0600: read as root.
@@ -825,6 +832,7 @@ vm_disposable() {
 		fail "the disposable's border not dashed ($_leg)"
 		fail "the disposable's fullscreen not refused ($_leg)"
 		fail "the disposable's uid not read ($_leg)"
+		fail "save_out of nothing not tried ($_leg)"
 		fail "the disposable not ended by its window ($_leg)"
 		fail "vm1 not left running ($_leg)"
 		fail "the disposable's root not read-only ($_leg)"
@@ -879,6 +887,19 @@ vm_disposable() {
 	else
 		fail "the disposable's VMM runs as '$_uid', not $DISP_UID ($_leg)"
 	fi
+	# Nothing in its /tmp/open: save_out's source ends at once, failed,
+	# and the owner's job, already sent, is stopped after it.
+	sleep 1
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k F11 -m shift -m logo 2>>"$LOG" || true
+	if wait_log "save_out: failed" "$LOG" 300 &&
+	    sudo -n "$ROOT/build/bin/scrotwmctl/scrotwmctl" record \
+	    "$WORKDIR/jobs.rec" 2>/dev/null | grep -q "its source failed"; then
+		pass "save_out of nothing fails, the owner's job stopped ($_leg)"
+	else
+		grep -E "save_out|own job" "$LOG" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "save_out of nothing did not stop the owner's job ($_leg)"
+	fi
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k x -m logo 2>>"$LOG" || true
 	if wait_log "session dsp-1: its program ended and its last window closed, session gone" \
@@ -909,7 +930,7 @@ vm_disposable() {
 vm_open() {
 	_leg="$1"
 	if [ -z "$WTYPE" ]; then
-		skip_note "wtype missing; the open not asserted ($_leg)" 6
+		skip_note "wtype missing; the open not asserted ($_leg)" 12
 		return
 	fi
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
@@ -958,12 +979,54 @@ vm_open() {
 		grep -E "open_here|OPEN_HERE" "$SERIAL" "$LOG" | tail -4 | sed 's/^/    /'
 		fail "open_here did not open the file in vm1 ($_leg)"
 	fi
+	# Out of dop, its window focused, its text copied: the file saved
+	# and the text copied into vm1, each by a key alone.
+	wait_log "'-t' 'dcp' .*\] OK copy\$" "$SERIAL" 300 || true
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k F11 -m shift -m logo 2>>"$LOG" || true
+	if wait_log "save_out: 11 bytes into Downloads/dop-[0-9]*-" "$LOG" 300
+	then
+		pass "save_out takes dop's file into vm1 ($_leg)"
+	else
+		grep -E "save_out|own job" "$LOG" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "save_out did not take dop's file ($_leg)"
+	fi
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k Tab -m shift -m logo 2>>"$LOG" || true
+	if wait_log "copy_out: 12 bytes into its selection" "$LOG" 300; then
+		pass "copy_out takes dop's selected text into vm1 ($_leg)"
+	else
+		grep -E "copy_out|own job" "$LOG" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "copy_out did not take dop's text ($_leg)"
+	fi
+	if sudo -n "$ROOT/build/bin/scrotwmctl/scrotwmctl" record \
+	    "$WORKDIR/jobs.rec" 2>/dev/null | grep -q \
+	    "save_out from dop-[0-9]* to vm1 name dop-[0-9]*-"; then
+		pass "the record has the save out ($_leg)"
+	else
+		fail "the record has no save out ($_leg)"
+	fi
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k x -m logo 2>>"$LOG" || true
 	if wait_log "session dop-[0-9]*: .*session gone" "$LOG" 300; then
 		pass "the open's disposable ends with its window ($_leg)"
 	else
 		fail "the open's disposable not ended by its window ($_leg)"
+	fi
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k F12 -m shift -m logo 2>>"$LOG" || true
+	if wait_log "swmsaved=swm-open-ok" "$SERIAL" 300 &&
+	    ! grep -q "swmsavels=.*partial" "$SERIAL"; then
+		pass "vm1 has the file, whole, in ~/Downloads ($_leg)"
+	else
+		grep -E "swmsave" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "vm1 has no saved file ($_leg)"
+	fi
+	if wait_log "\] PASTE swm-copy-out\$" "$SERIAL" 300; then
+		pass "vm1 pastes the text copied out of dop ($_leg)"
+	else
+		grep -a "PASTE" "$SERIAL" | tail -4 | sed 's/^/    /'
+		fail "vm1 does not paste the text copied out ($_leg)"
 	fi
 }
 

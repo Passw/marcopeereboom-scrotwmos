@@ -29,26 +29,40 @@ relay_held(const struct relay *r)
 	return (r->len - r->off);
 }
 
+/*
+ * What passes may be a password (a copy out of a disposable): no copy
+ * of it is left in freed memory.  The buffer is the window's, made once
+ * and never grown, wiped when let go.
+ */
+static void
+relay_wipe(struct relay *r)
+{
+	if (r->buf != NULL) {
+		explicit_bzero(r->buf, BUS_SPAWN_WINDOW);
+		free(r->buf);
+	}
+	r->buf = NULL;
+	r->off = r->len = 0;
+}
+
 int
 relay_put(struct relay *r, const uint8_t *data, size_t n)
 {
-	uint8_t	*b;
-
 	if (r->end || relay_held(r) + n > BUS_SPAWN_WINDOW)
 		return (-1);
 	if (n == 0) {
 		r->end = true;
 		return (0);
 	}
+	if (r->buf == NULL && (r->buf = malloc(BUS_SPAWN_WINDOW)) == NULL)
+		return (-1);
 	if (r->off > 0) {
 		memmove(r->buf, r->buf + r->off, relay_held(r));
 		r->len -= r->off;
 		r->off = 0;
+		explicit_bzero(r->buf + r->len, BUS_SPAWN_WINDOW - r->len);
 	}
-	if ((b = realloc(r->buf, r->len + n)) == NULL)
-		return (-1);
-	memcpy(b + r->len, data, n);
-	r->buf = b;
+	memcpy(r->buf + r->len, data, n);
 	r->len += n;
 	return (0);
 }
@@ -83,9 +97,8 @@ relay_sent(struct relay *r, size_t n)
 	r->flight += n;
 	if (n == 0)
 		r->closed = true;
-	if (r->off == r->len) {
-		free(r->buf);
-		r->buf = NULL;
+	if (r->off == r->len && r->buf != NULL) {
+		explicit_bzero(r->buf, r->len);
 		r->off = r->len = 0;
 	}
 }
@@ -102,6 +115,6 @@ relay_taken(struct relay *r, uint64_t n)
 void
 relay_free(struct relay *r)
 {
-	free(r->buf);
+	relay_wipe(r);
 	memset(r, 0, sizeof(*r));
 }

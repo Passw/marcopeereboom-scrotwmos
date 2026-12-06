@@ -1879,6 +1879,25 @@ TEST(binding_open_here)
 	swm_shutdown(c);
 }
 
+/* save_out and copy_out are keys' alone: MOD+Shift+g and MOD+Shift+c. */
+TEST(binding_save_copy_out)
+{
+	struct swm_ctx		*c = swm_init();
+	struct swm_binding	*bp;
+
+	bp = binding_lookup(SWM_MOD_DEFAULT | SWM_MOD_SHIFT, KEYBIND,
+	    SWM_XK_g);
+	ASSERT(bp != NULL);
+	ASSERT_EQ(bp->action, FN_SAVE_OUT);
+	bp = binding_lookup(SWM_MOD_DEFAULT | SWM_MOD_SHIFT, KEYBIND,
+	    SWM_XK_c);
+	ASSERT(bp != NULL);
+	ASSERT_EQ(bp->action, FN_COPY_OUT);
+	ASSERT_EQ(binding_action_is_structural(FN_SAVE_OUT), 1);
+	ASSERT_EQ(binding_action_is_structural(FN_COPY_OUT), 1);
+	swm_shutdown(c);
+}
+
 TEST(binding_count_default_keys)
 {
 	struct swm_ctx		*c;
@@ -3662,6 +3681,7 @@ main(void)
 	run_binding_lookup_default_return();
 	run_binding_lookup_missing();
 	run_binding_open_here();
+	run_binding_save_copy_out();
 	run_binding_remove_clears_entry();
 	run_binding_insert_custom();
 	run_binding_count_default_keys();

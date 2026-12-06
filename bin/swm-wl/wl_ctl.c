@@ -93,7 +93,9 @@ static const char		 ctl_pack_words[] =
     "tar\0-C\0/.writes\0-Scf\0-\0.";
 _Static_assert(BUS_CTL_READ_KIND_MAX == JREC_KIND_MAX,
     "a CTL_READ's kind is a record's");
-#define CTL_MARK_MAX		24		/* the bar's "jobs N" */
+#define CTL_MARK_MAX		96	/* "jobs N", or a pipe's "save a > b" */
+/* A pipe that moves no byte this long has stalled, and stops. */
+#define CTL_STALL_MS		30000
 
 struct ctl_client;
 
@@ -134,6 +136,25 @@ struct ctl_job {
 	bool			 exited;
 	struct bus_spawn_exit	 exit;
 	struct wl_list		 link;		/* ctl_jobs */
+
+	/*
+	 * A job its session runs itself (SPAWN_OWN): what, 0 none, and its
+	 * name.  A pipe of two (ctl_pipe): the source's output feeds the
+	 * sink's stdin, at most cap bytes, fed so far; each moved then; verb
+	 * what the keyboard asked.  Linked while both run.
+	 */
+	uint64_t		 own;
+	char			 own_name[BUS_OWN_NAME_MAX];
+	struct ctl_job		*feeds, *fed_by;
+	uint64_t		 cap, fed, moved_ms;
+	const char		*verb;
+	/*
+	 * What its partner's end owes it, done on the loop's next pass
+	 * (ctl_settle), never while a caller holds either: its stdin's end,
+	 * or a stop and why.
+	 */
+	bool			 end_owed;
+	const char		*stop_owed;
 };
 
 struct ctl_client {
@@ -161,7 +182,7 @@ struct ctl_client {
 static struct wl_display	*ctl_dpy;
 static int			 ctl_fd = -1;
 static char			 ctl_path[BUS_CTL_PATH_MAX];
-static struct wl_event_source	*ctl_source, *ctl_timer;
+static struct wl_event_source	*ctl_source, *ctl_timer, *ctl_idle;
 /* Empty, not zero, from the start: walked whether ctl_start ran or not. */
 static struct wl_list		 ctl_clients = { &ctl_clients, &ctl_clients };
 static struct wl_list		 ctl_jobs = { &ctl_jobs, &ctl_jobs };
@@ -180,6 +201,8 @@ static void	ctl_read_pump(struct ctl_client *);
 static void	ctl_job_pack(struct ctl_job *);
 static bool	ctl_job_timed(const struct ctl_job *);
 static void	ctl_shown(void);
+static int	ctl_timer_make(struct wl_event_loop *);
+static void	ctl_settle_later(void);
 static int	ctl_job_request(struct ctl_client *, const struct bus_msg *);
 
 static struct ctl_job *
@@ -339,11 +362,20 @@ ctl_job_push(struct ctl_job *job)
 		return (0);
 	if (!job->started) {
 		memset(&msg, 0, sizeof(msg));
-		msg.hdr.type = BUS_MSG_SPAWN_JOB;
-		msg.hdr.len = sizeof(msg.u.spawn_job);
-		msg.u.spawn_job.id = job->id;
-		msg.u.spawn_job.argc = job->argc;
-		msg.u.spawn_job.len = job->words_len;
+		if (job->own != 0) {
+			msg.hdr.type = BUS_MSG_SPAWN_OWN;
+			msg.hdr.len = sizeof(msg.u.spawn_own);
+			msg.u.spawn_own.id = job->id;
+			msg.u.spawn_own.what = job->own;
+			memcpy(msg.u.spawn_own.name, job->own_name,
+			    sizeof(msg.u.spawn_own.name));
+		} else {
+			msg.hdr.type = BUS_MSG_SPAWN_JOB;
+			msg.hdr.len = sizeof(msg.u.spawn_job);
+			msg.u.spawn_job.id = job->id;
+			msg.u.spawn_job.argc = job->argc;
+			msg.u.spawn_job.len = job->words_len;
+		}
 		if ((rv = ctl_job_send(job, &msg)) != 0)
 			return (rv == -1 ? -1 : 0);
 		job->started = true;
@@ -469,10 +501,35 @@ ctl_job_pack(struct ctl_job *of)
 static void
 ctl_job_over(struct ctl_job *job, const struct bus_spawn_exit *e)
 {
+	struct ctl_job	*o;
+	bool		 fine = e->status == 0 && e->flags == 0;
+
 	job->exited = true;
 	job->exit = *e;
 	if (job->timed_out)
 		job->exit.flags |= BUS_SPAWN_TIMEOUT;
+	/*
+	 * A pipe's source over: its sink's stdin ends, or, failed, its sink
+	 * stops.  Its sink over: the source, if it still runs, stops.
+	 */
+	if ((o = job->feeds) != NULL) {
+		job->feeds = o->fed_by = NULL;
+		if (fine)
+			o->end_owed = true;
+		else
+			o->stop_owed = "its source failed";
+		ctl_settle_later();
+	} else if ((o = job->fed_by) != NULL) {
+		job->fed_by = o->feeds = NULL;
+		o->stop_owed = "its sink ended";
+		ctl_settle_later();
+	}
+	if (job->verb != NULL && job->own >= BUS_OWN_FILE_IN && !fine)
+		warnx("%s: failed", job->verb);
+	else if (job->verb != NULL && job->own >= BUS_OWN_FILE_IN)
+		warnx("%s: %llu bytes into %s%s", job->verb,
+		    (unsigned long long)job->fed, job->own == BUS_OWN_FILE_IN ?
+		    BUS_OWN_DIR "/" : "its selection", job->own_name);
 	/*
 	 * A disposable started for it ends with it, not with a get of it:
 	 * once its writes are packed, when it ran; else now.
@@ -495,6 +552,43 @@ ctl_job_over(struct ctl_job *job, const struct bus_spawn_exit *e)
 		ctl_job_free(job);
 	else
 		ctl_client_watch(job->cl);
+}
+
+/*
+ * What a pipe's ended partner owes each job, done here, on the loop's
+ * idle pass: a stop, or its stdin's end.  Each may end and free its own
+ * job, and none other: the pair is unlinked already.
+ */
+static void
+ctl_settle(void *data)
+{
+	struct ctl_job	*job, *tmp;
+	const char	*why;
+
+	(void)data;
+	ctl_idle = NULL;
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link) {
+		if ((why = job->stop_owed) != NULL) {
+			job->stop_owed = NULL;
+			job->end_owed = false;
+			ctl_job_stop(job, why);
+		} else if (job->end_owed) {
+			job->end_owed = false;
+			if (relay_put(&job->in, NULL, 0) == 0)
+				(void)ctl_job_push(job);
+			else
+				ctl_job_stop(job, "its stdin cannot end");
+		}
+	}
+	ctl_timer_arm();
+}
+
+static void
+ctl_settle_later(void)
+{
+	if (ctl_idle == NULL)
+		ctl_idle = wl_event_loop_add_idle(wl_display_get_event_loop(
+		    wl_dpy), ctl_settle, NULL);
 }
 
 /* A job its client left: stopped, its output let go, freed at its end. */
@@ -527,6 +621,15 @@ ctl_job_timed(const struct ctl_job *job)
 	    ctl_rec_broken || job->timed_out);
 }
 
+/* When the timer next acts on job, now or later, by ctl_job_timed. */
+static uint64_t
+ctl_job_due(const struct ctl_job *job, uint64_t now)
+{
+	if (job->own != 0 && job->stops == 0 && !ctl_rec_broken)
+		return (job->moved_ms + CTL_STALL_MS);
+	return (job->stops == 0 ? now : job->term_ms + CTL_KILL_MS);
+}
+
 /*
  * The timer at the soonest orphan's KILL: CTL_KILL_MS after its TERM.
  * Each orphan has its own; none is pushed back by another's.  Once the
@@ -544,7 +647,7 @@ ctl_timer_arm(void)
 	wl_list_for_each(job, &ctl_jobs, link) {
 		if (!ctl_job_timed(job) || job->exited || job->stops >= 2)
 			continue;
-		at = job->stops == 0 ? now : job->term_ms + CTL_KILL_MS;
+		at = ctl_job_due(job, now);
 		if (due == 0 || at < due)
 			due = at;
 	}
@@ -561,10 +664,12 @@ ctl_timer_fired(void *data)
 
 	(void)data;
 	wl_list_for_each_safe(job, tmp, &ctl_jobs, link) {
-		if (!ctl_job_timed(job) || job->exited)
+		if (!ctl_job_timed(job) || job->exited ||
+		    ctl_job_due(job, now) > now)
 			continue;
 		if (job->stops == 0)
-			ctl_job_stop(job, "the job record cannot be written");
+			ctl_job_stop(job, job->own != 0 && !ctl_rec_broken ?
+			    "it stalled" : "the job record cannot be written");
 		else if (job->stops == 1 && now - job->term_ms >= CTL_KILL_MS)
 			ctl_job_stop(job, "its TERM did not end it");
 	}
@@ -622,12 +727,24 @@ ctl_bar_mark(void)
 	struct ctl_client	*cl;
 	bool			 any = false;
 
+	struct ctl_job		*job;
+
 	wl_list_for_each(cl, &ctl_clients, link) {
 		if (cl->waits)
 			return ("jobs?");
 		if (cl->approved)
 			any = true;
 	}
+	/* A pipe out of a disposable, while it runs: from where to where. */
+	wl_list_for_each(job, &ctl_jobs, link)
+		if (job->feeds != NULL && job->bs != NULL &&
+		    job->feeds->bs != NULL) {
+			(void)snprintf(mark, sizeof(mark), "%s %s > %s",
+			    job->own == BUS_OWN_FILE_OUT ? "save" : "copy",
+			    bus_session_name(job->bs),
+			    bus_session_name(job->feeds->bs));
+			return (mark);
+		}
 	if (!any)
 		return ("");
 	(void)snprintf(mark, sizeof(mark), "jobs %d", ctl_running());
@@ -1362,8 +1479,7 @@ ctl_start(struct wl_display *dpy)
 	}
 	if ((ctl_source = wl_event_loop_add_fd(loop, ctl_fd,
 	    WL_EVENT_READABLE, ctl_accept, NULL)) == NULL ||
-	    (ctl_timer = wl_event_loop_add_timer(loop, ctl_timer_fired,
-	    NULL)) == NULL) {
+	    ctl_timer_make(loop) != 0) {
 		warnx("ctl: %s not watched; closed", ctl_path);
 		ctl_stop();
 		return (-1);
@@ -1377,18 +1493,149 @@ ctl_stop(void)
 {
 	struct ctl_client	*cl, *tmp;
 
+	/* The timer and the idle pass are the jobs', socket or none. */
+	if (ctl_timer != NULL)
+		wl_event_source_remove(ctl_timer);
+	if (ctl_idle != NULL)
+		wl_event_source_remove(ctl_idle);
+	ctl_timer = ctl_idle = NULL;
 	if (ctl_fd < 0)
 		return;
 	wl_list_for_each_safe(cl, tmp, &ctl_clients, link)
 		ctl_client_drop(cl, "the compositor ends");
 	if (ctl_source != NULL)
 		wl_event_source_remove(ctl_source);
-	if (ctl_timer != NULL)
-		wl_event_source_remove(ctl_timer);
-	ctl_source = ctl_timer = NULL;
+	ctl_source = NULL;
 	close(ctl_fd);
 	ctl_fd = -1;
 	(void)unlink(ctl_path);
+}
+
+/*
+ * A pipe's source's output (SPAWN_OUT): recorded and fed to its sink,
+ * within the sink's window; past cap the source stops.  A job of its own
+ * has no stderr, and once its sink is gone its output is taken and let
+ * go.  -1 when the session lied.
+ */
+static int
+ctl_pipe_out(struct ctl_job *job, const struct bus_spawn_data *d)
+{
+	struct ctl_job	*o = job->feeds;
+
+	if (d->fd != STDOUT_FILENO || job->own > BUS_OWN_CLIP_OUT ||
+	    (o != NULL && relay_held(&o->in) + o->in.flight +
+	    job->out_taken + d->n > BUS_SPAWN_WINDOW) ||
+	    (o == NULL && job->out_taken + d->n > BUS_SPAWN_WINDOW)) {
+		warnx("session %s: job %llu: output it may not send",
+		    bus_session_name(job->bs), (unsigned long long)job->id);
+		return (-1);
+	}
+	if (o == NULL || job->stops > 0) {
+		job->out_taken += d->n;
+		(void)ctl_job_push(job);
+		return (0);
+	}
+	if (d->n > job->cap - o->fed) {
+		ctl_job_stop(job, "past its size");
+		job->out_taken += d->n;
+		(void)ctl_job_push(job);
+		return (0);
+	}
+	if (ctl_rec_put(job->id, JREC_STDOUT, d->data, d->n) != 0 ||
+	    relay_put(&o->in, d->data, d->n) != 0) {
+		ctl_job_stop(job, "its bytes cannot be kept");
+		job->out_taken += d->n;
+		(void)ctl_job_push(job);
+		return (0);
+	}
+	o->fed += d->n;
+	job->moved_ms = o->moved_ms = session_now_ms();
+	(void)ctl_job_push(o);
+	return (0);
+}
+
+/*
+ * The jobs' timer, made once: by the socket's start, or by a pipe's on
+ * the appliance's dom0, which has no socket.  0, or -1.
+ */
+static int
+ctl_timer_make(struct wl_event_loop *loop)
+{
+	if (ctl_timer == NULL && (ctl_timer = wl_event_loop_add_timer(loop,
+	    ctl_timer_fired, NULL)) == NULL)
+		return (-1);
+	return (0);
+}
+
+bool
+ctl_pipe_stop(struct bus_session *from)
+{
+	struct ctl_job	*job;
+
+	wl_list_for_each(job, &ctl_jobs, link)
+		if (job->bs == from && job->feeds != NULL && !job->exited) {
+			job->stop_owed = "its key again";
+			ctl_settle_later();
+			return (true);
+		}
+	return (false);
+}
+
+/* A job of a pipe's, its session's own (SPAWN_OWN); NULL no memory. */
+static struct ctl_job *
+ctl_pipe_job(struct bus_session *bs, uint64_t own, const char *name,
+    const char *verb)
+{
+	struct ctl_job	*job;
+
+	if ((job = calloc(1, sizeof(*job))) == NULL)
+		return (NULL);
+	job->id = ctl_next_id++;
+	job->bs = bs;
+	job->own = own;
+	if (name != NULL)
+		(void)strlcpy(job->own_name, name, sizeof(job->own_name));
+	job->verb = verb;
+	job->moved_ms = session_now_ms();
+	return (job);
+}
+
+int
+ctl_pipe(struct bus_session *from, uint64_t what, struct bus_session *to,
+    const char *name, const char *verb)
+{
+	struct ctl_job	*src, *snk;
+
+	if (!ctl_record_ok() ||
+	    ctl_timer_make(wl_display_get_event_loop(wl_dpy)) != 0)
+		return (-1);
+	if ((src = ctl_pipe_job(from, what, NULL, verb)) == NULL ||
+	    (snk = ctl_pipe_job(to, what == BUS_OWN_FILE_OUT ?
+	    BUS_OWN_FILE_IN : BUS_OWN_CLIP_IN, what == BUS_OWN_FILE_OUT ?
+	    name : NULL, verb)) == NULL) {
+		free(src);
+		return (-1);
+	}
+	src->cap = what == BUS_OWN_FILE_OUT ? BUS_OPEN_MAX : BUS_OWN_CLIP_MAX;
+	src->feeds = snk;
+	snk->fed_by = src;
+	if (ctl_rec_putf(src->id, JREC_JOB, "%s from %s to %s%s%s job %llu",
+	    verb, bus_session_name(from), bus_session_name(to),
+	    name != NULL ? " name " : "", name != NULL ? name : "",
+	    (unsigned long long)snk->id) != 0 || ctl_rec_putf(snk->id,
+	    JREC_JOB, "%s into %s of job %llu", verb, bus_session_name(to),
+	    (unsigned long long)src->id) != 0) {
+		free(src);
+		free(snk);
+		return (-1);
+	}
+	wl_list_insert(ctl_jobs.prev, &snk->link);
+	wl_list_insert(ctl_jobs.prev, &src->link);
+	(void)ctl_job_push(snk);
+	(void)ctl_job_push(src);
+	ctl_timer_arm();
+	ctl_shown();
+	return (0);
 }
 
 /*
@@ -1449,10 +1696,19 @@ ctl_session_msg(struct bus_session *bs, const struct bus_msg *msg)
 			    (unsigned long long)job->in.flight);
 			return (-1);
 		}
+		/* A pipe's sink took it: its source may send that much. */
+		if (job->fed_by != NULL) {
+			job->fed_by->out_taken += t->n;
+			job->moved_ms = job->fed_by->moved_ms =
+			    session_now_ms();
+			(void)ctl_job_push(job->fed_by);
+		}
 		if (ctl_job_push(job) == 0 && job->cl != NULL)
 			ctl_client_watch(job->cl);
 		return (0);
 	}
+	if (job->own != 0)
+		return (ctl_pipe_out(job, d));
 	if (ctl_job_held(job) + job->out_taken + d->n > BUS_SPAWN_WINDOW) {
 		warnx("session %s: job %llu: output past its window",
 		    bus_session_name(bs), (unsigned long long)id);

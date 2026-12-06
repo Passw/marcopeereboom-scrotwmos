@@ -386,6 +386,8 @@ enum swm_actionid {
 	FN_CYCLE_LAYOUT,
 	FN_DISPOSABLE,
 	FN_OPEN_HERE,
+	FN_SAVE_OUT,
+	FN_COPY_OUT,
 	FN_FLIP_LAYOUT,
 	FN_FLOAT_TOGGLE,
 	FN_BELOW_TOGGLE,
@@ -569,9 +571,11 @@ enum swm_actionid {
 #define SWM_XK_grave		0x0060
 #define SWM_XK_a		0x0061
 #define SWM_XK_b		0x0062
+#define SWM_XK_c		0x0063
 #define SWM_XK_d		0x0064
 #define SWM_XK_e		0x0065
 #define SWM_XK_f		0x0066
+#define SWM_XK_g		0x0067
 #define SWM_XK_h		0x0068
 #define SWM_XK_i		0x0069
 #define SWM_XK_j		0x006a

@@ -2514,6 +2514,38 @@ with the handler it had before.
 Only a key does this; no program in a session can.
 Its key is
 .Cm MOD+Shift+o .
+.It Cm save_out
+Save the newest file in the focused disposable's
+.Pa /tmp/open ,
+its opened file as it was saved there or what it put there, into its
+owner's
+.Pa ~/Downloads ,
+as a name of the disposable's session, the time and a count, never
+over a file there.
+The file is written as that name and
+.Pa .partial ,
+and named only once it is whole.
+At most 1 GiB; past that, nothing is kept.
+Within half a second of the focus moving to another window, the key
+does nothing: press it again.
+Only a key does this; no program in a disposable or its owner can.
+It is two jobs, the disposable's and its owner's, in the job record
+with its name and every byte.
+The same key on that disposable while it runs stops it, and so does
+.Ic scrotwmctl stop
+where the control socket runs.
+One that moves no byte for 30 seconds stops; one that moves a byte
+now and then runs until it is done, at most 1 GiB.
+The bar says it while it runs.
+Its key is
+.Cm MOD+Shift+g .
+.It Cm copy_out
+Copy the focused disposable's copied text, its clipboard, at most
+1 MiB, to its owner's clipboard; its primary selection is not taken.
+Otherwise as
+.Cm save_out .
+Its key is
+.Cm MOD+Shift+c .
 .It Cm panel_ Ns Ar n
 Open tab n.
 .It Cm poweroff
