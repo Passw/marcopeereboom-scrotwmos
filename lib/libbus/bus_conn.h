@@ -34,6 +34,7 @@
 #include "lib/libbus/bus_msg.h"
 
 #include <stddef.h>
+#include <sys/types.h>	/* ssize_t */
 
 /* scrotwmd's socket, where scrotwmctl finds it unless told. */
 #define BUS_SOCK_PATH	"/tmp/scrotwmd.sock"
@@ -315,5 +316,17 @@ int		bus_conn_room(const struct bus_conn *conn, size_t len);
  * already closed (bus_conn_close).
  */
 int		bus_conn_recv_nb(struct bus_conn *conn, struct bus_msg *msg);
+
+/*
+ * One sendmsg of iov with fd beside it (SCM_RIGHTS): the bytes sent, or
+ * -1.  The first descriptor a received message's SCM_RIGHTS brought, or
+ * -1; every other one it brought is closed.  The bus's own, and a local
+ * socket's that passes a file (scrotwmd -o).
+ */
+struct iovec;
+struct msghdr;
+ssize_t	bus_send_rights(int sock, struct iovec *iov, int iovcnt, int fd,
+	    int flags);
+int	bus_cmsg_take(struct msghdr *mh);
 
 #endif /* _BUS_CONN_H_ */

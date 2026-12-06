@@ -123,6 +123,24 @@ static const struct msg_info msg_table[] = {
 	    "SPAWN_OUT_TAKEN",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_SPAWN_DONE,		sizeof(struct bus_spawn_done),
 	    "SPAWN_DONE",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_OPEN,			sizeof(struct bus_open),
+	    "OPEN",		BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_OPEN_DATA,		sizeof(struct bus_spawn_data),
+	    "OPEN_DATA",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_OPEN_TAKEN,		sizeof(struct bus_spawn_taken),
+	    "OPEN_TAKEN",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_OPEN_DONE,		sizeof(struct bus_spawn_exit),
+	    "OPEN_DONE",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_FILE_IN,		sizeof(struct bus_spawn_data),
+	    "FILE_IN",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_FILE_TAKEN,		sizeof(struct bus_spawn_taken),
+	    "FILE_TAKEN",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_FILE_FAILED,		sizeof(struct bus_spawn_id),
+	    "FILE_FAILED",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_OPEN_HERE,		sizeof(struct bus_spawn_id),
+	    "OPEN_HERE",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_OPEN_OWN,		sizeof(struct bus_open),
+	    "OPEN_OWN",		BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_CTL_SESSIONS,		0,
 	    "CTL_SESSIONS",	BUS_DIR_CTL_TO_SERVER },
 	{ BUS_MSG_CTL_SESSION,		sizeof(struct bus_ctl_session),
@@ -459,6 +477,50 @@ int
 bus_msg_validate_spawn_done(const struct bus_spawn_done *d)
 {
 	return (d == NULL || d->status > 0xffff ? -1 : 0);
+}
+
+/* A type: printable, no space, NUL-terminated, zeros after it. */
+static int
+open_type_ok(const struct bus_open *o)
+{
+	size_t	i, n;
+
+	n = strnlen(o->type, sizeof(o->type));
+	if (n == 0 || n == sizeof(o->type))
+		return (-1);
+	for (i = 0; i < n; i++)
+		if (o->type[i] <= ' ' || o->type[i] > '~')
+			return (-1);
+	for (; i < sizeof(o->type); i++)
+		if (o->type[i] != '\0')
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_open(const struct bus_open *o)
+{
+	if (o == NULL || o->id == 0 || o->len > BUS_OPEN_MAX)
+		return (-1);
+	return (open_type_ok(o));
+}
+
+int
+bus_msg_validate_open_own(const struct bus_open *o)
+{
+	if (o == NULL || o->id != 0 || o->len != 0)
+		return (-1);
+	return (open_type_ok(o));
+}
+
+int
+bus_msg_validate_open_done(const struct bus_spawn_exit *e)
+{
+	if (e == NULL || e->id == 0 || e->status != 0 || (e->flags != 0 &&
+	    e->flags != BUS_SPAWN_REFUSED &&
+	    e->flags != (BUS_SPAWN_REFUSED | BUS_OPEN_NO_VIEWER)))
+		return (-1);
+	return (0);
 }
 
 /* A NUL-terminated string of 1 to len - 1 bytes, zeros after it. */

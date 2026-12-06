@@ -148,8 +148,8 @@ bus_conn_init(struct bus_conn *conn, int fd, int role)
  * One sendmsg of iov with fd beside it (SCM_RIGHTS): the bytes sent, or
  * -1.  The fd goes with the first of them, however few are sent.
  */
-static ssize_t
-send_rights(int sock, struct iovec *iov, int iovcnt, int fd, int flags)
+ssize_t
+bus_send_rights(int sock, struct iovec *iov, int iovcnt, int fd, int flags)
 {
 	struct msghdr	mh;
 	union {
@@ -209,7 +209,7 @@ conn_send_iov(struct bus_conn *conn, const struct bus_hdr *hdr,
 		if (conn->stream) {
 			n = writev(conn->fd, iov, iovcnt);
 		} else if (fd >= 0) {
-			n = send_rights(conn->fd, iov, iovcnt, fd, 0);
+			n = bus_send_rights(conn->fd, iov, iovcnt, fd, 0);
 		} else {
 			memset(&mh, 0, sizeof(mh));
 			mh.msg_iov = iov;
@@ -507,8 +507,8 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
  * alignment has room for two), or what fit before a truncation -- is
  * closed here, so none leaks.
  */
-static int
-cmsg_take(struct msghdr *mh)
+int
+bus_cmsg_take(struct msghdr *mh)
 {
 	struct cmsghdr	*cp;
 	size_t		 i, n;
@@ -575,7 +575,7 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 	 * came than one fd.
 	 */
 	if (!conn->stream) {
-		*fd = cmsg_take(&mh);
+		*fd = bus_cmsg_take(&mh);
 		if (mh.msg_flags & MSG_CTRUNC)
 			goto fail;
 	}
@@ -739,7 +739,7 @@ recv_nb(struct bus_conn *conn, struct bus_msg *msg)
 		 * it (bus_conn_recv_nb).
 		 */
 		if (!conn->stream) {
-			if ((nfd = cmsg_take(&mh)) >= 0) {
+			if ((nfd = bus_cmsg_take(&mh)) >= 0) {
 				if (conn->recv_fd >= 0)
 					(void)close(conn->recv_fd);
 				conn->recv_fd = nfd;
@@ -966,7 +966,7 @@ bus_conn_flush(struct bus_conn *conn)
 		iov.iov_base = conn->out + conn->out_off;
 		iov.iov_len = left;
 		if (rights)
-			n = send_rights(conn->fd, &iov, 1, conn->out_fd[0],
+			n = bus_send_rights(conn->fd, &iov, 1, conn->out_fd[0],
 			    MSG_DONTWAIT);
 		else if (conn->stream)
 			n = write(conn->fd, conn->out + conn->out_off, left);

@@ -40,7 +40,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	18	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	19	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -57,7 +57,9 @@
 					 * _ARG, _IN, _STOP, _OUT, _EXIT,
 					 * _IN_TAKEN, _OUT_TAKEN; 17:
 					 * NET_STATS for 257 ports; 18:
-					 * SPAWN_DONE */
+					 * SPAWN_DONE; 19: OPEN, _DATA,
+					 * _TAKEN, _DONE, _HERE, _OWN,
+					 * FILE_IN, _TAKEN, _FAILED */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -121,6 +123,13 @@
  * to a compositor of it or more.
  */
 #define BUS_MINOR_SPAWN_DONE	18
+
+/*
+ * The minor of a file opened in a disposable (OPEN and FILE_IN, below):
+ * a session below it sends no OPEN, and no shape below it is given a
+ * file.
+ */
+#define BUS_MINOR_OPEN		19
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -266,6 +275,35 @@
 #define BUS_MSG_SPAWN_IN_TAKEN	0x0507	/* session -> compositor */
 #define BUS_MSG_SPAWN_OUT_TAKEN	0x0508	/* compositor -> session */
 #define BUS_MSG_SPAWN_DONE	0x0509	/* session -> compositor */
+
+/*
+ * A file a session opens in a disposable (scrotwmos.conf(5), viewer).
+ * OPEN asks for it: the session's own id, the file's length and its type,
+ * the session's claim, which the compositor matches to a viewer line and
+ * never reads more of.  OPEN_DATA carries the bytes, n 0 after the last;
+ * OPEN_TAKEN answers what the disposable took, so no more than
+ * BUS_SPAWN_WINDOW is out at once; OPEN_DONE ends it, BUS_SPAWN_REFUSED
+ * when it was refused or lost, with BUS_OPEN_NO_VIEWER when no viewer
+ * line names its type: the session opens that one itself.  OPEN_HERE,
+ * the real keyboard's alone, asks the session to open its last file in
+ * the session after all.  FILE_IN gives the disposable the bytes, n 0
+ * after the last, and FILE_TAKEN answers what it wrote, at
+ * BUS_OPEN_PATH; its program then runs with -- and that path as its last
+ * words; FILE_FAILED says it could not be written, and the program never
+ * runs.  The file's name goes nowhere.  One OPEN at a time for each
+ * session, one FILE_IN for each disposable.  OPEN_OWN names a type the
+ * session's user gave a handler of their own, which comes before the
+ * session's (scrotwmd -o): said, never a fence.
+ */
+#define BUS_MSG_OPEN		0x050a	/* session -> compositor */
+#define BUS_MSG_OPEN_DATA	0x050b	/* session -> compositor */
+#define BUS_MSG_OPEN_TAKEN	0x050c	/* compositor -> session */
+#define BUS_MSG_OPEN_DONE	0x050d	/* compositor -> session */
+#define BUS_MSG_FILE_IN		0x050e	/* compositor -> session */
+#define BUS_MSG_FILE_TAKEN	0x050f	/* session -> compositor */
+#define BUS_MSG_FILE_FAILED	0x0510	/* session -> compositor */
+#define BUS_MSG_OPEN_HERE	0x0511	/* compositor -> session */
+#define BUS_MSG_OPEN_OWN	0x0512	/* session -> compositor */
 
 /*
  * The control socket (bin/swm-wl/wl_ctl.c, scrotwmctl(1)): a program of
@@ -889,6 +927,25 @@ struct bus_spawn_taken {
 };
 
 /*
+ * BUS_MSG_OPEN -- open id's file, len bytes of type, in a disposable.
+ * The type is printable, no space, NUL-terminated, zeros after it.  len
+ * is at most BUS_OPEN_MAX: the disposable holds the file in its memory.
+ * OPEN_DATA, FILE_IN are bus_spawn_data, fd 0; OPEN_TAKEN, FILE_TAKEN
+ * bus_spawn_taken; OPEN_DONE bus_spawn_exit, status 0; OPEN_HERE and
+ * FILE_FAILED bus_spawn_id; OPEN_OWN bus_open, id and len 0.
+ */
+#define BUS_OPEN_TYPE_MAX	128
+#define BUS_OPEN_MAX		(1024ULL * 1024 * 1024)
+#define BUS_OPEN_DIR		"/tmp/open"
+#define BUS_OPEN_PATH		BUS_OPEN_DIR "/file"
+#define BUS_OPEN_NO_VIEWER	0x8	/* OPEN_DONE's, with REFUSED */
+struct bus_open {
+	uint64_t	id;
+	uint64_t	len;
+	char		type[BUS_OPEN_TYPE_MAX];
+};
+
+/*
  * BUS_MSG_SPAWN_STOP, BUS_MSG_CTL_STOP, BUS_MSG_CTL_JOB -- a job by id;
  * BUS_MSG_CTL_APPROVE, BUS_MSG_CTL_REFUSE -- a client that waits, by
  * CTL_WAIT's id.
@@ -1321,6 +1378,15 @@ struct bus_msg {
 		struct bus_spawn_taken		spawn_out_taken;
 		struct bus_spawn_id		spawn_stop;
 		struct bus_spawn_exit		spawn_exit;
+		struct bus_open			open;
+		struct bus_spawn_data		open_data;
+		struct bus_spawn_taken		open_taken;
+		struct bus_spawn_exit		open_done;
+		struct bus_spawn_data		file_in;
+		struct bus_spawn_taken		file_taken;
+		struct bus_spawn_id		file_failed;
+		struct bus_spawn_id		open_here;
+		struct bus_open			open_own;
 		struct bus_ctl_session		ctl_session;
 		struct bus_ctl_spawn		ctl_spawn;
 		struct bus_spawn_data		ctl_arg;
@@ -1365,6 +1431,7 @@ _Static_assert(sizeof(struct bus_spawn) == 8 + BUS_SPAWN_CMD_MAX &&
     sizeof(struct bus_spawn_data) == 3 * 8 + BUS_SPAWN_CHUNK &&
     sizeof(struct bus_spawn_taken) == 2 * 8 &&
     sizeof(struct bus_spawn_exit) == 3 * 8 &&
+    sizeof(struct bus_open) == 2 * 8 + BUS_OPEN_TYPE_MAX &&
     sizeof(struct bus_ctl_session) == BUS_CTL_NAME_MAX + 2 * 8 &&
     sizeof(struct bus_ctl_spawn) == BUS_CTL_NAME_MAX + 4 * 8 &&
     sizeof(struct bus_ctl_read) == 8 + BUS_CTL_READ_KIND_MAX &&
@@ -1644,6 +1711,17 @@ int		bus_msg_validate_spawn_id(const struct bus_spawn_id *si);
 int		bus_msg_validate_spawn_exit(const struct bus_spawn_exit *e,
 		    uint64_t flags_ok);
 int		bus_msg_validate_spawn_done(const struct bus_spawn_done *d);
+/*
+ * OPEN: id not 0, len 0..BUS_OPEN_MAX, type 1..BUS_OPEN_TYPE_MAX - 1
+ * printable bytes, no space, NUL-terminated, zeros after.  The rest are
+ * the spawn's: OPEN_DATA, FILE_IN as SPAWN_IN; OPEN_TAKEN, FILE_TAKEN as
+ * SPAWN_IN_TAKEN; OPEN_DONE: id not 0, status 0, flags 0, REFUSED, or
+ * REFUSED and NO_VIEWER; OPEN_HERE, FILE_FAILED as SPAWN_STOP; OPEN_OWN
+ * as OPEN with id and len 0.  Each 0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_open(const struct bus_open *o);
+int		bus_msg_validate_open_done(const struct bus_spawn_exit *e);
+int		bus_msg_validate_open_own(const struct bus_open *o);
 
 /*
  * Validate the control socket's messages.  CTL_SESSION: the name

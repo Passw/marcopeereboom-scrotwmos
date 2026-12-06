@@ -31,13 +31,19 @@
 int
 bus_ctl_path(char *buf, size_t len)
 {
+	return (bus_ctl_path_of(BUS_CTL_SOCK_NAME, buf, len));
+}
+
+int
+bus_ctl_path_of(const char *name, char *buf, size_t len)
+{
 	struct sockaddr_un	 sun;
 	const char		*xdg = getenv("XDG_RUNTIME_DIR");
 	int			 n;
 
 	if (xdg == NULL || xdg[0] != '/')
 		return (-1);
-	n = snprintf(buf, len, "%s/%s", xdg, BUS_CTL_SOCK_NAME);
+	n = snprintf(buf, len, "%s/%s", xdg, name);
 	if (n < 0 || (size_t)n >= len || (size_t)n >= sizeof(sun.sun_path))
 		return (-1);
 	return (0);

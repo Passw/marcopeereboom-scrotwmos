@@ -2618,6 +2618,113 @@ test_spawn_job(void)
 }
 
 /*
+ * A file opened in a disposable: OPEN's id, length and type bounded, the
+ * type printable with no space; OPEN_DONE a refusal or nothing; each
+ * message's direction.
+ */
+static void
+test_open(void)
+{
+	struct bus_open		o;
+	struct bus_spawn_exit	e;
+
+	memset(&o, 0, sizeof(o));
+	o.id = 1;
+	o.len = BUS_OPEN_MAX;
+	(void)strlcpy(o.type, "application/pdf", sizeof(o.type));
+	tally_check(bus_msg_validate_open(&o) == 0,
+	    "open: a type and BUS_OPEN_MAX bytes");
+	o.len = 0;
+	tally_check(bus_msg_validate_open(&o) == 0, "open: an empty file");
+	o.len = BUS_OPEN_MAX + 1;
+	tally_check(bus_msg_validate_open(&o) == -1,
+	    "open: past BUS_OPEN_MAX refused");
+	o.len = 1;
+	o.id = 0;
+	tally_check(bus_msg_validate_open(&o) == -1, "open: id 0 refused");
+	o.id = 1;
+	o.type[4] = ' ';
+	tally_check(bus_msg_validate_open(&o) == -1,
+	    "open: a space in the type refused");
+	o.type[4] = '\n';
+	tally_check(bus_msg_validate_open(&o) == -1,
+	    "open: a control byte in the type refused");
+	o.type[4] = 0x7f;
+	tally_check(bus_msg_validate_open(&o) == -1,
+	    "open: a byte past '~' in the type refused");
+	memset(o.type, 0, sizeof(o.type));
+	tally_check(bus_msg_validate_open(&o) == -1,
+	    "open: an empty type refused");
+	memset(o.type, 'a', sizeof(o.type));
+	tally_check(bus_msg_validate_open(&o) == -1,
+	    "open: a type with no NUL refused");
+	memset(o.type, 0, sizeof(o.type));
+	o.type[0] = 'a';
+	o.type[2] = 'b';
+	tally_check(bus_msg_validate_open(&o) == -1,
+	    "open: bytes past the type's NUL refused");
+	tally_check(bus_msg_validate_open(NULL) == -1, "open: NULL");
+	memset(&o, 0, sizeof(o));
+	(void)strlcpy(o.type, "text/plain", sizeof(o.type));
+	tally_check(bus_msg_validate_open_own(&o) == 0,
+	    "open own: a type, id and len 0");
+	o.id = 1;
+	tally_check(bus_msg_validate_open_own(&o) == -1,
+	    "open own: an id refused");
+	o.id = 0;
+	o.len = 1;
+	tally_check(bus_msg_validate_open_own(&o) == -1,
+	    "open own: a length refused");
+	o.len = 0;
+	o.type[4] = ' ';
+	tally_check(bus_msg_validate_open_own(&o) == -1,
+	    "open own: a bad type refused");
+	tally_check(bus_msg_validate_open_own(NULL) == -1, "open own: NULL");
+
+	memset(&e, 0, sizeof(e));
+	e.id = 1;
+	tally_check(bus_msg_validate_open_done(&e) == 0,
+	    "open done: opened");
+	e.flags = BUS_SPAWN_REFUSED;
+	tally_check(bus_msg_validate_open_done(&e) == 0,
+	    "open done: refused");
+	e.flags = BUS_SPAWN_LOST;
+	tally_check(bus_msg_validate_open_done(&e) == -1,
+	    "open done: LOST refused, the compositor's word is REFUSED");
+	e.flags = 0;
+	e.status = 1;
+	tally_check(bus_msg_validate_open_done(&e) == -1,
+	    "open done: a status refused");
+	e.status = 0;
+	e.flags = BUS_SPAWN_REFUSED | BUS_OPEN_NO_VIEWER;
+	tally_check(bus_msg_validate_open_done(&e) == 0,
+	    "open done: refused, no viewer");
+	e.flags = BUS_OPEN_NO_VIEWER;
+	tally_check(bus_msg_validate_open_done(&e) == -1,
+	    "open done: no viewer and not refused refused");
+	e.flags = 0;
+	e.id = 0;
+	tally_check(bus_msg_validate_open_done(&e) == -1,
+	    "open done: id 0 refused");
+	tally_check(bus_msg_validate_open_done(NULL) == -1, "open done: NULL");
+
+	tally_check(bus_msg_direction(BUS_MSG_OPEN) ==
+	    BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_OPEN_DATA) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_FILE_TAKEN) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_OPEN_TAKEN) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_OPEN_DONE) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_FILE_IN) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_OPEN_HERE) == BUS_DIR_TO_SESSION &&
+	    bus_msg_direction(BUS_MSG_FILE_FAILED) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_OPEN_OWN) == BUS_DIR_TO_COMPOSITOR,
+	    "open: each message's direction");
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_FILE_IN), "FILE_IN") ==
+	    0 && bus_msg_payload_len(BUS_MSG_OPEN, NULL) == sizeof(o),
+	    "open: FILE_IN by name, OPEN's size");
+}
+
+/*
  * The control socket's messages: a session's row, a spawn and its
  * words, the quoting into a session's command, a request's end;
  * each bound refused, and none of them a bus message.
@@ -2808,7 +2915,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(526);
+	tally_plan(552);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2844,6 +2951,7 @@ main(void)
 	test_scene_bounds();
 	test_buf_bounds();
 	test_spawn_job();
+	test_open();
 	test_ctl_records();
 
 	return (tally_done());

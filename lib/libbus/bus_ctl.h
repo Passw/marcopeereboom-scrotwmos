@@ -39,6 +39,8 @@
  * not an absolute path, or the path does not fit a sockaddr_un.
  */
 int	bus_ctl_path(char *buf, size_t len);
+/* The same for a socket of another name there (scrotwmd's open). */
+int	bus_ctl_path_of(const char *name, char *buf, size_t len);
 
 /*
  * Listen on path, nonblocking and close-on-exec, mode 0600: a socket
