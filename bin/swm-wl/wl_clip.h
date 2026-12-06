@@ -28,6 +28,7 @@
 #define _WL_CLIP_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 
 struct wl_display;
 struct wlr_seat;
@@ -36,5 +37,14 @@ struct wlr_seat;
 void	wl_clip_init(struct wl_display *, struct wlr_seat *,
 	    bool (*refuse)(void), const int *sync);
 void	wl_clip_fini(void);
+/*
+ * The seat's CLIPBOARD as text, into fd, which is the source's from here
+ * on: 0, or -1 when it holds no text (fd closed).
+ */
+int	wl_clip_text_out(int fd);
+/* buf (len, the caller's no more) the CLIPBOARD, wiped when let go. */
+void	wl_clip_text_in(char *buf, size_t len);
+/* buf (len), which may be a password, wiped and freed; NULL nothing. */
+void	wl_clip_wipe(void *buf, size_t len);
 
 #endif /* _WL_CLIP_H_ */

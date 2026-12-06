@@ -150,8 +150,8 @@ clip_text_mime(struct wl_array *types)
  * A selection's text may be a password: every copy is wiped before it
  * is freed.
  */
-static void
-wipe_free(void *p, size_t len)
+void
+wl_clip_wipe(void *p, size_t len)
 {
 	if (p == NULL)
 		return;
@@ -185,7 +185,7 @@ writer_end(struct clip_writer *w)
 	if (w->timer != NULL)
 		wl_event_source_remove(w->timer);
 	close(w->fd);
-	wipe_free(w->buf, w->len);
+	wl_clip_wipe(w->buf, w->len);
 	free(w);
 	clip_writers--;
 }
@@ -285,7 +285,7 @@ data_copy_destroy(struct wlr_data_source *source)
 {
 	struct clip_data_copy	*c = wl_container_of(source, c, base);
 
-	wipe_free(c->copy.buf, c->copy.len);
+	wl_clip_wipe(c->copy.buf, c->copy.len);
 	free(c);
 }
 
@@ -314,7 +314,7 @@ prim_copy_destroy(struct wlr_primary_selection_source *source)
 {
 	struct clip_prim_copy	*c = wl_container_of(source, c, base);
 
-	wipe_free(c->copy.buf, c->copy.len);
+	wl_clip_wipe(c->copy.buf, c->copy.len);
 	free(c);
 }
 
@@ -333,7 +333,7 @@ clip_publish(enum clip_which to, char *buf, size_t len)
 	syncing_selection = true;
 	if (to == CLIP_CLIPBOARD) {
 		if ((d = calloc(1, sizeof(*d))) == NULL) {
-			wipe_free(buf, len);
+			wl_clip_wipe(buf, len);
 			goto out;
 		}
 		wlr_data_source_init(&d->base, &data_copy_impl);
@@ -347,7 +347,7 @@ clip_publish(enum clip_which to, char *buf, size_t len)
 		    wl_display_next_serial(clip_dpy));
 	} else {
 		if ((p = calloc(1, sizeof(*p))) == NULL) {
-			wipe_free(buf, len);
+			wl_clip_wipe(buf, len);
 			goto out;
 		}
 		wlr_primary_selection_source_init(&p->base, &prim_copy_impl);
@@ -362,6 +362,26 @@ clip_publish(enum clip_which to, char *buf, size_t len)
 	}
 out:
 	syncing_selection = false;
+}
+
+int
+wl_clip_text_out(int fd)
+{
+	struct wlr_data_source	*ds = clip_seat->selection_source;
+	const char		*mime;
+
+	if (ds == NULL || (mime = clip_text_mime(&ds->mime_types)) == NULL) {
+		close(fd);
+		return (-1);
+	}
+	wlr_data_source_send(ds, mime, fd);
+	return (0);
+}
+
+void
+wl_clip_text_in(char *buf, size_t len)
+{
+	clip_publish(CLIP_CLIPBOARD, buf, len);
 }
 
 /* --- Reading the one that changed: one read at a time. ----------------- */
@@ -383,7 +403,7 @@ read_end(void)
 		wl_event_source_remove(rd.timer);
 	if (rd.fd >= 0)
 		close(rd.fd);
-	wipe_free(rd.buf, rd.cap);
+	wl_clip_wipe(rd.buf, rd.cap);
 	rd.to = CLIP_NONE;
 	rd.fd = -1;
 	rd.buf = NULL;
@@ -408,7 +428,7 @@ read_ready(int fd, uint32_t mask, void *data)
 		}
 		if (rd.buf != NULL)
 			memcpy(nb, rd.buf, rd.len);
-		wipe_free(rd.buf, rd.cap);
+		wl_clip_wipe(rd.buf, rd.cap);
 		rd.buf = nb;
 		rd.cap += 65536;
 	}

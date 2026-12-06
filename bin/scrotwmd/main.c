@@ -55,6 +55,7 @@
 #include "lib/libsession/seccomp_app.h"
 #include "lib/libsession/stop_order.h"
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -343,6 +344,18 @@ struct spawn_track {
 	uint8_t			*in;		/* at most BUS_SPAWN_WINDOW */
 	size_t			 in_len;
 	int			 in_end;	/* SPAWN_IN n 0 came */
+
+	/*
+	 * A job of its own (SPAWN_OWN): what it is, 0 none.  FILE_IN's
+	 * directory and name, its stdin's file name.partial till its end;
+	 * CLIP_IN's text, gathered; bad, a write that failed.
+	 */
+	uint64_t		 own;
+	int			 own_dfd;
+	char			 own_name[BUS_OWN_NAME_MAX];
+	uint8_t			*clip;
+	size_t			 clip_len;
+	int			 own_bad;
 };
 
 /* Each slot its own allocation: a source's data stays its slot's. */
@@ -1962,6 +1975,23 @@ spawn_track_find(pid_t pid)
 	return (NULL);
 }
 
+/*
+ * A new slot, its job id (0 none), nothing open: the one place a slot
+ * is made.  Not in the table yet.  NULL, no memory.
+ */
+static struct spawn_track *
+spawn_track_new(uint64_t id)
+{
+	struct spawn_track	*st;
+
+	if ((st = calloc(1, sizeof(*st))) == NULL)
+		return (NULL);
+	st->id = id;
+	st->fd = st->err_fd = st->in_fd = st->own_dfd = -1;
+	st->credit = BUS_SPAWN_WINDOW;
+	return (st);
+}
+
 /* A job's slot by its id; NULL, none. */
 static struct spawn_track *
 spawn_job_find(uint64_t id)
@@ -2078,6 +2108,9 @@ spawn_track_remove(struct spawn_track *st)
 		close(st->err_fd);
 	(void)spawn_job_in_close(st);
 	free(st->words);
+	wl_clip_wipe(st->clip, st->clip_len);
+	if (st->own_dfd >= 0)
+		close(st->own_dfd);
 
 	/* The last slot into this one's place. */
 	for (i = 0; i < spawn_count && spawn_table[i] != st; i++)
@@ -2235,6 +2268,10 @@ static int	spawn_job_output(int, uint32_t, void *);
 static int	spawn_job_resume(void *);
 static void	spawn_job_pause(struct spawn_track *);
 static int	spawn_job_in_ready(int, uint32_t, void *);
+static void	own_end(struct spawn_track *, int);
+static void	own_file_end(struct spawn_track *);
+static void	own_clip_in(struct spawn_track *,
+		    const struct bus_spawn_data *);
 
 /*
  * The job's pipes watched, or not.  Off, their sources are gone, not
@@ -2252,6 +2289,12 @@ spawn_job_watch(struct spawn_track *st, int on)
 
 	if (st->credit == 0)
 		on = 0;
+	/* A file, which no loop polls: read at each pass of the timer. */
+	if (st->own == BUS_OWN_FILE_OUT) {
+		if (on && st->fd >= 0)
+			spawn_job_pause(st);
+		return;
+	}
 	for (i = 0; i < 2; i++) {
 		if ((!on || fd[i] < 0) && *src[i] != NULL) {
 			wl_event_source_remove(*src[i]);
@@ -2287,14 +2330,30 @@ spawn_job_pause(struct spawn_track *st)
 static int
 spawn_job_resume(void *data)
 {
-	int	i;
+	struct spawn_track	*st;
+	int			 i;
 
 	(void)data;
-	for (i = 0; i < spawn_count; i++)
-		if (spawn_table[i]->paused) {
-			spawn_table[i]->paused = 0;
-			spawn_job_watch(spawn_table[i], 1);
+	for (i = 0; i < spawn_count; i++) {
+		if (!(st = spawn_table[i])->paused)
+			continue;
+		st->paused = 0;
+		if (st->own != BUS_OWN_FILE_OUT) {
+			spawn_job_watch(st, 1);
+			continue;
 		}
+		/*
+		 * A file's next chunks, as far as credit and room go; at its
+		 * end it is gone, its place another's, which is seen next.
+		 */
+		spawn_job_output(st->fd, WL_EVENT_READABLE, st);
+		if (i >= spawn_count || spawn_table[i] != st) {
+			i--;
+			continue;
+		}
+		if (!st->paused)
+			spawn_job_watch(st, 1);
+	}
 	return (0);
 }
 
@@ -2354,6 +2413,9 @@ spawn_job_output(int fd, uint32_t mask, void *data)
 		n = read(fd, msg.u.spawn_out.data, want);
 		if (n < 0 && (errno == EAGAIN || errno == EINTR))
 			return (0);
+		/* A job of its own that could not read failed, not ended. */
+		if (n < 0 && st->own != 0)
+			st->status = 1 << 8;
 		if (n <= 0)
 			break;
 		msg.hdr.type = BUS_MSG_SPAWN_OUT;
@@ -2365,6 +2427,8 @@ spawn_job_output(int fd, uint32_t mask, void *data)
 		if (bus_conn_send(&bus, &msg) != 0) {
 			wlr_log(WLR_ERROR, "spawn: job %llu: SPAWN_OUT not "
 			    "sent", (unsigned long long)st->id);
+			if (st->own != 0)
+				st->status = 1 << 8;
 			break;
 		}
 		st->credit -= (uint64_t)n;
@@ -2402,6 +2466,7 @@ spawn_job_in_write(struct spawn_track *st)
 			return;
 		}
 		if (n <= 0) {
+			st->own_bad = 1;
 			took += spawn_job_in_close(st);
 			break;
 		}
@@ -2416,6 +2481,8 @@ spawn_job_in_write(struct spawn_track *st)
 	if (st->in_end && st->in_fd >= 0)
 		(void)spawn_job_in_close(st);
 	spawn_job_taken(st->id, took);
+	if (st->own == BUS_OWN_FILE_IN && st->in_fd < 0)
+		own_file_end(st);
 }
 
 static int
@@ -2451,6 +2518,10 @@ bus_handle_spawn_in(struct bus_msg *msg)
 	}
 	if ((st = spawn_job_find(d->id)) == NULL || st->in_end)
 		return;
+	if (st->own == BUS_OWN_CLIP_IN) {
+		own_clip_in(st, d);
+		return;
+	}
 	if (d->n == 0)
 		st->in_end = 1;
 	else if (st->words == NULL && st->in_fd < 0) {
@@ -3194,6 +3265,10 @@ bus_handle_spawn_stop(struct bus_msg *msg)
 		return;
 	wlr_log(WLR_INFO, "spawn: job %llu stopped",
 	    (unsigned long long)st->id);
+	if (st->own != 0) {
+		own_end(st, 1);
+		return;
+	}
 	if (st->words != NULL) {
 		spawn_job_exit(st->id, 0, BUS_SPAWN_REFUSED);
 		spawn_track_remove(st);
@@ -3611,7 +3686,7 @@ spawn_tracked(uint64_t ws, char *const argv[], const char *label, int spawn)
 		why = "stopping";
 	else if (spawn_count >= SPAWN_TRACK_MAX)
 		why = "the tracking table is full";
-	else if ((st = calloc(1, sizeof(*st))) == NULL)
+	else if ((st = spawn_track_new(0)) == NULL)
 		why = "no memory";
 	else if (pipe2(logpipe, O_NONBLOCK | O_CLOEXEC) != 0)
 		why = "no pipe";
@@ -3757,7 +3832,7 @@ bus_handle_spawn_job(struct bus_msg *msg)
 		why = "the tracking table is full";
 	else if (spawn_job_find(sj->id) != NULL)
 		why = "its id runs already";
-	else if ((st = calloc(1, sizeof(*st))) == NULL ||
+	else if ((st = spawn_track_new(sj->id)) == NULL ||
 	    (st->words = malloc(sj->len)) == NULL) {
 		free(st);
 		why = "no memory";
@@ -3768,11 +3843,8 @@ bus_handle_spawn_job(struct bus_msg *msg)
 		spawn_job_exit(sj->id, 0, BUS_SPAWN_REFUSED);
 		return;
 	}
-	st->id = sj->id;
 	st->argc = sj->argc;
 	st->words_want = sj->len;
-	st->credit = BUS_SPAWN_WINDOW;
-	st->fd = st->err_fd = st->in_fd = -1;
 	spawn_table[spawn_count++] = st;
 }
 
@@ -3798,6 +3870,228 @@ bus_handle_spawn_arg(struct bus_msg *msg)
 	st->words_len += d->n;
 	if (st->words_len == st->words_want)
 		spawn_job_run(st);
+}
+
+/* --- a job of its own (bus_msg.h SPAWN_OWN) ----------------------------- */
+
+/*
+ * The real keyboard's save and copy out of a disposable into its owner
+ * (scrotwmos.conf(5), save_out, copy_out).  The disposable's job sends
+ * the newest file in BUS_OPEN_DIR, read here as the job's credit and the
+ * bus allow, or the CLIPBOARD's text, as its stdout.  The owner's job
+ * takes the bytes as its stdin: to name.partial in BUS_OWN_DIR, named
+ * once whole and never over a file, or the CLIPBOARD (wl_clip.h, which
+ * serves and wipes it as any copy).  Each is a job's, so the compositor's
+ * window paces it and SPAWN_STOP ends it.  None has a stderr.
+ */
+
+/* The job over: status 0 done, 1 not; a FILE_IN's partial removed. */
+static void
+own_end(struct spawn_track *st, int bad)
+{
+	char	part[BUS_OWN_NAME_MAX + sizeof(".partial")];
+
+	if (st->own == BUS_OWN_FILE_IN && st->own_dfd >= 0 && bad &&
+	    st->own_name[0] != '\0') {
+		(void)snprintf(part, sizeof(part), "%s.partial", st->own_name);
+		(void)unlinkat(st->own_dfd, part, 0);
+	}
+	wlr_log(bad ? WLR_ERROR : WLR_INFO, "spawn: own job %llu %s",
+	    (unsigned long long)st->id, bad ? "failed" : "done");
+	spawn_job_exit(st->id, bad ? 1 << 8 : 0, 0);
+	spawn_track_remove(st);
+}
+
+/* FILE_IN's stdin all written, or closed: named, or removed. */
+static void
+own_file_end(struct spawn_track *st)
+{
+	char	part[BUS_OWN_NAME_MAX + sizeof(".partial")];
+	int	bad = st->own_bad || !st->in_end;
+
+	(void)snprintf(part, sizeof(part), "%s.partial", st->own_name);
+	if (!bad && renameat2(st->own_dfd, part, st->own_dfd, st->own_name,
+	    RENAME_NOREPLACE) != 0) {
+		wlr_log(WLR_ERROR, "spawn: own job %llu: %s: %s",
+		    (unsigned long long)st->id, st->own_name, strerror(errno));
+		bad = 1;
+	}
+	own_end(st, bad);
+}
+
+/*
+ * CLIP_IN's stdin: gathered, taken; at its end, the CLIPBOARD.  Grown by
+ * a copy, the old wiped: it may be a password.
+ */
+static void
+own_clip_in(struct spawn_track *st, const struct bus_spawn_data *d)
+{
+	uint8_t	*clip;
+
+	if (d->n > 0) {
+		if (st->clip_len + d->n > BUS_OWN_CLIP_MAX ||
+		    (clip = malloc(st->clip_len + d->n)) == NULL) {
+			own_end(st, 1);
+			return;
+		}
+		if (st->clip != NULL)
+			memcpy(clip, st->clip, st->clip_len);
+		memcpy(clip + st->clip_len, d->data, d->n);
+		wl_clip_wipe(st->clip, st->clip_len);
+		st->clip = clip;
+		st->clip_len += d->n;
+		spawn_job_taken(st->id, d->n);
+		return;
+	}
+	if (st->clip_len == 0) {
+		own_end(st, 1);
+		return;
+	}
+	wl_clip_text_in((char *)st->clip, st->clip_len);
+	st->clip = NULL;
+	st->clip_len = 0;
+	own_end(st, 0);
+}
+
+/*
+ * The newest regular file in BUS_OPEN_DIR, open to read: each opened
+ * first, no link followed and never waiting on a fifo, then known by its
+ * descriptor; -1 none.
+ */
+static int
+own_newest(void)
+{
+	struct dirent	*e;
+	struct stat	 sb;
+	struct timespec	 best = { 0, 0 };
+	DIR		*d;
+	int		 dfd, fd, keep = -1;
+
+	if ((dfd = open(BUS_OPEN_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	if ((d = fdopendir(dfd)) == NULL) {
+		close(dfd);
+		return (-1);
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.' || (fd = openat(dirfd(d), e->d_name,
+		    O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)) < 0)
+			continue;
+		if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || (keep >= 0 &&
+		    (sb.st_mtim.tv_sec < best.tv_sec ||
+		    (sb.st_mtim.tv_sec == best.tv_sec &&
+		    sb.st_mtim.tv_nsec <= best.tv_nsec)))) {
+			close(fd);
+			continue;
+		}
+		if (keep >= 0)
+			close(keep);
+		keep = fd;
+		best = sb.st_mtim;
+	}
+	closedir(d);
+	return (keep);
+}
+
+/* FILE_IN: name.partial made new in BUS_OWN_DIR, its stdin; 0 or -1. */
+static int
+own_file_in(struct spawn_track *st, const char *name)
+{
+	const char	*home = getenv("HOME");
+	char		 part[BUS_OWN_NAME_MAX + sizeof(".partial")];
+	struct stat	 sb;
+	int		 hfd, fd;
+
+	if (home == NULL || home[0] != '/' ||
+	    (hfd = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	if (mkdirat(hfd, BUS_OWN_DIR, 0700) != 0 && errno != EEXIST) {
+		close(hfd);
+		return (-1);
+	}
+	st->own_dfd = openat(hfd, BUS_OWN_DIR, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC);
+	close(hfd);
+	if (st->own_dfd < 0 || fstatat(st->own_dfd, name, &sb,
+	    AT_SYMLINK_NOFOLLOW) == 0)
+		return (-1);
+	(void)snprintf(part, sizeof(part), "%s.partial", name);
+	if ((fd = openat(st->own_dfd, part, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	/* Made here: only now is a partial of this name ours to remove. */
+	(void)strlcpy(st->own_name, name, sizeof(st->own_name));
+	st->in_fd = fd;
+	return (0);
+}
+
+/*
+ * SPAWN_OWN: job id, the session's own.  Refused as SPAWN_JOB refuses;
+ * one with nothing to do (no file, no text) or that cannot start ends
+ * with status 1.
+ */
+static void
+bus_handle_spawn_own(struct bus_msg *msg)
+{
+	const struct bus_spawn_own	*o = &msg->u.spawn_own;
+	struct spawn_track		*st;
+	const char			*why = NULL;
+	int				 p[2], rv = 0;
+
+	if (bus_msg_validate_spawn_own(o) != 0) {
+		wlr_log(WLR_ERROR, "SPAWN_OWN: invalid payload");
+		if (o->id != 0)
+			spawn_job_exit(o->id, 0, BUS_SPAWN_REFUSED);
+		return;
+	}
+	if (stopping)
+		why = "stopping";
+	else if (spawn_count >= SPAWN_TRACK_MAX)
+		why = "the tracking table is full";
+	else if (spawn_job_find(o->id) != NULL)
+		why = "its id runs already";
+	else if ((st = spawn_track_new(o->id)) == NULL)
+		why = "no memory";
+	if (why != NULL) {
+		wlr_log(WLR_ERROR, "spawn: own job %llu refused: %s",
+		    (unsigned long long)o->id, why);
+		spawn_job_exit(o->id, 0, BUS_SPAWN_REFUSED);
+		return;
+	}
+	spawn_table[spawn_count++] = st;
+	st->own = o->what;
+	st->reaped = 1;		/* no program */
+	switch (o->what) {
+	case BUS_OWN_FILE_OUT:
+		(void)strlcpy(st->cmd, "save out", sizeof(st->cmd));
+		rv = (st->fd = own_newest()) < 0 ? -1 : 0;
+		break;
+	case BUS_OWN_CLIP_OUT:
+		(void)strlcpy(st->cmd, "copy out", sizeof(st->cmd));
+		if (pipe2(p, O_NONBLOCK | O_CLOEXEC) != 0)
+			rv = -1;
+		else if (wl_clip_text_out(p[1]) != 0) {
+			close(p[0]);
+			rv = -1;
+		} else
+			st->fd = p[0];
+		break;
+	case BUS_OWN_FILE_IN:
+		(void)strlcpy(st->cmd, "save in", sizeof(st->cmd));
+		rv = own_file_in(st, o->name);
+		break;
+	case BUS_OWN_CLIP_IN:
+		(void)strlcpy(st->cmd, "copy in", sizeof(st->cmd));
+		break;
+	}
+	if (rv != 0) {
+		own_end(st, 1);
+		return;
+	}
+	wlr_log(WLR_INFO, "spawn: own job %llu: %s",
+	    (unsigned long long)st->id, st->cmd);
+	spawn_job_watch(st, 1);
 }
 
 static void
@@ -3949,6 +4243,9 @@ bus_handle_msg(struct bus_msg *msg)
 		break;
 	case BUS_MSG_SPAWN_ARG:
 		bus_handle_spawn_arg(msg);
+		break;
+	case BUS_MSG_SPAWN_OWN:
+		bus_handle_spawn_own(msg);
 		break;
 	case BUS_MSG_SPAWN_IN:
 		bus_handle_spawn_in(msg);
