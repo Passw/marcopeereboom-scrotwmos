@@ -70,7 +70,7 @@
  *                      --sleep-wake N | --powerdown |
  *                      --powershot F | --plug | --unplug | --cut |
  *                      --cable-out | --cable-in | --usb-plug | --usb-move |
- *                      --usb-net]...
+ *                      --usb-net | --usb-net-out]...
  *
  * --rtc BASE: the guest's clock starts at BASE (qemu's -rtc base=, UTC,
  * "2026-10-24T20:00:00"): the CMOS clock set there, and no kvmclock, whose
@@ -114,7 +114,8 @@
  * which reaches that mouse once its guest's driver reads it (qemu
  * activates a USB pointer at its first poll).  --usb-net: a USB network
  * adapter (qemu's usb-net, CDC) put there, on a user network of its own
- * with its own DHCP, apart from --net's.
+ * with its own DHCP, apart from --net's; --usb-net-out: that adapter
+ * pulled (QMP device_del).
  *
  * --cable-out, --cable-in: the --net NIC's link down or up (QMP set_link
  * on its netdev), as a cable pulled from it or put back.
@@ -307,7 +308,7 @@ send_reply(int fd, const char *reply)
 enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_TYPE_FILE, STEP_MOVE,
     STEP_DUMP, STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP, STEP_PLUG,
     STEP_UNPLUG, STEP_CUT, STEP_LINK, STEP_SLOW, STEP_USB, STEP_USB_MOVE,
-    STEP_USB_NET };
+    STEP_USB_NET, STEP_USB_NET_OUT };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -1048,6 +1049,15 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		    sizeof("\nqemu_console: a USB network adapter plugged\n") -
 		    1);
 		break;
+	case STEP_USB_NET_OUT:
+		if (qmp_command(qmpsock, "{\"execute\":\"device_del\","
+		    "\"arguments\":{\"id\":\"hotnet\"}}\n", "device_del",
+		    NULL, 0) != 0)
+			fprintf(stderr, "qemu_console: --usb-net-out failed\n");
+		log_append("\nqemu_console: the USB network adapter pulled\n",
+		    sizeof("\nqemu_console: the USB network adapter pulled\n") -
+		    1);
+		break;
 	case STEP_SLOW:
 		if (qmp_command(qmpsock, "{\"execute\":"
 		    "\"block_set_io_throttle\",\"arguments\":{\"device\":"
@@ -1107,7 +1117,8 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	 */
 	if (s->kind == STEP_SLOW || s->kind == STEP_PLUG ||
 	    s->kind == STEP_UNPLUG || s->kind == STEP_USB ||
-	    s->kind == STEP_USB_MOVE || s->kind == STEP_USB_NET)
+	    s->kind == STEP_USB_MOVE || s->kind == STEP_USB_NET ||
+	    s->kind == STEP_USB_NET_OUT)
 		return (0);
 	if (s->kind == STEP_UNTIL) {
 		from = s->next ? loglen : 0;
@@ -1359,6 +1370,7 @@ main(int argc, char **argv)
 		    strcmp(argv[i], "--usb-plug") == 0 ||
 		    strcmp(argv[i], "--usb-move") == 0 ||
 		    strcmp(argv[i], "--usb-net") == 0 ||
+		    strcmp(argv[i], "--usb-net-out") == 0 ||
 		    strcmp(argv[i], "--place-slow") == 0) {
 			if (nsteps >= MAX_STEPS)
 				errx(2, "too many steps (max %d)", MAX_STEPS);
@@ -1368,7 +1380,8 @@ main(int argc, char **argv)
 			    STEP_CUT : strcmp(argv[i], "--usb-plug") == 0 ?
 			    STEP_USB : strcmp(argv[i], "--usb-move") == 0 ?
 			    STEP_USB_MOVE : strcmp(argv[i], "--usb-net") == 0 ?
-			    STEP_USB_NET : STEP_SLOW;
+			    STEP_USB_NET : strcmp(argv[i], "--usb-net-out") ==
+			    0 ? STEP_USB_NET_OUT : STEP_SLOW;
 			steps[nsteps++].arg = NULL;
 		}
 		else if (strcmp(argv[i], "--cable-out") == 0 ||
@@ -1505,9 +1518,10 @@ main(int argc, char **argv)
 			    "--place");
 		else if ((steps[i].kind == STEP_USB ||
 		    steps[i].kind == STEP_USB_MOVE ||
-		    steps[i].kind == STEP_USB_NET) && !usb_hcd)
-			errx(2, "--usb-plug, --usb-move and --usb-net need "
-			    "--usb-hcd");
+		    steps[i].kind == STEP_USB_NET ||
+		    steps[i].kind == STEP_USB_NET_OUT) && !usb_hcd)
+			errx(2, "--usb-plug, --usb-move, --usb-net and "
+			    "--usb-net-out need --usb-hcd");
 	if (awbits != NULL && !viommu)
 		errx(2, "--aw-bits needs --viommu");
 	if (place_out && place == NULL)

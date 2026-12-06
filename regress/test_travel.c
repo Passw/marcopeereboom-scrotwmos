@@ -101,7 +101,8 @@
  *             the monitor's gate open, the lease still on the
  *             PCI NIC; F5's v: dev.vm's link first, the lease on it; v
  *             again: on the NIC; the NIC's cable out, the lease on
- *             dev.vm's link
+ *             dev.vm's link; the adapter pulled, the gate shut; the
+ *             cable in, the lease on the NIC
  *   hotdisk   boot 33, a blank USB disk plugged past the boot's window:
  *             F6 (MOD+F6), the disk, a (no how: it cannot be more space),
  *             the password: "made a hot-plug disk"; g, 1: "given to vm1,
@@ -256,6 +257,9 @@
  */
 #define DEVNET_FIRST	"dev.vm's link first"
 #define DEVNET_BACK	"net: uplink: wired (eth1)"
+/* The adapter pulled: no device let in, the gate shut. */
+#define DEVNET_OFF	"dev.vm: its uplink off the switch: not the one " \
+			    "device let in"
 /*
  * Down presses on F9's table to 00:1d.0 on the proof machine: its three
  * ROM records, then the NVMe, the stick's xHCI and the GPU before it.
@@ -1695,8 +1699,11 @@ devvm_why(char *why, size_t len)
  * takes dev.vm's link, the gate adds the port, the uplink stays on the
  * PCI NIC.  F5 (MOD+F5), v: dev.vm's link first, the lease on it; v
  * again: last, the uplink on the NIC.  The NIC's cable out: the lease on
- * dev.vm's link.  F9's and F5's screens kept: devnet-f9*.ppm,
- * devnet-f5.ppm.
+ * dev.vm's link.  The adapter pulled: the gate shuts, its port off the
+ * switch; the NIC's cable in: the lease on the NIC.  F9's and F5's
+ * screens kept: devnet-f9*.ppm, devnet-f5.ppm.
+ * XXX dev.vm ending while its port is on the switch: the box's kernel
+ * has no PCIe hot-plug, so qemu cannot take its xHCI away.
  */
 static void
 devnet_boot(void)
@@ -1786,13 +1793,21 @@ devnet_boot(void)
 	av[n++] = "--cable-out";
 	av[n++] = "--until-next";
 	av[n++] = DEVNET_LEASE;
+	av[n++] = "--usb-net-out";
+	av[n++] = "--until";
+	av[n++] = DEVNET_OFF;
+	av[n++] = "--cable-in";
+	av[n++] = "--until-next";
+	av[n++] = DEVNET_NIC;
 	av[n++] = "--powerdown";
 	av[n] = NULL;
 	boot(DEVNET_BOOT, WORLD, pass1, "session ab: launched", 0, av,
 	    (const char *[]){ "dev.vm: started", DEVNET_ADAPTER, DEVNET_AUTH,
 	    DEVNET_REDIRECT, DEVNET_CONSENT, DEVNET_GATE, DEVNET_NIC,
 	    "net: dev.vm: its link up", DEVNET_FIRST, DEVNET_BACK,
-	    "qemu_console: the cable out", DEVNET_LEASE, NULL },
+	    "qemu_console: the cable out", DEVNET_LEASE,
+	    "qemu_console: the USB network adapter pulled", DEVNET_OFF,
+	    "qemu_console: the cable in", NULL },
 	    (const char *[]){ "MAC refused", "a link refused",
 	    "dev.vm: no uplink port", "uplink: refused",
 	    "sent what is not dev.vm's", NULL });
@@ -3455,7 +3470,8 @@ devvm_leg:
 	    "adapter in dev.vm let in by F7 as one, its frames to its port; "
 	    "F9's consent under the password; the gate open; F5's v puts its "
 	    "link first and last, the lease follows; the PCI NIC's cable out, "
-	    "and the net VM's lease on dev.vm's link%s%s",
+	    "and the net VM's lease on dev.vm's link; the adapter pulled, "
+	    "the gate shut, the cable in, the lease on the NIC%s%s",
 	    boot_why(DEVNET_BOOT)[0] != '\0' ? ": " : "",
 	    boot_why(DEVNET_BOOT));
 
