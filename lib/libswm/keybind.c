@@ -57,6 +57,10 @@ struct swm_action	actions[FN_INVALID + 2] = {  /* +1 sentinel, +1 FN_INVALID */
 	    "Send a middle mouse button click." },
 	[FN_CENTER_LAYOUT]	= { "center_layout",	0, {.id = SWM_ARG_ID_CENTERLAYOUT},
 	    "Center the master area, or stop centering it." },
+	[FN_CTL_CLIENTS]	= { "ctl_clients",	0, {0},
+	    "List scrotwmctl's clients: approve, refuse or revoke one." },
+	[FN_CTL_REVOKE]		= { "ctl_revoke",	0, {0},
+	    "Revoke every scrotwmctl client's approval; stop its jobs." },
 	[FN_CYCLE_LAYOUT]	= { "cycle_layout",	0, {.id = SWM_ARG_ID_CYCLE_LAYOUT},
 	    "Switch to the next layout." },
 	[FN_DISPOSABLE]		= { "disposable",	0, {0},
@@ -294,6 +298,8 @@ binding_action_is_structural(enum swm_actionid action)
 	case FN_OPEN_HERE:
 	case FN_SAVE_OUT:
 	case FN_COPY_OUT:
+	case FN_CTL_CLIENTS:
+	case FN_CTL_REVOKE:
 	case FN_POWEROFF:
 	case FN_QUIT:
 	case FN_RESTART:
@@ -815,6 +821,8 @@ setup_keybindings(void)
 	BINDKEY(MODSHIFT,	SWM_XK_o,		FN_OPEN_HERE);
 	BINDKEY(MODSHIFT,	SWM_XK_g,		FN_SAVE_OUT);
 	BINDKEY(MODSHIFT,	SWM_XK_c,		FN_COPY_OUT);
+	BINDKEY(MODSHIFT,	SWM_XK_u,		FN_CTL_CLIENTS);
+	BINDKEY(MODSHIFT,	SWM_XK_f,		FN_CTL_REVOKE);
 	BINDKEYSPAWN(MOD,	SWM_XK_s,		"screenshot_all");
 	BINDKEYSPAWN(MODSHIFT,	SWM_XK_s,		"screenshot_wind");
 	BINDKEYSPAWN(MODSHIFT,	SWM_XK_Return,		"term");

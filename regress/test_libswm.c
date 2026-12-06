@@ -167,6 +167,25 @@ TEST(swm_init_installs_default_keybindings)
 }
 
 /*
+ * scrotwmctl's clients and their revocation have keys of their own, the
+ * compositor's: a session never has them.
+ */
+TEST(ctl_keys_bound)
+{
+	struct swm_ctx		*c;
+	struct swm_binding	*bp;
+
+	c = swm_init();
+	bp = binding_lookup(SWM_MOD_1 | SWM_MOD_SHIFT, KEYBIND, SWM_XK_u);
+	ASSERT(bp != NULL && bp->action == FN_CTL_CLIENTS);
+	bp = binding_lookup(SWM_MOD_1 | SWM_MOD_SHIFT, KEYBIND, SWM_XK_f);
+	ASSERT(bp != NULL && bp->action == FN_CTL_REVOKE);
+	ASSERT(binding_action_is_structural(FN_CTL_CLIENTS) == 1);
+	ASSERT(binding_action_is_structural(FN_CTL_REVOKE) == 1);
+	swm_shutdown(c);
+}
+
+/*
  * Every action has its line: F1's and scrotwmos.conf(5)'s, at most
  * SWM_ACTION_DESC_MAX, a sentence ending in a full stop, no "--".
  */
@@ -3557,6 +3576,7 @@ main(void)
 	printf("swm_init / swm_shutdown:\n");
 	run_swm_init_returns_context();
 	run_swm_init_installs_default_keybindings();
+	run_ctl_keys_bound();
 	run_every_action_has_its_line();
 	run_every_default_chord_parses_back();
 	run_swm_init_installs_default_quirks();
