@@ -1185,6 +1185,10 @@ For an NVIDIA GPU, yes installs the
 .Li nvidia
 package set in the VM's root there and then: the root must not be in
 use.
+It asks the session's disposables as the install does, and makes the
+root of one the world does not have yet.
+A disposable is in no list of sessions, and is not changed or removed
+here.
 .Cm list
 shows each session's settings and images, and
 .Cm dump
@@ -1210,8 +1214,9 @@ It lists the sessions and asks which, or
 .Cm add .
 .Cm add
 asks the install's session questions (name, isolation, workspaces,
-network, package sets and packages, and the share), builds the root as the
-install does, a container's in
+network, package sets and packages, the share, and its disposables),
+builds the root as the install does, and a disk for a disposable the box
+does not have yet, a container's in
 .Pa /srv/<name> ,
 a VM's disk in
 .Pa /var/lib/scrotwmos/vm/<name>.img ,

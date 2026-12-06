@@ -105,6 +105,8 @@ struct install_world {
 	char	*share;		/* "yes" or "no" (default): its own session
 				   in its share, an A/B world's alone	*/
 	char	*gpu;		/* "none" (default) or "graphics": a VM's */
+	char	*disposables;	/* the shapes it starts, "viewer,browser";
+				   "none" (default)			*/
 };
 
 /* An A/B world's VM session beyond its own. */
@@ -121,6 +123,30 @@ struct install_session {
 	char	*share;		/* "yes" or "no" (default): in its
 				   world's share			*/
 	char	*gpu;		/* "none" (default) or "graphics": a VM's */
+	char	*disposables;	/* as a world's			*/
+};
+
+/*
+ * The disposables' shapes (design-disposable rule 2): each a VM of its
+ * own a session lists (session_disposable), its image filled once a
+ * world, or once a byol, when a session lists it.  Its packages, its
+ * own packages and its program are the owner's to pick (shape_*[name]);
+ * not given, the shape's (answer_shape_def).
+ */
+#define INSTALL_SHAPES		2
+struct install_shape {
+	char	*name;		/* the selector: a shape's name	*/
+	char	*packages;	/* its sets				*/
+	char	*apps;		/* its other packages			*/
+	char	*program;	/* what it runs, program[<name>]	*/
+};
+struct install_shape_def {
+	const char	*name;
+	const char	*packages;
+	const char	*apps;
+	const char	*program;
+	const char	*net;	/* its session_net: the owner's caps it */
+	const char	*gpu;	/* its session_gpu; NULL none	*/
 };
 
 /*
@@ -278,6 +304,8 @@ struct install_answer {
 	size_t			nnic_allow;
 	struct install_dev	rom_approve[INSTALL_DEVS_MAX];
 	size_t			nrom_approve;
+	struct install_shape	shape[INSTALL_SHAPES];
+	size_t			nshape;
 };
 
 /*
@@ -357,6 +385,7 @@ char	*ask_name(const char *prompt, const char *const *choices,
 struct plan_held {
 	int	kind;			/* PLAN_GPU_* */
 	char	name[48];		/* "dddd:bb:dd.f vvvv:dddd", "" none */
+	int	shared;			/* a display GPU, which VMs share */
 };
 /*
  * One world's questions, the install's (ask_world): its kind -- A/B,
@@ -371,9 +400,22 @@ int	plan_world(FILE *f, const char *repo, const struct plan_held *gpu);
  */
 int	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
 /*
+ * Session s's disposables, as the install asks them, into *list ("none"
+ * or a comma list), one that needs a GPU only when gpu (plan_gpu's)
+ * shares one; each listed that have[] has not, its package sets,
+ * packages and program asked into got[] by its place (answer_shape_def),
+ * have[] then set.  0, got freed by plan_shapes_free; -1 when a question
+ * gave nothing.
+ */
+int	plan_disposables(const char *s, const char *repo,
+	    const struct plan_held *gpu, char **list, int have[INSTALL_SHAPES],
+	    struct install_shape got[INSTALL_SHAPES]);
+void	plan_shapes_free(struct install_shape got[INSTALL_SHAPES]);
+/*
  * The box's second GPU under sysfs root sys: a display-class function
- * past the display GPU, NVIDIA's first.  An accelerator (class 0x12, an
- * NPU) is held too, but no VM is given one: never named.
+ * past the display GPU, NVIDIA's first; and whether it has a display
+ * GPU, which VMs share (native context or the gfx VM).  An accelerator
+ * (class 0x12, an NPU) is held too, but no VM is given one: never named.
  */
 void	plan_gpu(const char *sys, struct plan_held *h);
 /*
@@ -451,6 +493,22 @@ extern const char *const	answer_essentials[];
 #define WIZARD_MEDIA_MARK	"/etc/scrotwmos-media"
 /* Does the comma list sets name set?  1 or 0. */
 int	answer_has_set(const char *sets, const char *set);
+/*
+ * Is s a disposable's name (answer_shape_def), which no world or session
+ * takes, and a root may have?  1 or 0.
+ */
+int	answer_shape_named(const char *s);
+/* Shape i, NULL past the last. */
+const struct install_shape_def	*answer_shape_def(size_t i);
+/* The answer's shape of that name (its defaults filled); NULL none. */
+const struct install_shape	*answer_shape(const struct install_answer *ans,
+	    const char *name);
+/* Does world w, or one of its sessions, list shape?  1 or 0. */
+int	answer_world_shape(const struct install_answer *ans,
+	    const struct install_world *w, const char *shape);
+/* Does any session of the install, a world's or byol's, list it? */
+int	answer_shape_listed(const struct install_answer *ans,
+	    const char *shape);
 /* Has world w a share: a session of it, its own or one added, in it?  1/0. */
 int	answer_world_shares(const struct install_answer *ans,
 	    const struct install_world *w);
@@ -696,6 +754,8 @@ void	plan_byol_sessions(const struct install_answer *ans, size_t base,
 /* byol's share under target, made and filled by tool: appended to plan. */
 void	plan_byol_share(const char *target, const char *tool,
 	    struct plan *plan);
+/* byol's disk of VM session or shape name, into disk, cap bytes. */
+void	plan_byol_disk(const char *name, char *disk, size_t cap);
 /*
  * Where byol keeps session s (INSTALL_BYOL_DATA): into root, a container's
  * directory or a VM's disk, and home, a container's ("" for a VM), each

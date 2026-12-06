@@ -871,7 +871,7 @@ ask_world_name(const char *prompt, const char *def, int vm, char **namep)
  * when the question gave nothing (Ctrl-C, Ctrl-D).
  */
 static char *
-ask_sets(const char *def, const char *key)
+ask_sets(const char *def, const char *key, const char *whose)
 {
 	char		 p[ASK_PROMPT_MAX];
 	size_t		 i, n, off = 0;
@@ -880,8 +880,9 @@ ask_sets(const char *def, const char *key)
 	for (n = 0; answer_pkgset(n) != NULL; n++)
 		;
 	p[0] = '\0';
-	r = list_add(p, sizeof(p), &off, 0, 1, "", "Package sets? (comma "
-	    "list of ");
+	r = list_add(p, sizeof(p), &off, 0, 1, "", "Package sets%s%s? (comma "
+	    "list of ", whose != NULL ? " for the " : "", whose != NULL ?
+	    whose : "");
 	for (i = 0; i < n; i++)
 		r |= list_add(p, sizeof(p), &off, i, n, ", ", "%s",
 		    answer_pkgset(i));
@@ -895,28 +896,30 @@ static int	repo_has(const char *, const char *, const char *, char *,
 static void	repo_done(void);
 
 /*
- * The package sets and other packages of a world or a session, pdef the
- * sets' default.  The other packages one a line until an empty one, each
- * asked again until the list takes it (world_apps: a name, once, 32 at
- * most) and the repo has it (repo_has): never at the end.  A set's name
+ * The package sets and other packages of a world or a session (whose
+ * NULL), or of the disposable whose names, pdef the sets' default.  The
+ * other packages one a line until an empty one, each asked again until
+ * the list takes it (world_apps: a name, once, 32 at most) and the repo
+ * has it (repo_has): never at the end.  A set's name
  * is that set, added to the sets once (world_packages).  Caller frees.
  * 0; -1 when a question gave nothing (Ctrl-C, Ctrl-D), both NULL.
  */
 static int
-ask_pkgs(const char *pdef, const char *fetch, const char *query,
-    const char *repo, char **pk, char **apps)
+ask_pkgs(const char *pdef, const char *whose, const char *fetch,
+    const char *query, const char *repo, char **pk, char **apps)
 {
 	const char	*why;
-	char		*a, *next, *bad, arch[64];
+	char		*a, *next, *bad, arch[64], q[96];
 
 	*apps = NULL;
-	if ((*pk = ask_sets(pdef, "world_packages")) == NULL)
+	if ((*pk = ask_sets(pdef, "world_packages", whose)) == NULL)
 		return (-1);
 	if ((*apps = strdup("")) == NULL)
 		err(1, "strdup");
+	(void)snprintf(q, sizeof(q), "Package to add%s%s? (Enter when done)",
+	    whose != NULL ? " to the " : "", whose != NULL ? whose : "");
 	for (;;) {
-		if ((a = ask("Package to add? (Enter when done)", NULL)) ==
-		    NULL) {
+		if ((a = ask(q, NULL)) == NULL) {
 			free(*pk);
 			free(*apps);
 			*pk = *apps = NULL;
@@ -975,7 +978,8 @@ plan_gpu(const char *sys, struct plan_held *h)
 	int			 k;
 
 	memset(h, 0, sizeof(*h));
-	if (dev_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ)
+	if (dev_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ) {
+		h->shared = b.disp >= 0;
 		for (g = 0; g < b.ng && h->kind != PLAN_GPU_NVIDIA; g++) {
 			f = &b.fn[b.g[g].fi];
 			if ((int)b.g[g].fi == b.disp ||
@@ -990,6 +994,7 @@ plan_gpu(const char *sys, struct plan_held *h)
 				    f->device);
 			}
 		}
+	}
 	dev_box_free(&b);
 }
 
@@ -1013,6 +1018,130 @@ plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
 }
 
 /*
+ * Session s's disposables (the install's question) into *list, "none" or
+ * a comma list; a disposable that needs a GPU the VMs share (its
+ * session_gpu) offered only when the box has one (gpu).  Each listed that
+ * have[] has not: its package sets and packages asked as a session's are
+ * (ask_pkgs: each package in the repo) and its program, into got[] by its
+ * place, have[] then set.  0; -1 when a question gave nothing, *list NULL.
+ */
+static int
+ask_disposables(const char *s, const char *fetch, const char *query,
+    const char *repo, int gpu, char **list, int have[INSTALL_SHAPES],
+    struct install_shape got[INSTALL_SHAPES])
+{
+	const struct install_shape_def	*d;
+	struct install_shape		*g;
+	char				 q[ASK_PROMPT_MAX];
+	size_t				 i, k, n, off = 0;
+	int				 r, no;
+
+	/* Each one offered, then 'none': "(viewer, browser or 'none')". */
+	for (i = 0, n = 1; (d = answer_shape_def(i)) != NULL; i++)
+		n += gpu || d->gpu == NULL;
+	r = list_add(q, sizeof(q), &off, 0, 1, "", "Disposables for %s? (",
+	    s);
+	for (i = 0, k = 0; (d = answer_shape_def(i)) != NULL; i++)
+		if (gpu || d->gpu == NULL)
+			r |= list_add(q, sizeof(q), &off, k++, n, " or ",
+			    "%s", d->name);
+	r |= list_add(q, sizeof(q), &off, k, n, " or ", "'none'");
+	if ((r | list_add(q, sizeof(q), &off, 0, 1, "", ")")) != 0)
+		errx(1, "disposables: past prompt");
+	for (;;) {
+		if ((*list = ask_valid(q, "none", "world_disposables", 0)) ==
+		    NULL)
+			return (-1);
+		for (i = 0, no = 0; !gpu && (d = answer_shape_def(i)) != NULL;
+		    i++)
+			if (d->gpu != NULL && answer_has_set(*list, d->name) &&
+			    !no++)
+				say("'%s': no GPU here that VMs share.",
+				    d->name);
+		if (no == 0)
+			break;
+		free(*list);
+	}
+	for (i = 0; (d = answer_shape_def(i)) != NULL; i++) {
+		if (have[i] || !answer_has_set(*list, d->name))
+			continue;
+		g = &got[i];
+		if (ask_pkgs(d->packages, d->name, fetch, query, repo,
+		    &g->packages, &g->apps) != 0)
+			goto none;
+		(void)snprintf(q, sizeof(q), "Program the %s runs?", d->name);
+		if ((g->program = ask_valid(q, d->program, "shape_program",
+		    0)) == NULL || (g->name = strdup(d->name)) == NULL)
+			goto none;
+		have[i] = 1;
+	}
+	return (0);
+none:
+	free(*list);
+	*list = NULL;
+	plan_shapes_free(got);
+	return (-1);
+}
+
+void
+plan_shapes_free(struct install_shape got[INSTALL_SHAPES])
+{
+	size_t	i;
+
+	for (i = 0; i < INSTALL_SHAPES; i++) {
+		free(got[i].name);
+		free(got[i].packages);
+		free(got[i].apps);
+		free(got[i].program);
+		memset(&got[i], 0, sizeof(got[i]));
+	}
+}
+
+int
+plan_disposables(const char *s, const char *repo,
+    const struct plan_held *gpu, char **list, int have[INSTALL_SHAPES],
+    struct install_shape got[INSTALL_SHAPES])
+{
+	int	r;
+
+	r = ask_disposables(s, "xbps-fetch", "xbps-query", repo, gpu->shared,
+	    list, have, got);
+	repo_done();
+	return (r);
+}
+
+/*
+ * Session s's disposables written to f as key[s], and each one asked for
+ * it (asked[], the caller's: each once an install) as its shape keys.  0;
+ * -1 when a question gave nothing.
+ */
+static int
+plan_gen_disposables(FILE *f, const char *key, const char *s,
+    const char *fetch, const char *query, const char *repo,
+    int asked[INSTALL_SHAPES])
+{
+	struct install_shape	 got[INSTALL_SHAPES];
+	char			*list;
+	size_t			 i;
+
+	memset(got, 0, sizeof(got));
+	if (ask_disposables(s, fetch, query, repo, box_gpu.shared, &list,
+	    asked, got) != 0)
+		return (-1);
+	fprintf(f, "%s[%s]\t= %s\n", key, s, list);
+	for (i = 0; i < INSTALL_SHAPES; i++)
+		if (got[i].name != NULL)
+			fprintf(f, "shape_packages[%s]\t= %s\n"
+			    "shape_apps[%s]\t= %s\n"
+			    "shape_program[%s]\t= %s\n", got[i].name,
+			    got[i].packages, got[i].name, got[i].apps,
+			    got[i].name, got[i].program);
+	free(list);
+	plan_shapes_free(got);
+	return (0);
+}
+
+/*
  * The sessions beyond the default one, each a VM or a container on
  * workspaces of its own, the default keeping one: an A/B world's, world NULL
  * byol's, whose default is its host.  Each its network, its packages (pdef
@@ -1023,7 +1152,8 @@ plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
  */
 static int
 ask_sessions(FILE *f, const char *world, int share, const char *pdef,
-    int onit, const char *fetch, const char *query, const char *repo)
+    int onit, const char *fetch, const char *query, const char *repo,
+    int asked[INSTALL_SHAPES])
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
@@ -1069,7 +1199,7 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 			goto out;
 		m = strcmp(sk, "vm") == 0 ? vn : cn;
 		if ((cp = ask_choice(m->ask, m->v, m->def)) == NULL ||
-		    ask_pkgs(pdef, fetch, query, repo, &spk, &sap) != 0)
+		    ask_pkgs(pdef, NULL, fetch, query, repo, &spk, &sap) != 0)
 			goto out;
 		if (world != NULL && box_gpu.kind != PLAN_GPU_NONE &&
 		    strcmp(sk, "vm") == 0) {
@@ -1082,6 +1212,10 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 		}
 		(void)snprintf(sq, sizeof(sq), "Put %s in the share?", vs);
 		if ((sh = share ? ask_yes(sq, 0) : 0) < 0)
+			goto out;
+		(void)snprintf(sq, sizeof(sq), "%s_disposables", k);
+		if (plan_gen_disposables(f, sq, vs, fetch, query, repo,
+		    asked) != 0)
 			goto out;
 		if (world != NULL)
 			fprintf(f, "world_session[%s]\t= %s\n"
@@ -1120,7 +1254,7 @@ out:
  */
 static int
 ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
-    const char *repo)
+    const char *repo, int asked[INSTALL_SHAPES])
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
 	const struct world_menu	*m;
@@ -1168,7 +1302,8 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		fprintf(f, "%s[%s]\t= %s\n", m->key, name, v);
 		free(v);
 	}
-	if (ask_pkgs(rescue ? "shell,rescue" : "shell,firefox", fetch, query,
+	if (ask_pkgs(rescue ? "shell,rescue" : "shell,firefox", NULL, fetch,
+	    query,
 	    repo, &pk, &apps) != 0)
 		goto out;
 	if (ab && box_gpu.kind != PLAN_GPU_NONE && strcmp(iso, "vm") == 0) {
@@ -1193,8 +1328,11 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		if ((y = share ? ask_yes(sq, 0) : 0) < 0)
 			goto out;
 		fprintf(f, "world_share[%s]\t= %s\n", name, y ? "yes" : "no");
+		if (plan_gen_disposables(f, "world_disposables", name, fetch,
+		    query, repo, asked) != 0)
+			goto out;
 		if (ask_sessions(f, name, share, pk, onit, fetch, query,
-		    repo) != 0)
+		    repo, asked) != 0)
 			goto out;
 	}
 	rc = 0;
@@ -1218,9 +1356,10 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 {
 	const char	*kinds[5];
 	char		*k;
+	int		 asked[INSTALL_SHAPES] = { 0 };
 	int		 rescue = 0, decoy = 0, n;
 
-	if (ask_world(f, "ab", fetch, query, repo) != 0)
+	if (ask_world(f, "ab", fetch, query, repo, asked) != 0)
 		wizard_end();
 	while (nnames < INSTALL_WORLDS_MAX) {
 		n = 0;
@@ -1239,7 +1378,7 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 		}
 		rescue |= strcmp(k, "rescue") == 0;
 		decoy |= strcmp(k, "decoy") == 0;
-		if (ask_world(f, k, fetch, query, repo) != 0)
+		if (ask_world(f, k, fetch, query, repo, asked) != 0)
 			wizard_end();
 		free(k);
 	}
@@ -1251,7 +1390,7 @@ plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps)
 {
 	int	r;
 
-	r = ask_pkgs(pdef, "xbps-fetch", "xbps-query", repo, pk, apps);
+	r = ask_pkgs(pdef, NULL, "xbps-fetch", "xbps-query", repo, pk, apps);
 	repo_done();
 	return (r);
 }
@@ -1261,12 +1400,12 @@ plan_world(FILE *f, const char *repo, const struct plan_held *gpu)
 {
 	const char *const	 kinds[] = { "ab", "decoy", "rescue", NULL };
 	char			*k;
-
+	int			 asked[INSTALL_SHAPES] = { 0 };
 	int			 rc = -1;
 
 	box_gpu = *gpu;
 	if ((k = ask_choice("Kind of world?", kinds, "ab")) != NULL &&
-	    ask_world(f, k, "xbps-fetch", "xbps-query", repo) == 0)
+	    ask_world(f, k, "xbps-fetch", "xbps-query", repo, asked) == 0)
 		rc = 0;
 	free(k);
 	while (nnames > 0)
@@ -1778,6 +1917,7 @@ cmd_plan(int argc, char **argv)
 	size_t		 plen = 0, i;
 	FILE		*f;
 	int		 ai, dom0, media, decoy = 0, rc = 0, adv, iommu;
+	int		 asked[INSTALL_SHAPES] = { 0 };
 
 	for (ai = 1; ai < argc; ai++) {
 		if (strcmp(argv[ai], "-o") == 0 && ai + 1 < argc)
@@ -1923,7 +2063,7 @@ cmd_plan(int argc, char **argv)
 	 * always encrypted too; its worlds each name their own sets.
 	 */
 	if (!dom0) {
-		pk = wizard(ask_sets("shell", "packages"));
+		pk = wizard(ask_sets("shell", "packages", NULL));
 		fprintf(f, "packages       = %s\n", pk);
 		free(pk);
 	}
@@ -1937,7 +2077,7 @@ cmd_plan(int argc, char **argv)
 		if (media)
 			ask_devices(f, gpusys, ids);
 	} else if (ask_sessions(f, NULL, 1, "shell", 0, fetch, query,
-	    repo) != 0)
+	    repo, asked) != 0)
 		wizard_end();
 	free(repo);
 

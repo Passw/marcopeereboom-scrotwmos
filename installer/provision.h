@@ -22,7 +22,7 @@
 #include <stdint.h>	/* uint64_t, uint8_t */
 #include <time.h>	/* struct timespec */
 
-#include "installer/install.h"	/* INSTALL_SESSIONS_MAX */
+#include "installer/install.h"	/* INSTALL_SESSIONS_MAX, _SHAPES */
 #include "lib/libkeys/keys.h"	/* struct keys_config, KEYS_MAX_SLOTS */
 #include "lib/libsession/gpu_rom.h"	/* struct gpu_rom_id */
 
@@ -94,12 +94,12 @@
 #define PROV_SLOTS_MAX			2
 #define PROV_WORLDS_MAX			KEYS_MAX_SLOTS
 /*
- * An install's images: roots per slot (its sessions'), homes (a world's,
- * its container sessions'), a share a sharing world (at most half the
- * slots: A/B).
+ * An install's images: roots per slot (its sessions' and its shapes'),
+ * homes (a world's, its container sessions'), a share a sharing world (at
+ * most half the slots: A/B).
  */
 #define PROVISION_IMAGES_MAX		((KEYS_MAX_SLOTS + PROV_WORLDS_MAX) * \
-    (1 + INSTALL_SESSIONS_MAX) + KEYS_MAX_SLOTS / 2)
+    (1 + INSTALL_SESSIONS_MAX + INSTALL_SHAPES) + KEYS_MAX_SLOTS / 2)
 /* The name the stub reads keys.wrap by. */
 #define PROVISION_WRAP_NAME		"keys.wrap"
 /* The encryption sector: dmcrypt.c maps with sector_size:4096. */

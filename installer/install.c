@@ -515,6 +515,8 @@ static int
 packages_check(const struct install_answer *a, const char *tool,
     const char *rel, int byol)
 {
+	const struct install_shape_def	*d;
+	const struct install_shape	*sh;
 	char	scratch[] = "/tmp/swm-packages.XXXXXX", *own;
 	size_t	i;
 	int	rc = -1;
@@ -548,6 +550,15 @@ packages_check(const struct install_answer *a, const char *tool,
 			    a->vm[i].name, a->vm[i].packages,
 			    a->vm[i].apps) != 0)
 				goto out;
+	}
+	/* Each disposable a session lists: its root's packages. */
+	for (i = 0; (d = answer_shape_def(i)) != NULL; i++) {
+		if (!answer_shape_listed(a, d->name))
+			continue;
+		sh = answer_shape(a, d->name);
+		if (packages_root(tool, a->repo, own, scratch, "root", d->name,
+		    sh->packages, sh->apps) != 0)
+			goto out;
 	}
 	rc = 0;
 out:

@@ -43,7 +43,11 @@
 # whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX; each
 # A/B world is asked whether to enable its share, then each of its
 # sessions asked to join it, its own first, no by default (none asked when
-# it is not enabled), and no share between worlds is.  A dom0's advanced
+# it is not enabled), and no share between worlds is.  Each session,
+# a world's own too, is asked its disposables (none by default; a shape's
+# name reserved; one that needs a GPU offered only on a box that shares
+# one), a disposable's package sets, packages (each in the repo, as a
+# session's) and program once, where a session first lists it.  A dom0's advanced
 # questions ask the swap size (auto by default; a bad one asked again)
 # and the fill (yes by
 # default; not asked when the swap is none); a byol, or a run without
@@ -71,7 +75,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=83
+PLAN=84
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -170,9 +174,10 @@ printf '%s\n' \
     "" \
     "" root marco marco marcob "" host none 16384 "shell,emacs" \
     "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop \
-    nvidia-libs go-development c-development "" y yes \
-    ab host vm1 11 3-5 "" "" "" "" "" \
-    vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" yes "" \
+    nvidia-libs go-development c-development "" y yes "" \
+    ab host viewer vm1 11 3-5 "" "" "" "" "" viewer "" nosuch htop "" "" \
+    vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" yes \
+    browser,viewer viewer "" \
     "" "" rescue "" "" \
     decoy "" orchid guest "" mpv "" \
     "" > "$W/dom0.in"
@@ -204,9 +209,9 @@ gpu_box() {
 printf '%s\n' \
     "" "" \
     "" \
-    "" marco marcob "" host none 16384 "shell,firefox" "" yes yes \
-    ab host vm1 3-5 "" "" "" "" "" "" \
-    vm2 6-7 vm none shell "" "" yes "" \
+    "" marco marcob "" host none 16384 "shell,firefox" "" yes yes "" \
+    ab host vm1 3-5 "" "" "" "" "" "" browser "" "" "gvim -f -- x" \
+    vm2 6-7 vm none shell "" "" yes "" "" \
     "" "" rescue "" "" \
     decoy "" orchid guest "" "" \
     "" > "$W/gpu.in"
@@ -220,7 +225,13 @@ GPUS="$W/nv" wizard "$W/gpu.in" "$W/nv.out" "$W/nv.plan"
     "$W/nv.plan" &&
     grep -qx "world_session_gpu\[vm2\]	= none" "$W/nv.plan" &&
     grep -qx "world_session_packages\[vm2\]	= shell" "$W/nv.plan" &&
-    pass "an NVIDIA GPU held: asked, first VM by default, its set added" ||
+    grep -q "Disposables for vm1? (viewer, browser or 'none') \[none\] " \
+    "$W/nv.out" &&
+    grep -qx "world_session_disposables\[vm1\]	= browser" "$W/nv.plan" &&
+    grep -qx "shape_packages\[browser\]	= shell,firefox" "$W/nv.plan" &&
+    grep -qx "shape_program\[browser\]	= gvim -f -- x" "$W/nv.plan" &&
+    pass "an NVIDIA GPU held: asked, first VM by default, its set added; a "\
+    "box with a GPU to share offered the browser" ||
     { show "$W/nv.out"; cat "$W/nv.plan"; fail "the NVIDIA box's plan is wrong"; }
 gpu_box "$W/amd" 0x1002
 GPUS="$W/amd" wizard "$W/gpu.in" "$W/amd.out" "$W/amd.plan"
@@ -234,9 +245,9 @@ GPUS="$W/amd" wizard "$W/gpu.in" "$W/amd.out" "$W/amd.plan"
 printf '%s\n' \
     "" "" \
     "" \
-    "" marco marcob "" host none 16384 "shell,firefox" "" yes yes \
-    ab host vm1 3-5 "" "" "" "" "" \
-    vm2 6-7 vm none shell "" yes "" \
+    "" marco marcob "" host none 16384 "shell,firefox" "" yes yes "" \
+    ab host vm1 3-5 "" "" "" "" "" "" \
+    vm2 6-7 vm none shell "" yes "" "" \
     "" "" rescue "" "" \
     decoy "" orchid guest "" "" \
     "" > "$W/noheld.in"
@@ -458,11 +469,38 @@ grep -q "Another session in ab? (name, Enter when done) " "$W/dom0.out" &&
     grep -qx "world_session_apps\[vm1\]	= " "$W/dom0.plan" &&
     grep -qx "world_session_packages\[vm2\]	= shell" "$W/dom0.plan" &&
     grep -qx "world_session_apps\[vm2\]	= mpv" "$W/dom0.plan" &&
-    [ "$(grep -c '^world_session' "$W/dom0.plan")" = 14 ] &&
+    [ "$(grep -c '^world_session' "$W/dom0.plan")" = 16 ] &&
     pass "dom0: an A/B world takes sessions, workspaces, net and packages" ||
     { show "$W/dom0.out"; fail "dom0: the VM sessions are wrong"; }
-[ "$(grep -o "Another session in ab" "$W/dom0.out" | wc -l)" = 6 ] &&
-    [ "$(grep -o "Another session in" "$W/dom0.out" | wc -l)" = 6 ] &&
+# Disposables: asked of the world's own session and each other one, none
+# by default; one that needs a GPU not offered on a box with none to
+# share, and refused; a disposable's package sets, packages (each in the
+# repo, as a session's) and program asked once, where a session first
+# lists it, its own on Enter.
+[ "$(grep -o "Disposables for \(ab\|vm1\|vm2\)? (viewer or 'none') \[none\] " \
+    "$W/dom0.out" | wc -l)" = 4 ] &&
+    ! grep -q "(viewer, browser" "$W/dom0.out" &&
+    grep -q "'browser': no GPU here that VMs share\.$" "$W/dom0.out" &&
+    grep -q "Package sets for the viewer? (comma list of .*) \[shell,documents\] " \
+    "$W/dom0.out" &&
+    grep -q "Package to add to the viewer? (Enter when done) " \
+    "$W/dom0.out" &&
+    [ "$(grep -c "'nosuch': not in" "$W/dom0.out")" = 2 ] &&
+    [ "$(grep -o "Program the viewer runs? \[gvim -f\] " "$W/dom0.out" |
+    wc -l)" = 1 ] &&
+    ! grep -q "shape\|The viewer:" "$W/dom0.out" &&
+    grep -q "'viewer': reserved\.$" "$W/dom0.out" &&
+    grep -qx "world_disposables\[ab\]	= none" "$W/dom0.plan" &&
+    grep -qx "world_session_disposables\[vm1\]	= viewer" "$W/dom0.plan" &&
+    grep -qx "world_session_disposables\[vm2\]	= viewer" "$W/dom0.plan" &&
+    grep -qx "shape_packages\[viewer\]	= shell,documents" "$W/dom0.plan" &&
+    grep -qx "shape_apps\[viewer\]	= htop" "$W/dom0.plan" &&
+    grep -qx "shape_program\[viewer\]	= gvim -f" "$W/dom0.plan" &&
+    ! grep -q "browser" "$W/dom0.plan" &&
+    pass "dom0: disposables asked of each session, each one's own once" ||
+    { show "$W/dom0.out"; fail "dom0: the disposables are wrong"; }
+[ "$(grep -o "Another session in ab" "$W/dom0.out" | wc -l)" = 7 ] &&
+    [ "$(grep -o "Another session in" "$W/dom0.out" | wc -l)" = 7 ] &&
     ! grep -q "Another session in \(rescue\|orchid\)" "$W/dom0.out" &&
     pass "dom0: VM sessions are asked of an A/B world, not decoy or rescue" ||
     { show "$W/dom0.out"; fail "dom0: VM sessions asked of the wrong worlds"; }
@@ -653,8 +691,8 @@ MEDIA_BASE=
 # app; each written as session keys, and the plan installs (dry run).
 printf '%s\n' \
     byol "" "" "" "" "" no \
-    host dev-a 3-4 "" "" "" "" yes \
-    dev-b 4 5 vm none "" htop "" no "" > "$W/bs.in"
+    host dev-a 3-4 "" "" "" "" yes viewer "" "" "" \
+    dev-b 4 5 vm none "" htop "" no "" "" > "$W/bs.in"
 wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
 [ "$_rc" = 0 ] && grep -q "'host': reserved\.$" "$W/bs.out" &&
     grep -q "'4': taken\.$" "$W/bs.out" &&
@@ -668,6 +706,8 @@ wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
     grep -qx "session_net\[dev-b\]	= none" "$W/bs.plan" &&
     grep -qx "session_apps\[dev-b\]	= htop" "$W/bs.plan" &&
     grep -qx "session_share\[dev-b\]	= no" "$W/bs.plan" &&
+    grep -qx "session_disposables\[dev-a\]	= viewer" "$W/bs.plan" &&
+    grep -qx "session_disposables\[dev-b\]	= none" "$W/bs.plan" &&
     ! grep -q "^world" "$W/bs.plan" &&
     pass "byol: its sessions asked, written as session keys" ||
     { show "$W/bs.out"; show "$W/bs.plan" 2>/dev/null
@@ -676,6 +716,8 @@ wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
     grep -q "fill dev-a's root (swmtool fill root)" "$W/bs.dry" &&
     grep -q "fill dev-b's root (swmtool fill root)" "$W/bs.dry" &&
     grep -q "fill share (swmtool fill share)" "$W/bs.dry" &&
+    grep -q "fill viewer's root (swmtool fill root)" "$W/bs.dry" &&
+    grep -q "give viewer's disk to 0:0" "$W/bs.dry" &&
     pass "byol: a plan with sessions installs (dry run)" ||
     { show "$W/bs.dry"; fail "byol: the sessions' plan does not install"; }
 
@@ -709,7 +751,7 @@ on_media
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 # swap (a size here) and swap_fill (no here) asked after allow_hotplug,
 # a dom0's only.
-printf '%s\n' "" "" yes "" 8G no "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" 8G no "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -726,7 +768,7 @@ grep -q "Fill the swap with random data? \[yes\] " "$W/dom0r.out" &&
     ! grep -q serial_console "$W/dom0r.plan" &&
     pass "dom0: advanced asks no serial console, byol's alone" ||
     { show "$W/dom0r.out"; fail "dom0: the serial console was asked"; }
-printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0f.in"
 wizard "$W/dom0f.in" "$W/dom0f.out" "$W/dom0f.plan"
 [ "$_rc" = 0 ] && grep -qx "swap_fill      = yes" "$W/dom0f.plan" &&
@@ -738,7 +780,7 @@ grep -qx "swap           = 8G" "$W/dom0r.plan" &&
     { show "$W/dom0r.plan";
       fail "dom0: the swap size not asked or not written"; }
 # A bad size is asked again; none asks no fill.
-printf '%s\n' "" "" yes "" 7 none "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" 7 none "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0n.in"
 wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 [ "$_rc" = 0 ] && grep -qx "swap           = none" "$W/dom0n.plan" &&
@@ -793,7 +835,7 @@ ln -s ../../sdm "$W/dev/disk/by-id/usb-Stick_SM-0:0"
 ln -s ../../sdz "$W/dev1/disk/by-id/ata-Fixture_Disk_SZ"
 # After the worlds: the install disk, the SATA disk, the stick and the
 # disk with no name each refused by name, then sdu, its serial's link.
-printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" "" done \
     sdz sdx sdm sdv sdu > "$W/bk.in"
 SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bk.in" "$W/bk.out" "$W/bk.plan"
 [ "$_rc" = 0 ] && grep -q "Backup disk? (sdu or none) \[none\] " "$W/bk.out" &&
@@ -807,7 +849,7 @@ SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bk.in" "$W/bk.out" "$W/bk.plan"
     "backup_disk    = /dev/disk/by-id/usb-WD_Elements_SU-0:0" ] &&
     pass "dom0: a USB backup disk asked after the worlds, by-id in the plan" ||
     { show "$W/bk.out"; fail "dom0: the backup disk not asked or not written"; }
-printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done "" \
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" "" done "" \
     > "$W/bkn.in"
 SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bkn.in" "$W/bkn.out" "$W/bkn.plan"
 [ "$_rc" = 0 ] && grep -q "Backup disk? (" "$W/bkn.out" &&
@@ -815,10 +857,10 @@ SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bkn.in" "$W/bkn.out" "$W/bkn.plan"
     pass "dom0: backup disk none by default, no key" ||
     { show "$W/bkn.out"; fail "dom0: backup disk none wrote a key"; }
 # No second USB disk by id; no advanced; an A/B world a VM: none asked.
-printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/bk1.in"
 SYS="$W/bsys" DEVROOT="$W/dev1" wizard "$W/bk1.in" "$W/bk1.out" "$W/bk1.plan"
-printf '%s\n' "" "" yes "" "" "" "" "" a b vm "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" "" "" "" "" a b vm "" "" "" "" "" "" done \
     > "$W/bkv.in"
 SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bkv.in" "$W/bkv.out" "$W/bkv.plan"
 [ "$_rc" = 0 ] && ! grep -q "Backup disk" "$W/bk1.out" "$W/dom0r.out" \
@@ -841,7 +883,7 @@ MEDIA_BASE=
 # A path's own index is asked (nothing fetched); a name not there, again.
 # A path with no nonfree is no fault: a name only there is not found.
 printf '%s\n' "" "" yes "" "" "" "$W/repo-dir" "" a b "" "" "" \
-    "" nosuch nvidia-libs htop "" "" "" done > "$W/appdir.in"
+    "" nosuch nvidia-libs htop "" "" "" "" done > "$W/appdir.in"
 wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
 [ "$_rc" = 0 ] && grep -q "'nosuch': not in $W/repo-dir" "$W/appdir.out" &&
     grep -q "'nvidia-libs': not in $W/repo-dir" "$W/appdir.out" &&
@@ -850,7 +892,7 @@ wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
     { show "$W/appdir.out"; fail "other packages from a path repo are wrong"; }
 # No network (the fetch fails): a name cannot be found, so is asked again;
 # empty asks nothing of the repo, and is taken.
-printf '%s\n' "" "" "" "" a b "" "" "" "" htop "" "" "" done > "$W/nonet.in"
+printf '%s\n' "" "" "" "" a b "" "" "" "" htop "" "" "" "" done > "$W/nonet.in"
 FETCH=false
 wizard "$W/nonet.in" "$W/nonet.out" "$W/nonet.plan"
 FETCH=
@@ -876,7 +918,7 @@ grep -q "^Which disk to install on? (all its data is erased) \[sdz\] " "$W/byol.
     pass "the disk prompt says it is wiped, the blank disk the default" ||
     { show "$W/byol.out"; fail "the disk prompt is wrong"; }
 # On the media, which runs the install itself: taken, no more said.
-printf '%s\n' sdx "" "" "" a b "" "" "" "" "" "" "" done > "$W/sdxm.in"
+printf '%s\n' sdx "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/sdxm.in"
 wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
 [ "$_rc" = 0 ] && ! grep -q "holds data\|erases\|--force" "$W/sdxm.out" &&
     grep -qx "disk           = /dev/sdx" "$W/sdxm.plan" &&
@@ -885,7 +927,7 @@ wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
 # A build box: the release beside the wizard, no mark.  Off the media: the
 # base asked, the tool's words, a dom0's keyboard asked, one the release
 # has: the layouts listed, again for '?'; xx, which it has not, asked again.
-printf '%s\n' "" "?" xx de sdx "" "" "" a b "" "" "" "" "" "" "" done \
+printf '%s\n' "" "?" xx de sdx "" "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/box.in"
 REL="$W/rel"
 MARK="$W/nomedia"
@@ -940,7 +982,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" "" done > "$W/std.in"
+printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -957,7 +999,7 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 # Each choice by its letter, its default the letter; a letter, an
 # upper-case one, or a word in capitals taken; an answer no menu takes
 # said with the letters it takes; done's letter o, as decoy holds d.
-printf '%s\n' sdy "" "" "" a b x V N SHELL "" "" "" "" x O > "$W/menu.in"
+printf '%s\n' sdy "" "" "" a b x V N SHELL "" "" "" "" "" x O > "$W/menu.in"
 wizard "$W/menu.in" "$W/menu.out" "$W/menu.plan"
 [ "$_rc" = 0 ] &&
     grep -q "Isolation? (C)ontainer or (V)M \[c\] " "$W/menu.out" &&
@@ -975,7 +1017,7 @@ wizard "$W/menu.in" "$W/menu.out" "$W/menu.plan"
 mkdir -p "$W/full/sdx/sdx1"
 echo 67108864 > "$W/full/sdx/size"
 echo 0 > "$W/full/sdx/removable"
-printf '%s\n' "" sdx "" "" "" a b "" "" "" "" "" "" "" done > "$W/full.in"
+printf '%s\n' "" sdx "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/full.in"
 SYS="$W/full" wizard "$W/full.in" "$W/full.out" "$W/full.plan"
 [ "$_rc" = 0 ] &&
     grep -q "Type the name of a disk, such as sdx\.$" "$W/full.out" &&
@@ -985,13 +1027,14 @@ SYS="$W/full" wizard "$W/full.in" "$W/full.out" "$W/full.plan"
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" yes yes ""
+	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" yes yes "" ""
 	# The first extra world is first given the name already taken, "ab",
 	# and four VM sessions, the most: a fifth is not asked.
-	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" yes no s1 1 "" "" "" "" \
-	    yes s2 2 "" "" "" "" "" s3 3 "" "" "" "" "" s4 4 "" "" "" "" ""
+	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" yes no "" s1 1 "" "" "" \
+	    "" yes "" s2 2 "" "" "" "" "" "" s3 3 "" "" "" "" "" "" s4 4 "" \
+	    "" "" "" "" ""
 	for _i in 2 3 4 5 6 7; do
-		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" ""
+		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" "" ""
 	done
 } > "$W/cap.in"
 wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"

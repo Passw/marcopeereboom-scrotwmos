@@ -469,7 +469,8 @@ int	cmd_session(int argc, char **argv);
  * no session can be added (full, uids spent).  NULL: none.
  * byol_session_add: session s's lines (appliance_byol_session) at the
  * next uid ever given, its place in *u, the first free color, lang a
- * container's; the share's lines with the first in it.
+ * container's; the share's lines with the first in it; each new shape's
+ * in got (plan_disposables; NULL none) on its disk.
  * byol_session_set: name's what, "network" or "share" (val yes/no), val.
  * byol_session_del: name's lines and workspaces gone, its uid kept given.
  */
@@ -478,7 +479,7 @@ const char	*byol_session_bad(const char *conf, const char *name,
 /* Is root a byol's root: its swm-wl.conf and /etc/sv/swm-wl/run? */
 int	byol_here(const char *root);
 char	*byol_session_add(char *conf, const struct install_session *s,
-	    const char *lang, int *u);
+	    const struct install_shape *got, const char *lang, int *u);
 char	*byol_session_set(char *conf, const char *name, const char *what,
 	    const char *val);
 char	*byol_session_del(char *conf, const char *name);
@@ -525,6 +526,16 @@ void	appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    const char *root, int slot, const char *net, int u, int c,
 	    int share,
 	    const char *gpu);
+/*
+ * Shape d's lines: a disposable's VM on root (a label, or byol's path),
+ * its network d's (net: the box has one) or none, its GPU, and its
+ * program sh's, the program[] line of its name.
+ */
+void	appliance_shape_lines(FILE *f, const struct install_shape_def *d,
+	    const struct install_shape *sh, const char *root, int net);
+/* Session s's session_disposable lines, one for each shape it lists. */
+void	appliance_disposable_lines(FILE *f, const char *s,
+	    const char *disposables);
 /* Session s's workspace_session lines, one for each bit n - 1 of ws. */
 void	appliance_ws_lines(FILE *f, const char *s, unsigned int ws);
 /*

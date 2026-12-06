@@ -297,33 +297,73 @@ appliance_color(int slot, int c)
  * directory or a VM's disk.  A VM boots the signed guest-std blob, found
  * and verified by the launcher.
  */
+/* s's isolation and its root: a label in the store, or byol's path. */
+static void
+root_lines(FILE *f, const char *s, const char *iso, const char *root)
+{
+	fprintf(f, "session_isolation[%s]\t= %s\n", s, iso);
+	if (root[0] != '/')
+		fprintf(f, "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
+		    s, root);
+	else
+		fprintf(f, "session_%s[%s]\t= %s\n", strcmp(iso, "vm") == 0 ?
+		    "disk" : "rootfs", s, root);
+}
+
+/* A VM's daemon: the release's VMM, or, on byol (root a path), its tree's. */
+static void
+vmm_line(FILE *f, const char *s, const char *root)
+{
+	fprintf(f, "session_daemon[%s]\t= %s\n", s, root[0] == '/' ?
+	    BYOL_VMM : APPLIANCE_VMM);
+}
+
 void
 appliance_session_lines(FILE *f, const char *s, const char *iso,
     const char *root, int slot, const char *net, int u, int c, int share,
     const char *gpu)
 {
-	int	vm = strcmp(iso, "vm") == 0, byol = root[0] == '/';
-
-	fprintf(f, "session_isolation[%s]\t= %s\n", s, iso);
-	if (!byol)
-		fprintf(f, "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
-		    s, root);
-	else
-		fprintf(f, "session_%s[%s]\t= %s\n", vm ? "disk" : "rootfs", s,
-		    root);
+	root_lines(f, s, iso, root);
 	fprintf(f,
 	    "session_uid[%s]\t= %d\n"
 	    "session_color[%s]\t= %s\n",
 	    s, APPLIANCE_SESSION_UID + u, s, session_colors[slot][c]);
 	if (net != NULL)
 		fprintf(f, "session_net[%s]\t= %s\n", s, net);
-	if (vm)
-		fprintf(f, "session_daemon[%s]\t= %s\n", s, byol ? BYOL_VMM :
-		    APPLIANCE_VMM);
+	if (strcmp(iso, "vm") == 0)
+		vmm_line(f, s, root);
 	if (share)
 		appliance_share_lines(f, s);
 	if (gpu != NULL && strcmp(gpu, "none") != 0)
 		fprintf(f, "session_gpu[%s]\t= %s\n", s, gpu);
+}
+
+void
+appliance_shape_lines(FILE *f, const struct install_shape_def *d,
+    const struct install_shape *sh, const char *root, int net)
+{
+	fprintf(f, "session_class[%s]\t= disposable\n", d->name);
+	root_lines(f, d->name, "vm", root);
+	fprintf(f, "session_net[%s]\t= %s\n", d->name, net ? d->net : "none");
+	vmm_line(f, d->name, root);
+	if (d->gpu != NULL)
+		fprintf(f, "session_gpu[%s]\t= %s\n", d->name, d->gpu);
+	fprintf(f, "program[%s]\t= %s\n"
+	    "session_program[%s]\t= %s\n", d->name, sh->program, d->name,
+	    d->name);
+}
+
+void
+appliance_disposable_lines(FILE *f, const char *s, const char *disposables)
+{
+	const struct install_shape_def	*d;
+	size_t				 i;
+
+	for (i = 0; disposables != NULL && (d = answer_shape_def(i)) != NULL;
+	    i++)
+		if (answer_has_set(disposables, d->name))
+			fprintf(f, "session_disposable[%s]\t= %s\n", s,
+			    d->name);
 }
 
 void
@@ -388,6 +428,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
     const char *user, const char *root, const char *home, int slot,
     char *const *vms, char *const *shome)
 {
+	const struct install_shape_def	*d;
 	char	*buf = NULL;
 	size_t	 len = 0, i, k = 0;
 	FILE	*f;
@@ -530,6 +571,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	if (container)
 		appliance_container_lines(f, w->name, w->lang, w->pids_max,
 		    home, rescue);
+	appliance_disposable_lines(f, w->name, w->disposables);
 	for (i = 0; i < ans->nvm; i++) {
 		if (strcmp(ans->vm[i].world, w->name) != 0)
 			continue;
@@ -540,9 +582,16 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		if (strcmp(ans->vm[i].kind, "container") == 0)
 			appliance_container_lines(f, ans->vm[i].name, w->lang,
 			    w->pids_max, shome[k - 1], 0);
+		appliance_disposable_lines(f, ans->vm[i].name,
+		    ans->vm[i].disposables);
 		appliance_ws_lines(f, ans->vm[i].name,
 		    answer_ws(ans->vm[i].ws));
 	}
+	/* Each shape its sessions list, its root after theirs (vms). */
+	for (i = 0; (d = answer_shape_def(i)) != NULL; i++)
+		if (answer_world_shape(ans, w, d->name))
+			appliance_shape_lines(f, d, answer_shape(ans, d->name),
+			    *vms++, strcmp(ans->network, "dhcp") == 0);
 	if (share)
 		appliance_share_lines(f, NULL);
 	if (fclose(f) != 0) {
@@ -582,6 +631,7 @@ appliance_byol_session(FILE *f, const struct install_session *s, int u,
 	if (strcmp(s->kind, "container") == 0)
 		appliance_container_lines(f, s->name, lang,
 		    menu_def("world_pids_max"), home, 0);
+	appliance_disposable_lines(f, s->name, s->disposables);
 	appliance_ws_lines(f, s->name, answer_ws(s->ws));
 }
 
@@ -596,7 +646,9 @@ char *
 appliance_byol_conf(const struct install_answer *ans)
 {
 	const struct install_session	*s;
+	const struct install_shape_def	*d;
 	char				*buf = NULL;
+	char				 root[PATH_MAX];
 	size_t				 len = 0, i;
 	FILE				*f;
 	int				 n = 1 + INSTALL_SESSIONS_MAX;
@@ -623,6 +675,14 @@ appliance_byol_conf(const struct install_answer *ans)
 		appliance_byol_session(f, s, (int)i, (int)i / n, (int)i % n,
 		    answer_lang(ans->keyboard));
 		share |= strcmp(s->share, "yes") == 0;
+	}
+	/* Each shape a session lists, on its disk (plan_byol_sessions). */
+	for (i = 0; (d = answer_shape_def(i)) != NULL; i++) {
+		if (!answer_shape_listed(ans, d->name))
+			continue;
+		plan_byol_disk(d->name, root, sizeof(root));
+		appliance_shape_lines(f, d, answer_shape(ans, d->name), root,
+		    strcmp(ans->network, "dhcp") == 0);
 	}
 	if (share)
 		appliance_share_lines(f, NULL);
@@ -872,6 +932,8 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 	(void)snprintf(uidstr, sizeof(uidstr), "%d", APPLIANCE_SESSION_UID);
 	for (w = 0; w < ans->nworld; w++) {
 		const struct install_world	*aw = &ans->world[w];
+		const struct install_shape_def	*d;
+		const struct install_shape	*sh;
 		struct prov_world		*pw = &a->world[w];
 		const char			*u = aw->users;
 		int				 container;
@@ -912,6 +974,20 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			    strcmp(ans->vm[k - 1].kind, "container") ==
 			    0) ? "home" : "nohome", aw->lang != NULL ?
 			    aw->lang : answer_lang(ans->keyboard))) != 0) {
+				free(home);
+				return (-1);
+			}
+		}
+		/* Each shape its sessions list: a root after theirs. */
+		for (k = 0; (d = answer_shape_def(k)) != NULL; k++) {
+			if (!answer_world_shape(ans, aw, d->name))
+				continue;
+			sh = answer_shape(ans, d->name);
+			if (add_image(a, w, label_new(), 0, 0, argv_of(11, fill,
+			    "fill", how, ans->repo, a->media.repo,
+			    a->media.kernels, d->name, sh->packages, sh->apps,
+			    "nohome", aw->lang != NULL ? aw->lang :
+			    answer_lang(ans->keyboard))) != 0) {
 				free(home);
 				return (-1);
 			}

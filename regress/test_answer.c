@@ -802,6 +802,42 @@ test_world_sessions(void)
 	    "ab\nworld_session_ws[s9] = 9\n");
 	tally_check(!parses(many),
 	    "refused: one more than INSTALL_SESSIONS_MAX");
+	/* The disposables: none by default; a shape's own unless given. */
+	tally_check(parse(D W4 V1 V2 "world_disposables[ab] = viewer\n"
+	    "world_session_disposables[vm2] = browser,viewer\n"
+	    "shape_apps[viewer] = mupdf,zathura\n"
+	    "shape_program[browser] = chromium --incognito\n", &ans) == 0 &&
+	    streq(ans.world[0].disposables, "viewer") &&
+	    streq(ans.world[1].disposables, "none") &&
+	    streq(ans.vm[0].disposables, "none") &&
+	    streq(ans.vm[1].disposables, "browser,viewer") &&
+	    answer_world_shape(&ans, &ans.world[0], "browser") &&
+	    !answer_world_shape(&ans, &ans.world[1], "viewer") &&
+	    answer_shape(&ans, "viewer") != NULL &&
+	    streq(answer_shape(&ans, "viewer")->apps, "mupdf,zathura") &&
+	    streq(answer_shape(&ans, "viewer")->program, "gvim -f") &&
+	    streq(answer_shape(&ans, "viewer")->packages,
+	    "shell,documents") &&
+	    streq(answer_shape(&ans, "browser")->apps, "") &&
+	    streq(answer_shape(&ans, "browser")->program,
+	    "chromium --incognito") &&
+	    streq(answer_shape(&ans, "browser")->packages, "shell,firefox"),
+	    "disposables: each session's own, a shape's defaults unless given");
+	answer_free(&ans);
+	tally_check(!parses(D W4 V1 "world_session_disposables[vm1] = pdf\n") &&
+	    !parses(D W4 V1 "world_session_disposables[vm1] = "
+	    "viewer,viewer\n") &&
+	    !parses(D W4 "world_disposables[rescue] = viewer\n") &&
+	    !parses(D W4 "world_disposables[decoy] = viewer\n") &&
+	    !parses(D W4 "shape_apps[pdf] = mupdf\n") &&
+	    !parses(D W4 "shape_apps = mupdf\n") &&
+	    !parses(D W4 "shape_program[viewer] = gvim;reboot\n") &&
+	    !parses(D W4 "shape_program[viewer] = /bin/sh\n") &&
+	    !parses(D W4 "world_session[viewer] = ab\n"
+	    "world_session_ws[viewer] = 3\n") &&
+	    !parses(D "world[browser] = ab\nworld_users[browser] = a,b\n"),
+	    "refused: no shape, a shape twice, rescue's or the decoy's, a "
+	    "command not plain, a session or world named as a shape");
 #undef V2
 #undef V1
 #undef ST
@@ -1062,7 +1098,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(171);
+	tally_plan(173);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

@@ -148,12 +148,17 @@ step_mark_secret(struct plan *p)
 }
 
 void
+plan_byol_disk(const char *name, char *disk, size_t cap)
+{
+	(void)snprintf(disk, cap, INSTALL_BYOL_DATA "/vm/%s.img", name);
+}
+
+void
 plan_byol_paths(const struct install_session *s, char *root, char *home,
     size_t cap)
 {
 	if (strcmp(s->kind, "vm") == 0) {
-		(void)snprintf(root, cap, INSTALL_BYOL_DATA "/vm/%s.img",
-		    s->name);
+		plan_byol_disk(s->name, root, cap);
 		home[0] = '\0';
 	} else {
 		(void)snprintf(root, cap, SESSION_ROOTS_ROOT "/%s", s->name);
@@ -396,13 +401,58 @@ plan_byol_share(const char *target, const char *tool, struct plan *p)
 }
 
 /*
+ * A byol VM's disk at at: a thin file of INSTALL_BYOL_DISK, an xfs filled
+ * by swmtool fill root mounted at mnt (name's, its sets pk and packages
+ * ap, no home, lang, dark or light), then given to owner with mode.
+ */
+static void
+byol_vm_disk(struct plan *p, const struct install_answer *ans,
+    const char *at, const char *mnt, const char *tool, const char *own,
+    const char *kernels, const char *name, const char *pk, const char *ap,
+    const char *owner, const char *mode)
+{
+	char	*desc;
+	size_t	 mounted;
+
+	desc = xasprintf("make %s's disk (thin)", name);
+	step_cmd(p, desc, NULL, "truncate", "-s", INSTALL_BYOL_DISK, at,
+	    (char *)NULL);
+	free(desc);
+	step_cmd(p, "format it (xfs)", NULL, "mkfs.xfs", "-q", at,
+	    (char *)NULL);
+	step_cmd(p, "mount it", NULL, "mount", "-o", "loop", at, mnt,
+	    (char *)NULL);
+	mounted = p->n;
+	/*
+	 * Dark, the user's choice, in the root too (fill root's dark or
+	 * light): a VM takes no environment from the host and its root is
+	 * its image.
+	 */
+	desc = xasprintf("fill %s's root (swmtool fill root)", name);
+	step_cmd(p, desc, NULL, tool, "fill", "root", ans->repo, own, kernels,
+	    name, pk, ap, "nohome", answer_lang(ans->keyboard), mnt,
+	    strcmp(ans->dark, "yes") == 0 ? "dark" : "light", (char *)NULL);
+	free(desc);
+	step_cmd(p, "unmount it", NULL, "umount", mnt, (char *)NULL);
+	p->step[p->n - 1].retries = 10;
+	p->step[p->n - 1].undoes = mounted;
+	desc = xasprintf("give %s's disk to %s", name, owner);
+	step_cmd(p, desc, NULL, "chown", owner, at, (char *)NULL);
+	free(desc);
+	desc = xasprintf("mode %s", mode);
+	step_cmd(p, desc, NULL, "chmod", mode, at, (char *)NULL);
+	free(desc);
+}
+
+/*
  * byol's sessions laid under target, as a dom0's world session is
  * (appliance_worlds): each root filled by swmtool fill root from repo and
  * own, the worlds' repo, which brings the agent -- a container's a
- * directory, a VM's an xfs on a thin disk file, filled mounted at
- * target/mnt, then given to its uid, which opens it; a container's home
- * from skel; the share when a session is in it.  uid by place past base,
- * as a world's sessions are.
+ * directory, a VM's an xfs on a thin disk file (byol_vm_disk), its uid's
+ * alone; a container's home from skel; the share when a session is in
+ * it; then each shape a session lists, its disk root's and read by all,
+ * as each start runs as a uid of its own (design-disposable rule 15).
+ * uid by place past base, as a world's sessions are.
  */
 void
 plan_byol_sessions(const struct install_answer *ans, size_t base,
@@ -410,67 +460,48 @@ plan_byol_sessions(const struct install_answer *ans, size_t base,
     const char *kernels, struct plan *p)
 {
 	const struct install_session	*s;
+	const struct install_shape_def	*d;
+	const struct install_shape	*sh;
 	char				 root[PATH_MAX], home[PATH_MAX];
 	char				*at, *hat, *mnt, *vms, *uid, *ugid;
 	char				*desc;
-	size_t				 i, mounted = 0;
-	int				 vm, shared = 0;
+	size_t				 i;
+	int				 shared = 0, disks = 0;
 
 	mnt = xasprintf("%s/mnt", target);
 	vms = xasprintf("%s" INSTALL_BYOL_DATA "/vm", target);
 	for (i = 0; i < ans->nsession; i++)
-		if (strcmp(ans->session[i].kind, "vm") == 0) {
-			step_cmd(p, "make VM disks' directory", NULL,
-			    "mkdir", "-p", vms, (char *)NULL);
-			step_cmd(p, "make mount point", NULL, "mkdir", "-p",
-			    mnt, (char *)NULL);
-			break;
-		}
+		disks |= strcmp(ans->session[i].kind, "vm") == 0;
+	for (i = 0; (d = answer_shape_def(i)) != NULL; i++)
+		disks |= answer_shape_listed(ans, d->name);
+	if (disks) {
+		step_cmd(p, "make VM disks' directory", NULL, "mkdir", "-p",
+		    vms, (char *)NULL);
+		step_cmd(p, "make mount point", NULL, "mkdir", "-p", mnt,
+		    (char *)NULL);
+	}
 	for (i = 0; i < ans->nsession; i++) {
 		s = &ans->session[i];
-		vm = strcmp(s->kind, "vm") == 0;
 		plan_byol_paths(s, root, home, sizeof(root));
 		at = xasprintf("%s%s", target, root);
 		uid = xasprintf("%zu", APPLIANCE_SESSION_UID + base + i);
 		ugid = xasprintf("%s:%s", uid, uid);
-		desc = xasprintf("make %s's %s", s->name, vm ? "disk (thin)" :
-		    "root");
-		if (vm) {
-			step_cmd(p, desc, NULL, "truncate", "-s",
-			    INSTALL_BYOL_DISK, at, (char *)NULL);
-			step_cmd(p, "format it (xfs)", NULL, "mkfs.xfs", "-q",
-			    at, (char *)NULL);
-			step_cmd(p, "mount it", NULL, "mount", "-o", "loop", at,
-			    mnt, (char *)NULL);
-			mounted = p->n;
-		} else
+		if (strcmp(s->kind, "vm") == 0)
+			byol_vm_disk(p, ans, at, mnt, tool, own, kernels,
+			    s->name, s->packages, s->apps, ugid, "0600");
+		else {
+			desc = xasprintf("make %s's root", s->name);
 			step_cmd(p, desc, NULL, "mkdir", "-p", at,
 			    (char *)NULL);
-		free(desc);
-		desc = xasprintf("fill %s's root (swmtool fill root)", s->name);
-		/*
-		 * Dark, the user's choice, in the session's root too (fill
-		 * root's dark or light): a VM takes no environment from the
-		 * host and its root is its image.
-		 */
-		step_cmd(p, desc, NULL, tool, "fill", "root", ans->repo, own,
-		    kernels, s->name, s->packages, s->apps, vm ? "nohome" :
-		    "home", answer_lang(ans->keyboard), vm ? mnt : at,
-		    strcmp(ans->dark, "yes") == 0 ? "dark" : "light",
-		    (char *)NULL);
-		free(desc);
-		if (vm) {
-			step_cmd(p, "unmount it", NULL, "umount", mnt,
-			    (char *)NULL);
-			p->step[p->n - 1].retries = 10;
-			p->step[p->n - 1].undoes = mounted;
-			desc = xasprintf("give %s's disk to uid", s->name);
-			step_cmd(p, desc, NULL, "chown", ugid, at,
+			free(desc);
+			desc = xasprintf("fill %s's root (swmtool fill root)",
+			    s->name);
+			step_cmd(p, desc, NULL, tool, "fill", "root", ans->repo,
+			    own, kernels, s->name, s->packages, s->apps,
+			    "home", answer_lang(ans->keyboard), at,
+			    strcmp(ans->dark, "yes") == 0 ? "dark" : "light",
 			    (char *)NULL);
 			free(desc);
-			step_cmd(p, "and to it alone", NULL, "chmod", "0600", at,
-			    (char *)NULL);
-		} else {
 			hat = xasprintf("%s%s", target, home);
 			desc = xasprintf("make %s's home", s->name);
 			step_cmd(p, desc, NULL, "mkdir", "-p", hat,
@@ -487,6 +518,16 @@ plan_byol_sessions(const struct install_answer *ans, size_t base,
 		free(at);
 		free(uid);
 		free(ugid);
+	}
+	for (i = 0; (d = answer_shape_def(i)) != NULL; i++) {
+		if (!answer_shape_listed(ans, d->name) ||
+		    (sh = answer_shape(ans, d->name)) == NULL)
+			continue;
+		plan_byol_disk(d->name, root, sizeof(root));
+		at = xasprintf("%s%s", target, root);
+		byol_vm_disk(p, ans, at, mnt, tool, own, kernels, d->name,
+		    sh->packages, sh->apps, "0:0", "0444");
+		free(at);
 	}
 	if (shared)
 		plan_byol_share(target, tool, p);

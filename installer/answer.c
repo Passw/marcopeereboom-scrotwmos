@@ -541,12 +541,70 @@ v_dns(const char *s)
 	return (list_why(s, 3, v_host));
 }
 
+/*
+ * The shapes a session may start: a viewer with no network, a browser
+ * with its owner's at most and a GPU path the VMs share (design-disposable
+ * rules 5 and 7).  Their packages and program are the owner's to change.
+ */
+static const struct install_shape_def	shape_defs[INSTALL_SHAPES] = {
+	{ "viewer",	"shell,documents",	"",		"gvim -f",
+	    "none",	NULL },
+	{ "browser",	"shell,firefox",	"",		"firefox",
+	    "full",	"graphics" },
+};
+
+const struct install_shape_def *
+answer_shape_def(size_t i)
+{
+	return (i < INSTALL_SHAPES ? &shape_defs[i] : NULL);
+}
+
+/* A shape's name. */
+static const char *
+v_shape(const char *s)
+{
+	size_t	i;
+
+	for (i = 0; i < INSTALL_SHAPES; i++)
+		if (strcmp(s, shape_defs[i].name) == 0)
+			return (NULL);
+	return ("not viewer or browser");
+}
+
+int
+answer_shape_named(const char *s)
+{
+	return (v_shape(s) == NULL);
+}
+
+/* The shapes a session starts: "none", or a comma list of them. */
+static const char *
+v_disposables(const char *s)
+{
+	return (strcmp(s, "none") == 0 ? NULL :
+	    list_why(s, INSTALL_SHAPES, v_shape));
+}
+
+/* A program[] line's command: a word, then plain arguments. */
+static const char *
+v_command(const char *s)
+{
+	if (s[0] != '\0' && strchr(LOWER, (unsigned char)s[0]) == NULL)
+		return ("must start with a lowercase letter");
+	return (charset(s, LOWER UPPER DIGIT " -_./=:,", "letters, digits, "
+	    "spaces and - _ . / = : , only", 128));
+}
+
 /* A world's name: its images are named for it, so a short, plain word. */
 static const char *
 v_world_name(const char *s)
 {
-	/* Nor the share's group's name, which a session's would shadow. */
-	if (strcmp(s, "host") == 0 || strcmp(s, SESSION_SHARE_GROUP) == 0)
+	/*
+	 * Nor the share's group's name, which a session's would shadow,
+	 * nor a disposable's, a session of its own (answer_shape_def).
+	 */
+	if (strcmp(s, "host") == 0 || strcmp(s, SESSION_SHARE_GROUP) == 0 ||
+	    v_shape(s) == NULL)
 		return ("reserved");
 	if (s[0] != '\0' && strchr(LOWER, (unsigned char)s[0]) == NULL)
 		return ("must start with a lowercase letter");
@@ -599,6 +657,8 @@ static const struct {
 	{ "agentic",		"python3 python3-pip make gcc nodejs "
 	    "github-cli fd git curl jq ripgrep" },
 	{ "office",		"libreoffice zathura zathura-pdf-mupdf" },
+	/* A viewer's: what a disposable opens a stranger's file with. */
+	{ "documents",		"mupdf" },
 	{ "rescue",		"cryptsetup device-mapper xfsprogs dosfstools "
 	    "e2fsprogs gptfdisk parted nvme-cli smartmontools hdparm ddrescue "
 	    "testdisk efibootmgr pv curl" },
@@ -1045,6 +1105,7 @@ static const struct field world_fields[] = {
 	{ "world_pids_max",	offsetof(struct install_world, pids_max),	0, v_menu },
 	{ "world_share",	offsetof(struct install_world, share),		0, v_yesno },
 	{ "world_gpu",		offsetof(struct install_world, gpu),		0, v_gpu },
+	{ "world_disposables",	offsetof(struct install_world, disposables),	0, v_disposables },
 };
 
 #define NWORLD_FIELDS	(sizeof(world_fields) / sizeof(world_fields[0]))
@@ -1059,6 +1120,7 @@ static const struct field session_fields[] = {
 	{ "world_session_apps",	offsetof(struct install_session, apps),		0, v_apps },
 	{ "world_session_share", offsetof(struct install_session, share),	0, v_yesno },
 	{ "world_session_gpu",	offsetof(struct install_session, gpu),		0, v_gpu },
+	{ "world_session_disposables", offsetof(struct install_session, disposables), 0, v_disposables },
 };
 
 #define NSESSION_FIELDS	(sizeof(session_fields) / sizeof(session_fields[0]))
@@ -1076,10 +1138,20 @@ static const struct field byol_session_fields[] = {
 	{ "session_packages",	offsetof(struct install_session, packages),	0, v_pkgsets },
 	{ "session_apps",	offsetof(struct install_session, apps),		0, v_apps },
 	{ "session_share",	offsetof(struct install_session, share),	0, v_yesno },
+	{ "session_disposables", offsetof(struct install_session, disposables), 0, v_disposables },
 };
 
 #define NBYOL_SESSION_FIELDS \
 	(sizeof(byol_session_fields) / sizeof(byol_session_fields[0]))
+
+/* A shape's keys: its name the selector. */
+static const struct field shape_fields[] = {
+	{ "shape_packages",	offsetof(struct install_shape, packages),	0, v_pkgsets },
+	{ "shape_apps",		offsetof(struct install_shape, apps),		0, v_apps },
+	{ "shape_program",	offsetof(struct install_shape, program),	0, v_command },
+};
+
+#define NSHAPE_FIELDS	(sizeof(shape_fields) / sizeof(shape_fields[0]))
 
 static const struct field *
 field_in(const struct field *tab, size_t n, const char *name)
@@ -1100,8 +1172,10 @@ field_any(const char *name)
 
 	if ((f = field_in(fields, NFIELDS, name)) == NULL &&
 	    (f = field_in(world_fields, NWORLD_FIELDS, name)) == NULL &&
-	    (f = field_in(session_fields, NSESSION_FIELDS, name)) == NULL)
-		f = field_in(byol_session_fields, NBYOL_SESSION_FIELDS, name);
+	    (f = field_in(session_fields, NSESSION_FIELDS, name)) == NULL &&
+	    (f = field_in(byol_session_fields, NBYOL_SESSION_FIELDS,
+	    name)) == NULL)
+		f = field_in(shape_fields, NSHAPE_FIELDS, name);
 	return (f);
 }
 
@@ -1254,6 +1328,17 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 			return (-1);
 		}
 		slot = field_slot(ans, f);
+	} else if ((f = field_in(shape_fields, NSHAPE_FIELDS, name)) != NULL) {
+		/* A shape's key: the selector one of the shapes. */
+		if (selector == NULL || v_shape(selector) != NULL) {
+			if (asprintf(emsg, "%s: needs shape, %s[viewer] or "
+			    "%s[browser]", name, name, name) == -1)
+				*emsg = NULL;
+			return (-1);
+		}
+		w = named_get(ans->shape, sizeof(ans->shape[0]), &ans->nshape,
+		    INSTALL_SHAPES, selector);
+		slot = field_slot(w, f);
 	} else {
 		/*
 		 * A world's key, a world session's or a byol session's: the
@@ -1372,6 +1457,13 @@ world_shape(const char *path, struct install_world *w, int dhcp,
 		return (-1);
 	}
 	answer_default(&w->gpu, "none");
+	/* An A/B world's own session starts disposables: no rescue's. */
+	answer_default(&w->disposables, "none");
+	if (strcmp(w->disposables, "none") != 0 && strcmp(w->kind, "ab") != 0) {
+		warnx("%s: world %s: disposables are A/B world's", path,
+		    w->name);
+		return (-1);
+	}
 	if (strcmp(w->gpu, "none") != 0 && (strcmp(w->kind, "ab") != 0 ||
 	    strcmp(w->isolation, "vm") != 0)) {
 		warnx("%s: world %s: held GPU is A/B world's VM's", path,
@@ -1462,6 +1554,7 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		answer_default(&s->apps, ans->world[w].apps);
 		answer_default(&s->share, "no");
 		answer_default(&s->gpu, "none");
+		answer_default(&s->disposables, "none");
 		if (strcmp(s->gpu, "none") != 0 &&
 		    strcmp(s->kind, "vm") != 0) {
 			warnx("%s: session %s: held GPU is VM's", path,
@@ -1513,6 +1606,7 @@ answer_byol_sessions(const char *path, struct install_answer *ans, int dhcp)
 		}
 		answer_default(&s->apps, "");
 		answer_default(&s->share, "no");
+		answer_default(&s->disposables, "none");
 		/* Its uid's account on the host is its name (plan.c). */
 		if (ans->user != NULL && strcmp(s->name, ans->user) == 0) {
 			warnx("%s: session %s: the login user's name", path,
@@ -1658,6 +1752,69 @@ answer_backup(const char *path, const struct install_answer *ans, int dom0)
 	return (0);
 }
 
+/* Each shape, its keys not given its own defaults. */
+static void
+answer_shapes(struct install_answer *ans)
+{
+	struct install_shape	*s;
+	size_t			 i;
+
+	for (i = 0; i < INSTALL_SHAPES; i++) {
+		s = named_get(ans->shape, sizeof(ans->shape[0]), &ans->nshape,
+		    INSTALL_SHAPES, shape_defs[i].name);
+		answer_default(&s->packages, shape_defs[i].packages);
+		answer_default(&s->apps, shape_defs[i].apps);
+		answer_default(&s->program, shape_defs[i].program);
+	}
+}
+
+const struct install_shape *
+answer_shape(const struct install_answer *ans, const char *name)
+{
+	size_t	i;
+
+	for (i = 0; i < ans->nshape; i++)
+		if (strcmp(ans->shape[i].name, name) == 0)
+			return (&ans->shape[i]);
+	return (NULL);
+}
+
+/* Does disposables, a session's (NULL: none given), list shape? */
+static int
+lists(const char *disposables, const char *shape)
+{
+	return (disposables != NULL && answer_has_set(disposables, shape));
+}
+
+int
+answer_shape_listed(const struct install_answer *ans, const char *shape)
+{
+	size_t	i;
+
+	for (i = 0; i < ans->nworld; i++)
+		if (answer_world_shape(ans, &ans->world[i], shape))
+			return (1);
+	for (i = 0; i < ans->nsession; i++)
+		if (lists(ans->session[i].disposables, shape))
+			return (1);
+	return (0);
+}
+
+int
+answer_world_shape(const struct install_answer *ans,
+    const struct install_world *w, const char *shape)
+{
+	size_t	i;
+
+	if (lists(w->disposables, shape))
+		return (1);
+	for (i = 0; i < ans->nvm; i++)
+		if (strcmp(ans->vm[i].world, w->name) == 0 &&
+		    lists(ans->vm[i].disposables, shape))
+			return (1);
+	return (0);
+}
+
 int
 answer_parse(const char *path, struct install_answer *ans)
 {
@@ -1761,6 +1918,7 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 	if (!dom0)
 		answer_default(&ans->packages, "shell");
+	answer_shapes(ans);
 	/*
 	 * The devices approved at install: a dom0's, whose monitor gives
 	 * them; byol's own OS drives its cards.
@@ -1913,6 +2071,11 @@ answer_free(struct install_answer *ans)
 	for (i = 0; i < ans->nrom_approve; i++) {
 		free(ans->rom_approve[i].addr);
 		free(ans->rom_approve[i].value);
+	}
+	for (i = 0; i < ans->nshape; i++) {
+		free(ans->shape[i].name);
+		for (j = 0; j < NSHAPE_FIELDS; j++)
+			free(*field_slot(&ans->shape[i], &shape_fields[j]));
 	}
 	memset(ans, 0, sizeof(*ans));
 }

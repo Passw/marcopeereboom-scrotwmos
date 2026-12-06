@@ -1108,7 +1108,8 @@ fill_root(int argc, char **argv)
 	lang = argv[8];
 	mnt = argv[9];
 	if (mnt[0] != '/' || own[0] != '/' || kernels[0] != '/' ||
-	    !answer_valid_world_name(session) ||
+	    (!answer_valid_world_name(session) &&
+	    !answer_shape_named(session)) ||
 	    !answer_valid("world_packages", sets) ||
 	    !answer_valid("world_apps", apps) ||
 	    !answer_valid("repo", repo) ||
@@ -4197,7 +4198,8 @@ root_prompt(int rootfd, const char *session)
 	n = snprintf(buf, sizeof(buf), "# scrotwmos: the session, the "
 	    "directory.\nPS1='%s:\\W \\$ '\n", session);
 	if (n < 0 || (size_t)n >= sizeof(buf) ||
-	    !answer_valid_world_name(session) ||
+	    (!answer_valid_world_name(session) &&
+	    !answer_shape_named(session)) ||
 	    dirs_in(rootfd, "etc/profile.d") != 0 ||
 	    (d = dir_in(rootfd, "etc/profile.d")) < 0) {
 		warnx("etc/profile.d/scrotwmos-prompt.sh in image");

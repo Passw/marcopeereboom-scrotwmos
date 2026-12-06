@@ -7338,17 +7338,31 @@ session_add_legs(char *espdev, const char *efi, const char *store,
     char *const sv[])
 {
 	char		 c[2][4096], r[2][2][64], h[2][64], p[700], *lv[8];
-	char		 c0[4096];
+	char		 c0[4096], shp[2][64];
 	uint8_t		 b[KEYS_CONFIG_BOOT_LEN];
 	struct stat	 sb;
 	struct timespec	 t;
 	ssize_t		 n0;
 	int		 ok, s, i;
 
-	TEST("swmtool session add: a container and a VM, list, dump");
-	ok = session_run("lsa", "add\nbox\ncontainer\n6\n\n\n\n\n"
-	    "add\nvm3\nvm\n7\n\n\n\ndone\n", sv) == 0 &&
-	    logged("lsa", "session: written");
+	TEST("swmtool session add: a container and a VM, list, dump; the VM's "
+	    "viewer, as the install makes it, in no session list");
+	ok = session_run("lsa", "add\nbox\ncontainer\n6\n\n\n\n\n\n"
+	    "add\nvm3\nvm\n7\n\n\n\nviewer\n\n\n\ndone\n", sv) == 0 &&
+	    logged("lsa", "session: written") &&
+	    logged("lsa", "Disposables for vm3? (viewer") &&
+	    logged("lsa", "Program the viewer runs? [gvim -f] ") &&
+	    !logged_quiet("lsa", "  viewer: vm");
+	for (s = 0; ok && s < 2; s++)
+		ok = conf_of(espdev, efi, s, c[s], sizeof(c[s]), b) == 0 &&
+		    strstr(c[s], "session_disposable[vm3]\t= viewer\n") !=
+		    NULL && strstr(c[s], "session_disposable[box]") == NULL &&
+		    strstr(c[s], "session_class[viewer]\t= disposable\n") !=
+		    NULL && strstr(c[s], "program[viewer]\t= gvim -f\n") !=
+		    NULL && strstr(c[s], "session_uid[viewer]") == NULL &&
+		    in_store(store, c[s], "session_image", "viewer", shp[s],
+		    sizeof(shp[s]));
+	ok = ok && strcmp(shp[0], shp[1]) == 0;
 	for (s = 0; ok && s < 2; s++)
 		ok = conf_of(espdev, efi, s, c[s], sizeof(c[s]), b) == 0 &&
 		    strstr(c[s], "session_isolation[box]\t= container\n") !=
@@ -7375,7 +7389,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	lv[7] = NULL;
 	ok = ok && session_run("lsl", "", lv) == 0 &&
 	    logged("lsl", "box: container") && logged("lsl", "vm3: vm") &&
-	    logged("lsl", "workspaces 6");
+	    logged("lsl", "workspaces 6") && !logged_quiet("lsl", "viewer:");
 	lv[6] = (char *)"dump";
 	ok = ok && session_run("lsd", "", lv) == 0 &&
 	    logged("lsd", "--- slot A's dom0.conf") &&
@@ -7433,7 +7447,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	    "nothing written, its images gone");
 	{
 		static const char *const	typed[] = { "add", "box9",
-		    "container", "6", "", "", "", "", E2E_TTY_INTR };
+		    "container", "6", "", "", "", "", "", E2E_TTY_INTR };
 		static struct tty_leg		tl;
 		char				f[600];
 		int				rc;
@@ -7470,11 +7484,11 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	 * what box2 left in a share is no new session's.  box3 goes too.
 	 */
 	TEST("swmtool session: a uid once given, never given again");
-	ok = ok && session_run("lsu0", "add\nbox2\ncontainer\n6\n\n\n\n\n"
+	ok = ok && session_run("lsu0", "add\nbox2\ncontainer\n6\n\n\n\n\n\n"
 	    "done\n", sv) == 0 && conf_of(espdev, efi, 0, c[0], sizeof(c[0]),
 	    b) == 0 && strstr(c[0], "session_uid[box2]\t= 500006\n") != NULL;
 	ok = ok && session_run("lsu1", "box2\nyes\ndone\n", sv) == 0 &&
-	    session_run("lsu2", "add\nbox3\ncontainer\n6\n\n\n\n\n"
+	    session_run("lsu2", "add\nbox3\ncontainer\n6\n\n\n\n\n\n"
 	    "done\n", sv) == 0;
 	for (s = 0; ok && s < 2; s++)
 		ok = conf_of(espdev, efi, s, c[s], sizeof(c[s]), b) == 0 &&
@@ -7491,12 +7505,13 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		FAILM("a removed session's uid was given again");
 
 	/*
-	 * Three roots, the world's, vm2's (session_change kept it) and
-	 * vm3's: update maps them all while the master is open, then runs
+	 * Four roots, the world's, vm2's (session_change kept it), vm3's
+	 * and its viewer's, a shape's updated with the release as every
+	 * root: update maps them all while the master is open, then runs
 	 * xbps in each (the stand-in, laid in each).
 	 */
 	TEST("swmtool update-root: "
-	    "every root of the world, its own and its VMs'");
+	    "every root of the world, its own, its VMs' and its shapes'");
 	{
 		uint8_t	 m[KEYS_MASTER_LEN];
 		char	 smnt[600], own[64], vm2[64], got[600], pf[600], *uv[8];
@@ -7512,7 +7527,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    sizeof(own)) && in_store(store, c[0], "session_image",
 		    "vm2", vm2, sizeof(vm2)) && root_standin(smnt, m, own) ==
 		    0 && root_standin(smnt, m, vm2) == 0 &&
-		    root_standin(smnt, m, r[0][1]) == 0;
+		    root_standin(smnt, m, r[0][1]) == 0 &&
+		    root_standin(smnt, m, shp[0]) == 0;
 		at("pwu4", pf, sizeof(pf));
 		puts_to(pf, "marco banana12\n", 0600);
 		uv[0] = swmtool;
@@ -7525,13 +7541,15 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[7] = NULL;
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && run_log("lu4", NULL, NULL, uv) == 0 &&
-		    logged("lu4", "Updating the packages of 3 roots... ") &&
+		    logged("lu4", "Updating the packages of 4 roots... ") &&
 		    !logged_quiet("lu4", "xbps: done") &&
 		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 &&
 		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 &&
 		    root_holds(smnt, m, r[0][1], "added", got, sizeof(got)) &&
+		    strcmp(got, UPDATED) == 0 &&
+		    root_holds(smnt, m, shp[0], "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 && no_mappers();
 		(void)unsetenv("SWM_XBPS");
 		explicit_bzero(m, sizeof(m));
@@ -7582,7 +7600,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    strlen(nv), nv) == 0 && no_mappers();
 		(void)unsetenv("SWM_XBPS");
 		ok = ok && session_run("lsg1", "add\nvm4\nvm\n8\n\n\n\ngraphics\n"
-		    "done\n", sv) == 0 && conf_of(espdev, efi, 0, c[0],
+		    "\ndone\n", sv) == 0 && conf_of(espdev, efi, 0, c[0],
 		    sizeof(c[0]), b) == 0 &&
 		    strstr(c[0], "session_gpu[vm4]\t= graphics\n") != NULL;
 		ok = ok && session_run("lsg2", "vm4\nyes\ndone\n", sv) == 0;
@@ -7781,7 +7799,7 @@ static void
 world_legs(char *espdev, const char *efi, const char *store)
 {
 	static const char	 add[] = "add\nab\nw2\nw2a\nw2b\ncontainer\n"
-	    "\n\n\n\nyes\nyes\n\n";
+	    "\n\n\n\nyes\nyes\n\n\n";
 	char			 pf[600], nf[600], c[2][4096], lab[4][64];
 	char			 td[POINTS_DIR_MAX + 1], tdp[PATH_MAX];
 	char			 tf[PATH_MAX + 16];
@@ -7944,7 +7962,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	(void)snprintf(ga, sizeof(ga), "%s/%s", sa, SESSION_GPU_DIR);
 	ng = entries(ga, NULL);
 	ok = ok && script_run("lwf", "add\nab\nw4\nw4a\nw4b\ncontainer\n"
-	    "\n\n\n\nyes\nyes\n\n", "fill-bad", wv) != 0 && ne > 0 &&
+	    "\n\n\n\nyes\nyes\n\n\n", "fill-bad", wv) != 0 && ne > 0 &&
 	    ns > 0 && entries(efi, espdev) == ne &&
 	    entries(store, NULL) == ns &&
 	    conf_as(espdev, efi, "w4a", "grape123", c[1], sizeof(c[1]), b) !=
@@ -7983,7 +8001,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		(void)snprintf(j, sizeof(j), "%s/%s", store, PROVISION_ADDING);
 		(void)setenv("SWM_CRASH", "1", 1);
 		cut = script_run("lwc", "add\nab\nw5\nw5a\nw5b\ncontainer\n"
-		    "\n\n\n\nyes\nyes\n\n", "fill", wv);
+		    "\n\n\n\nyes\nyes\n\n\n", "fill", wv);
 		(void)unsetenv("SWM_CRASH");
 		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
 		    entries(efi, espdev) > ne && entries(store, NULL) > ns &&
@@ -8012,7 +8030,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		puts_to(nf, "w6a grape123\nw6b lemon123\n", 0600);
 		(void)setenv("SWM_CRASH", "after", 1);
 		cut = script_run("lwk", "add\nab\nw6\nw6a\nw6b\ncontainer\n"
-		    "\n\n\n\nyes\nyes\n\n", "fill", wv);
+		    "\n\n\n\nyes\nyes\n\n\n", "fill", wv);
 		(void)unsetenv("SWM_CRASH");
 		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
 		    slots_of(espdev, efi) == n1 + 2;
@@ -8099,7 +8117,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	TEST("swmtool world: a credential that opens a world is refused");
 	puts_to(nf, "marco banana12\nw3b lemon123\n", 0600);
 	ok = ok && session_run("lwr", "add\nab\nw3\nmarco\nw3b\ncontainer\n"
-	    "\n\n\n\nyes\nyes\n\n", wv) != 0 &&
+	    "\n\n\n\nyes\nyes\n\n\n", wv) != 0 &&
 	    logged("lwr", "open world already");
 	if (ok && !mounted_under(efi))
 		PASS();
@@ -12264,6 +12282,104 @@ byol_fill(struct built *b)
 	else
 		FAILM(buf);
 
+	TEST("byol's shapes: a session lists them, each a disposable VM on a "
+	    "disk of its own, the config taken");
+	{
+		static const char *const	want[] = {
+		    "session_disposable[dev-a]\t= viewer\n",
+		    "session_disposable[dev-a]\t= browser\n",
+		    "session_class[viewer]\t= disposable\n"
+		    "session_isolation[viewer]\t= vm\n"
+		    "session_disk[viewer]\t= /var/lib/scrotwmos/vm/viewer.img\n"
+		    "session_net[viewer]\t= none\n"
+		    "session_daemon[viewer]\t= "
+		    "/usr/lib/scrotwmos/build/vmm/swm-vmm\n"
+		    "program[viewer]\t= gvim -f\n"
+		    "session_program[viewer]\t= viewer\n",
+		    "session_net[browser]\t= full\n",
+		    "session_gpu[browser]\t= graphics\n",
+		    "program[browser]\t= chromium\n" };
+		static const char *const	never[] = {
+		    "session_uid[viewer]", "session_uid[browser]",
+		    "session_color[viewer]",
+		    "session_disposable[dev-b]", "workspace_session[6]" };
+		struct install_answer	 ans;
+		char			*bconf = NULL, line[1400];
+
+		at("byol-shapes.plan", p, sizeof(p));
+		puts_to(p, "base = byol\nkeyboard = us\n"
+		    "disk = /dev/sdz\ntimezone = UTC\nuser = u\n"
+		    "password_hash = " HASH "\n"
+		    "session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
+		    "session_disposables[dev-a] = viewer,browser\n"
+		    "shape_program[browser] = chromium\n"
+		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n", 0600);
+		ok = answer_parse(p, &ans) == 0 &&
+		    (bconf = appliance_byol_conf(&ans)) != NULL;
+		(void)snprintf(buf, sizeof(buf), "not parsed or no config");
+		for (i = 0; ok && i < sizeof(want) / sizeof(want[0]); i++)
+			if (count_of(bconf, want[i]) != 1) {
+				(void)snprintf(buf, sizeof(buf), "not once: %s",
+				    want[i]);
+				ok = 0;
+			}
+		for (i = 0; ok && i < sizeof(never) / sizeof(never[0]); i++)
+			if (strstr(bconf, never[i]) != NULL) {
+				(void)snprintf(buf, sizeof(buf), "there: %s",
+				    never[i]);
+				ok = 0;
+			}
+		if (ok) {
+			at("byol-shapes.conf", p, sizeof(p));
+			puts_to(p, bconf, 0600);
+			(void)snprintf(line, sizeof(line),
+			    "'%s/conf_check' '%s' 2>&1", bindir, p);
+			ok = system(line) == 0;
+			(void)snprintf(buf, sizeof(buf),
+			    "conf_check refused it");
+		}
+		/*
+		 * swmtool session's add: a session's list, and the lines of a
+		 * shape new to the box (plan_disposables' got), as the
+		 * install's.
+		 */
+		if (ok) {
+			struct install_session	 x;
+			struct install_shape	 g[INSTALL_SHAPES];
+			char			*one;
+			int			 u;
+
+			memset(&x, 0, sizeof(x));
+			memset(g, 0, sizeof(g));
+			x.name = (char *)"dev-c";
+			x.kind = (char *)"vm";
+			x.ws = (char *)"6";
+			x.net = (char *)"guest";
+			x.share = (char *)"no";
+			x.disposables = (char *)"viewer";
+			g[0].name = (char *)"viewer";
+			g[0].program = (char *)"mupdf";
+			ok = (one = byol_session_add(strdup("modkey\t\t\t= "
+			    "Mod4\n"), &x, g, "C.UTF-8", &u)) != NULL &&
+			    count_of(one, "session_disposable[dev-c]\t= "
+			    "viewer\n") == 1 &&
+			    count_of(one, "session_class[viewer]\t= "
+			    "disposable\n") == 1 &&
+			    count_of(one, "session_disk[viewer]\t= "
+			    "/var/lib/scrotwmos/vm/viewer.img\n") == 1 &&
+			    count_of(one, "program[viewer]\t= mupdf\n") == 1 &&
+			    count_of(one, "[browser]") == 0;
+			free(one);
+			(void)snprintf(buf, sizeof(buf), "an add's shape");
+		}
+		free(bconf);
+		answer_free(&ans);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
 	TEST("byol's session editor: a name, workspaces, room refused as the "
 	    "install refuses them");
 	{
@@ -12300,8 +12416,8 @@ byol_fill(struct built *b)
 		x.share = (char *)"no";
 		for (k = 0; ok && k < INSTALL_BYOL_SESSIONS_MAX - 2; k++) {
 			(void)snprintf(xn, sizeof(xn), "x%d", k);
-			ok = (bconf = byol_session_add(bconf, &x, "C.UTF-8",
-			    &u)) != NULL && u == k + 2;
+			ok = (bconf = byol_session_add(bconf, &x, NULL,
+			    "C.UTF-8", &u)) != NULL && u == k + 2;
 		}
 		if (ok)
 			(void)snprintf(buf, sizeof(buf), "room");
@@ -12345,7 +12461,7 @@ byol_fill(struct built *b)
 		s.net = (char *)"full";
 		s.kind = (char *)"container";
 		s.share = (char *)"no";
-		ok = ok && (bconf = byol_session_add(bconf, &s,
+		ok = ok && (bconf = byol_session_add(bconf, &s, NULL,
 		    "de_DE.UTF-8", &u)) != NULL && u == 2 &&
 		    strncmp(bconf, was, strlen(was)) == 0;
 		(void)snprintf(buf, sizeof(buf), "added: the old lines first");
@@ -12404,8 +12520,8 @@ byol_fill(struct built *b)
 			s.name = (char *)"dev-d";
 			s.ws = (char *)"3";
 			s.kind = (char *)"vm";
-			ok = (bconf = byol_session_add(bconf, &s, "C.UTF-8",
-			    &u)) != NULL && u == 3 &&
+			ok = (bconf = byol_session_add(bconf, &s, NULL,
+			    "C.UTF-8", &u)) != NULL && u == 3 &&
 			    count_of(bconf, "session_uid[dev-d]\t= 500004\n") ==
 			    1 && count_of(bconf, "session_disk[dev-d]\t= "
 			    "/var/lib/scrotwmos/vm/dev-d.img\n") == 1 &&
@@ -12419,8 +12535,8 @@ byol_fill(struct built *b)
 		free(bconf);
 		if (ok) {
 			ok = (bconf = strdup("modkey\t\t\t= Mod4\n")) != NULL &&
-			    (bconf = byol_session_add(bconf, &s, "C.UTF-8",
-			    &u)) != NULL && u == 0 && count_of(bconf,
+			    (bconf = byol_session_add(bconf, &s, NULL,
+			    "C.UTF-8", &u)) != NULL && u == 0 && count_of(bconf,
 			    "session_uid[dev-d]\t= 500001\n") == 1;
 			free(bconf);
 			(void)snprintf(buf, sizeof(buf), "the first uid");

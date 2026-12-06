@@ -4023,6 +4023,27 @@ conf_networked(const char *conf)
 	    strstr(conf, "\nnet_uplink\t\t= ") != NULL);
 }
 
+/* Is session nm of conf a disposable's (session_class)?  1 or 0. */
+static int
+conf_disposable(const char *conf, const char *nm)
+{
+	char	b[16];
+
+	return (strcmp(conf_get(conf, "session_class", nm, "", "", b,
+	    sizeof(b)), "disposable") == 0);
+}
+
+/* Each disposable conf has already, have[] by its place (answer_shape_def). */
+static void
+conf_disposables(const char *conf, int have[INSTALL_SHAPES])
+{
+	const struct install_shape_def	*d;
+	size_t				 j;
+
+	for (j = 0; (d = answer_shape_def(j)) != NULL; j++)
+		have[j] = conf_disposable(conf, d->name);
+}
+
 /* Menu m in a world whose config is conf: its own with no network. */
 static const char *const *
 conf_menu(const char *conf, const struct world_menu *m)
@@ -4267,16 +4288,20 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 {
 	static const char *const	 isos[] = { "container", "vm", NULL };
 	const struct world_menu		*m;
+	const struct install_shape_def	*d;
+	struct install_shape		 got[INSTALL_SHAPES];
 	struct upgrade_blob		 hb;
 	struct statvfs			 sv;
 	const char			*fill[12];
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
 	char				*pk = NULL, *ap = NULL, *out, *l;
-	char				*gpu = NULL;
+	char				*gpu = NULL, *disp = NULL;
 	const char			*def, *why;
 	const char *const		*menu;
 	char				*v[3] = { NULL, NULL, NULL };
 	char				*lab[UPGRADE_SLOTS + 1] = { NULL };
+	char				*slab[INSTALL_SHAPES] = { NULL };
+	int				 have[INSTALL_SHAPES];
 	char				 probe[96], uid[16], lb[64];
 	char				 own[64];
 	unsigned int			 used = 0, mask, w;
@@ -4285,6 +4310,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	FILE				*f;
 
 	memset(&hb, 0, sizeof(hb));
+	memset(got, 0, sizeof(got));
 	for (l = conf[UPGRADE_A]; *l != '\0'; l = NEXT_LINE(l))
 		if (sscanf(l, "workspace_session[%u]", &w) == 1 && w >= 1 &&
 		    w <= INSTALL_WS_MAX)
@@ -4362,6 +4388,10 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		if ((share = ask_yes(probe, 0)) < 0)
 			goto none;
 	}
+	/* Its disposables, as the install asks them: a new one made too. */
+	conf_disposables(conf[UPGRADE_A], have);
+	if (plan_disposables(nm, in->repo, &in->gpu, &disp, have, got) != 0)
+		goto none;
 	if (fstatvfs(sfd, &sv) != 0)
 		goto out;
 	/*
@@ -4398,6 +4428,21 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		    fill) != 0 || (made[(*nmade)++] = strdup(lab[t])) == NULL)
 			goto out;
 	}
+	/* Each new shape's root, as the install makes it (appliance_worlds). */
+	for (j = 0; (d = answer_shape_def(j)) != NULL; j++) {
+		if (got[j].name == NULL)
+			continue;
+		root_fill_argv(fill, in->fill, in->repo, in->own, in->kernels,
+		    d->name, got[j].packages, got[j].apps, 1,
+		    conf_lang(conf[UPGRADE_A], lb, sizeof(lb)));
+		printf("disposable %s: root image, made and filled\n",
+		    d->name);
+		if ((slab[j] = label_new()) == NULL ||
+		    provision_image_make(sfd, master, NULL, slab[j],
+		    (uint64_t)sv.f_blocks * sv.f_frsize, fill) != 0 ||
+		    (made[(*nmade)++] = strdup(slab[j])) == NULL)
+			goto out;
+	}
 	for (t = 0; t < UPGRADE_SLOTS && conf[t] != NULL; t++) {
 		out = NULL;
 		if ((f = open_memstream(&out, &olen)) == NULL)
@@ -4408,7 +4453,12 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		if (!vm)
 			appliance_container_lines(f, nm, v[1], v[2],
 			    lab[UPGRADE_SLOTS], 0);
+		appliance_disposable_lines(f, nm, disp);
 		appliance_ws_lines(f, nm, mask);
+		for (j = 0; (d = answer_shape_def(j)) != NULL; j++)
+			if (got[j].name != NULL)
+				appliance_shape_lines(f, d, &got[j], slab[j],
+				    conf_networked(conf[t]));
 		if (fclose(f) != 0) {
 			free(out);
 			goto out;
@@ -4425,6 +4475,10 @@ out:
 	blob_free(&hb);
 	for (t = 0; t <= UPGRADE_SLOTS; t++)
 		free(lab[t]);
+	for (j = 0; j < INSTALL_SHAPES; j++)
+		free(slab[j]);
+	plan_shapes_free(got);
+	free(disp);
 	for (j = 0; j < 3; j++)
 		free(v[j]);
 	free(nm);
@@ -4453,7 +4507,7 @@ sess_show(char *conf[UPGRADE_SLOTS], int mode)
 		printf("--- slot %s's dom0.conf\n%s", slot_name[t], conf[t]);
 	for (l = conf[UPGRADE_A]; mode == 'l' && *l != '\0'; l = NEXT_LINE(l)) {
 		if (sscanf(l, "session_isolation[%63[^]]] = %15s", nm, iso) !=
-		    2)
+		    2 || conf_disposable(conf[UPGRADE_A], nm))
 			continue;
 		printf("%s: %s", nm, iso);
 		for (j = 0; j < sizeof(key) / sizeof(key[0]); j++)
@@ -4485,8 +4539,9 @@ session_on(int espfd, void *arg)
 	const char		*name[SESSION_MAX + 1];
 	char			*conf[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*gone[UPGRADE_SLOTS + 1][INSTALL_SESSIONS_MAX];
-	/* A root and a home a session. */
-	char			*made[INSTALL_SESSIONS_MAX * 2];
+	/* A root and a home a session, and its new shapes' roots. */
+	char			*made[2 * INSTALL_SESSIONS_MAX +
+				    INSTALL_SHAPES];
 	char			 iso[SESSION_MAX][16], nm[SESSION_MAX][64];
 	char			 own_b[64], img[PATH_MAX], *pick, *l;
 	size_t			 n, ngone = 0, nmade = 0, i, len[UPGRADE_SLOTS];
@@ -4541,7 +4596,8 @@ session_on(int espfd, void *arg)
 		    l += strcspn(l, "\n") + (l[strcspn(l, "\n")] == '\n'))
 			if (strncmp(l, "session_isolation[", 18) == 0 &&
 			    sscanf(l, "session_isolation[%63[^]]] = %15s",
-			    nm[n], iso[n]) == 2) {
+			    nm[n], iso[n]) == 2 &&
+			    !conf_disposable(conf[UPGRADE_A], nm[n])) {
 				name[n] = nm[n];
 				printf("  %s: %s\n", nm[n], iso[n]);
 				n++;
@@ -4560,8 +4616,12 @@ session_on(int espfd, void *arg)
 		if (i == n + 1)
 			break;
 		if (i == n) {
-			/* A root and a home an add: what one run can hold. */
-			if (nmade + 2 > sizeof(made) / sizeof(made[0])) {
+			/*
+			 * A root and a home an add, and its new shapes'
+			 * roots: what one run can hold.
+			 */
+			if (nmade + 2 + INSTALL_SHAPES > sizeof(made) /
+			    sizeof(made[0])) {
 				warnx("session: no more adds in this run; "
 				    "write what is done, then run again");
 				continue;
@@ -5661,7 +5721,7 @@ out:
 /* swmtool add: packages into the user's slot's root, in place. */
 #define ADD_CONF_MAX	256	/* past any root's path */
 /* A world's roots: its own, and each session's. */
-#define ADD_ROOTS_MAX	(1 + INSTALL_SESSIONS_MAX)
+#define ADD_ROOTS_MAX	(1 + INSTALL_SESSIONS_MAX + INSTALL_SHAPES)
 struct add_root {
 	char		 img[ADD_CONF_MAX];
 	char		 sess[SESSION_NAME_MAX];
@@ -7685,8 +7745,11 @@ byol_root_at(const char *conf, const char *target, const char *nm, int vm,
 	const char	*path;
 	int		 n;
 
-	(void)snprintf(want, sizeof(want), vm ? INSTALL_BYOL_DATA
-	    "/vm/%s.img" : SESSION_ROOTS_ROOT "/%s", nm);
+	if (vm)
+		plan_byol_disk(nm, want, sizeof(want));
+	else
+		(void)snprintf(want, sizeof(want), SESSION_ROOTS_ROOT "/%s",
+		    nm);
 	path = conf_get(conf, vm ? "session_disk" : "session_rootfs", nm, "",
 	    "", b, sizeof(b));
 	n = snprintf(at, PATH_MAX, "%s%s", target, want);
@@ -7837,10 +7900,11 @@ byol_session_bad(const char *conf, const char *name, unsigned int ws)
 
 char *
 byol_session_add(char *conf, const struct install_session *s,
-    const char *lang, int *up)
+    const struct install_shape *got, const char *lang, int *up)
 {
-	char	*out = NULL, b[16];
-	size_t	 olen;
+	const struct install_shape_def	*d;
+	char	*out = NULL, b[16], disk[PATH_MAX];
+	size_t	 olen, j;
 	FILE	*f;
 	int	 n, u, slot, c = 0;
 
@@ -7864,6 +7928,12 @@ byol_session_add(char *conf, const struct install_session *s,
 	}
 	fputs(conf, f);
 	appliance_byol_session(f, s, u, slot, c, lang);
+	/* Each new shape, on its disk (plan_byol_sessions). */
+	for (j = 0; got != NULL && (d = answer_shape_def(j)) != NULL; j++)
+		if (got[j].name != NULL) {
+			plan_byol_disk(d->name, disk, sizeof(disk));
+			appliance_shape_lines(f, d, &got[j], disk, 1);
+		}
 	if (strcmp(s->share, "yes") == 0 && strstr(conf, "\nshare_dir") ==
 	    NULL)
 		appliance_share_lines(f, NULL);
@@ -8008,7 +8078,7 @@ byol_show(const char *conf)
 	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
 		if ((k = byol_session_line(l, nm, iso)) < 0)
 			printf("SESSION '%s': invalid, skipped\n", nm);
-		if (k <= 0)
+		if (k <= 0 || conf_disposable(conf, nm))
 			continue;
 		printf("  %s: %s, network %s, workspaces", nm, iso,
 		    conf_get(conf, "session_net", nm, "", "guest", b,
@@ -8112,6 +8182,27 @@ byol_no_own(const struct byol_sess *b)
 }
 
 /*
+ * The new disposables of got (plan_disposables) as the byol sessions they
+ * are, VMs on their disks, for byol_session_kept and _unbuild: into v,
+ * their count.
+ */
+static size_t
+byol_disposables(const struct install_shape *got,
+    struct install_session v[INSTALL_SHAPES])
+{
+	static char	vm[] = "vm";
+	size_t		j, n = 0;
+
+	memset(v, 0, INSTALL_SHAPES * sizeof(v[0]));
+	for (j = 0; j < INSTALL_SHAPES; j++)
+		if (got[j].name != NULL) {
+			v[n].name = got[j].name;
+			v[n++].kind = vm;
+		}
+	return (n);
+}
+
+/*
  * A session added: the install's questions, its root built and filled
  * (plan_byol_sessions), its lines written.  0, 1 refused or failed
  * (said), or -1.
@@ -8120,18 +8211,21 @@ static int
 byol_add(struct byol_sess *b)
 {
 	static const char *const	 isos[] = { "container", "vm", NULL };
-	struct install_session		 s;
+	struct install_shape		 got[INSTALL_SHAPES];
+	struct install_session		 s, v[INSTALL_SHAPES];
 	struct install_answer		 ans;
+	struct plan_held		 gpu;
 	const struct world_menu		*m;
 	struct plan			 p;
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
 	char				*net = NULL, *sets = NULL, *apps = NULL;
-	char				*sh = NULL, *conf, at[PATH_MAX];
-	char				 q[96], dark[4];
+	char				*sh = NULL, *disp = NULL, *conf;
+	char				 at[PATH_MAX], q[96], dark[4];
 	const char			*why;
-	size_t				 i;
-	int				 u, y, rc = -1;
+	size_t				 i, j, nv;
+	int				 have[INSTALL_SHAPES], u, y, rc = -1;
 
+	memset(got, 0, sizeof(got));
 	if ((why = byol_session_bad(b->conf, NULL, 0)) != NULL) {
 		warnx("SESSIONS: %s", why);
 		return (1);
@@ -8177,6 +8271,11 @@ byol_add(struct byol_sess *b)
 		goto none;
 	if ((sh = strdup(y ? "yes" : "no")) == NULL)
 		goto out;
+	/* Its disposables, as the install asks them: a new one made too. */
+	conf_disposables(b->conf, have);
+	plan_gpu("/sys", &gpu);
+	if (plan_disposables(nm, b->repo, &gpu, &disp, have, got) != 0)
+		goto none;
 	memset(&s, 0, sizeof(s));
 	s.name = nm;
 	s.ws = ws;
@@ -8185,9 +8284,10 @@ byol_add(struct byol_sess *b)
 	s.packages = sets;
 	s.apps = apps;
 	s.share = sh;
+	s.disposables = disp;
 	if ((conf = strdup(b->conf)) == NULL ||
-	    (conf = byol_session_add(conf, &s, answer_lang(b->kb), &u)) ==
-	    NULL) {
+	    (conf = byol_session_add(conf, &s, got, answer_lang(b->kb),
+	    &u)) == NULL) {
 		warn("byol_session_add");
 		goto out;
 	}
@@ -8201,6 +8301,10 @@ byol_add(struct byol_sess *b)
 	ans.dark = dark;
 	ans.session[0] = s;
 	ans.nsession = 1;
+	/* Its new shapes' disks; one the box has is not built again. */
+	for (j = 0; j < INSTALL_SHAPES; j++)
+		if (got[j].name != NULL)
+			ans.shape[ans.nshape++] = got[j];
 	memset(&p, 0, sizeof(p));
 	plan_byol_sessions(&ans, (size_t)u, b->root, b->tool, b->own,
 	    b->kernels, &p);
@@ -8211,7 +8315,11 @@ byol_add(struct byol_sess *b)
 	 * Nothing at its places (byol_session_kept, the lock held): what a
 	 * failure leaves there is this run's alone, and goes.
 	 */
-	if ((why = byol_session_kept(b->root, nm, at, sizeof(at))) != NULL) {
+	nv = byol_disposables(got, v);
+	for (j = 0, why = byol_session_kept(b->root, nm, at, sizeof(at));
+	    why == NULL && j < nv; j++)
+		why = byol_session_kept(b->root, v[j].name, at, sizeof(at));
+	if (why != NULL) {
 		warnx("'%s': %s kept; remove it first", nm, why);
 		plan_free(&p);
 		free(conf);
@@ -8221,6 +8329,8 @@ byol_add(struct byol_sess *b)
 	if (plan_execute(&p) != 0) {
 		warnx("SESSION %s: root not built; nothing written", nm);
 		byol_session_unbuild(b->root, &s);
+		for (j = 0; j < nv; j++)
+			byol_session_unbuild(b->root, &v[j]);
 		plan_free(&p);
 		free(conf);
 		rc = 1;
@@ -8232,6 +8342,8 @@ byol_add(struct byol_sess *b)
 	else {
 		warnx("SESSION %s: root removed", nm);
 		byol_session_unbuild(b->root, &s);
+		for (j = 0; j < nv; j++)
+			byol_session_unbuild(b->root, &v[j]);
 		rc = 1;
 	}
 	goto out;
@@ -8245,6 +8357,8 @@ out:
 	free(sets);
 	free(apps);
 	free(sh);
+	free(disp);
+	plan_shapes_free(got);
 	return (rc);
 }
 
@@ -8433,7 +8547,8 @@ byol_edit(struct byol_sess *b, int mode)
 		byol_show(b->conf);
 		for (n = 0, l = b->conf; *l != '\0' &&
 		    n < INSTALL_BYOL_SESSIONS_MAX; l = NEXT_LINE(l))
-			if (byol_session_line(l, nm[n], iso[n]) > 0) {
+			if (byol_session_line(l, nm[n], iso[n]) > 0 &&
+			    !conf_disposable(b->conf, nm[n])) {
 				name[n] = nm[n];
 				n++;
 			}

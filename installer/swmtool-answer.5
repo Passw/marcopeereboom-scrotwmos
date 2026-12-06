@@ -386,6 +386,8 @@ Package sets, separated by commas, each once:
 .Li agentic
 (what a coding agent uses: python3, make, gcc, nodejs, github-cli),
 .Li office ,
+.Li documents
+(mupdf),
 .Li nvidia ,
 and
 .Li rescue .
@@ -418,6 +420,17 @@ The world gets its share only if one of its sessions is in it, and a
 session not in it has no route to it.
 Rescue and decoy worlds take
 .Li no .
+.It Ic world_disposables Ns Bq Ar w
+.Li none
+(the default), or the shapes the world's own session starts,
+separated by commas:
+.Li viewer ,
+.Li browser ,
+or both.
+Each one is a disposable VM, made new for each start and gone when it
+ends; see
+.Sx Shapes .
+An A/B world's alone.
 .El
 .Ss Sessions
 An A/B world can have up to four sessions besides its own.
@@ -477,6 +490,51 @@ or
 whether the session is in its world's share.
 The default is
 .Li no .
+.It Ic world_session_disposables Ns Bq Ar s
+As
+.Ic world_disposables ,
+for the session.
+.El
+.Ss Shapes
+A shape is a session of its own that only a session which lists it
+starts, one disposable VM for each start, as
+.Ic session_class
+.Li disposable
+in
+.Xr scrotwmos.conf 5 .
+The install makes the image of each shape that a session lists, once for
+each world, root's and read-only to the VMs.
+.Li viewer
+has no network, runs
+.Li gvim -f ,
+and has mupdf;
+.Li browser
+has its owner's network at most, a GPU the VMs share, and runs
+.Li firefox .
+A world or a session cannot have a shape's name.
+The install offers
+.Li browser
+only on a box with a display GPU, which the VMs share.
+Each key takes the shape's name as its selector:
+.Bl -tag -width Ds
+.It Ic shape_packages Ns Bq Ar shape
+Package sets, as for a world.
+The default is
+.Li shell,documents
+for
+.Li viewer
+and
+.Li shell,firefox
+for
+.Li browser .
+.It Ic shape_apps Ns Bq Ar shape
+More packages, as for a world; none by default.
+.It Ic shape_program Ns Bq Ar shape
+The command the shape runs, starting with a lowercase letter: letters,
+digits, spaces, commas and
+the characters
+.Ql \&-_./=:\&
+only.
 .El
 .Sh BYOL
 These keys are for
@@ -681,6 +739,15 @@ mode 3770.
 The install makes that group,
 .Li swmshare ,
 and puts the login user in it, so the host reads and writes the share.
+.It Ic session_disposables Ns Bq Ar s
+As
+.Ic world_disposables .
+A shape's disk is
+.Pa /var/lib/scrotwmos/vm/ Ns Ar shape Ns Pa .img ,
+owned by root, mode 0444.
+The
+.Ic shape_*
+keys apply.
 .El
 .Sh EXAMPLES
 An appliance with an everyday world, a VM for development on
