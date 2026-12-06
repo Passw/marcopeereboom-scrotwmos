@@ -2229,6 +2229,7 @@ struct config_option configopt[] = {
 	{ "urgent_collapse",			setconfvalue,		SWM_S_URGENT_COLLAPSE },
 	{ "urgent_enabled",			setconfvalue,		SWM_S_URGENT_ENABLED },
 	{ "verbose_layout",			setconfvalue,		SWM_S_VERBOSE_LAYOUT },
+	{ "viewer",				setconfviewer,		0 },
 	{ "warp_focus",				setconfvalue,		SWM_S_WARP_FOCUS },
 	{ "warp_pointer",			setconfvalue,		SWM_S_WARP_POINTER },
 	{ "wayland_cursor_size",		setconfvalue,		SWM_S_WAYLAND_CURSOR_SIZE },

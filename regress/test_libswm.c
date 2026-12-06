@@ -810,6 +810,50 @@ two_done(struct swm_ctx *c)
 }
 
 /*
+ * viewer[type] = shape: on every screen; a type's own line before its
+ * major type's, before the star's; none with no line; the type's grammar
+ * and one line a type held at parse, a reload clears them.
+ */
+TEST(viewer_lines)
+{
+	struct swm_ctx	*c = two_ctx();
+	int		 i;
+
+	ASSERT_EQ(conf_parse("viewer[application/pdf] = pdf\n"
+	    "viewer[text/*] = gvim\n"), 0);
+	for (i = 0; i < 2; i++) {
+		ASSERT_STR_EQ(viewer_pick(&two_screen[i], "application/pdf"),
+		    "pdf");
+		ASSERT_STR_EQ(viewer_pick(&two_screen[i], "APPLICATION/PDF"),
+		    "pdf");
+		ASSERT_STR_EQ(viewer_pick(&two_screen[i], "text/plain"),
+		    "gvim");
+		ASSERT(viewer_pick(&two_screen[i], "image/png") == NULL);
+		ASSERT(viewer_pick(&two_screen[i], "text") == NULL);
+		ASSERT(viewer_pick(&two_screen[i], "textual/plain") == NULL);
+	}
+	ASSERT_EQ(conf_parse("viewer[*] = gvim\n"
+	    "viewer[text/plain] = pdf\n"), 0);
+	ASSERT_STR_EQ(viewer_pick(&two_screen[0], "image/png"), "gvim");
+	ASSERT_STR_EQ(viewer_pick(&two_screen[0], "text/plain"), "pdf");
+	ASSERT_STR_EQ(viewer_pick(&two_screen[0], "text/html"), "gvim");
+	/* The grammar, and one line a type. */
+	ASSERT_EQ(conf_parse("viewer[text/*] = pdf\n"), -1);
+	ASSERT_EQ(conf_parse("viewer = pdf\n"), -1);
+	ASSERT_EQ(conf_parse("viewer[text] = pdf\n"), -1);
+	ASSERT_EQ(conf_parse("viewer[*/plain] = pdf\n"), -1);
+	ASSERT_EQ(conf_parse("viewer[text/p*] = pdf\n"), -1);
+	ASSERT_EQ(conf_parse("viewer[/plain] = pdf\n"), -1);
+	ASSERT_EQ(conf_parse("viewer[image/png] =\n"), -1);
+	/* A reload's parse sets them again. */
+	for (i = 0; i < 2; i++)
+		session_cfg_reload_reset(&two_screen[i]);
+	ASSERT(viewer_pick(&two_screen[0], "application/pdf") == NULL);
+	ASSERT_EQ(two_screen[1].nviewers, 0);
+	two_done(c);
+}
+
+/*
  * A workspace's keys reach every screen, whatever the backend's screen
  * is, and the backend is asked to publish the names and the count
  * (swm-x11: EWMH).  swm-x11 never handed libswm its screens: these
@@ -1810,6 +1854,28 @@ TEST(binding_insert_custom)
 	ASSERT(bp != NULL);
 	ASSERT_EQ(bp->action, FN_QUIT);
 
+	swm_shutdown(c);
+}
+
+/*
+ * open_here is a key's alone: MOD+Shift+o at the start, and bound by
+ * name too.
+ */
+TEST(binding_open_here)
+{
+	struct swm_ctx		*c = swm_init();
+	struct swm_binding	*bp;
+
+	bp = binding_lookup(SWM_MOD_DEFAULT | SWM_MOD_SHIFT, KEYBIND,
+	    SWM_XK_o);
+	ASSERT(bp != NULL);
+	ASSERT_EQ(bp->action, FN_OPEN_HERE);
+	ASSERT_EQ(conf_parse("bind[open_here] = MOD+Shift+F9\n"), 0);
+	bp = binding_lookup(SWM_MOD_DEFAULT | SWM_MOD_SHIFT, KEYBIND,
+	    SWM_XK_F9);
+	ASSERT(bp != NULL);
+	ASSERT_EQ(bp->action, FN_OPEN_HERE);
+	ASSERT_EQ(binding_action_is_structural(FN_OPEN_HERE), 1);
 	swm_shutdown(c);
 }
 
@@ -3504,6 +3570,7 @@ main(void)
 	run_conf_early_takes_the_longest_net_ntp();
 
 	printf("\nTwo screens:\n");
+	run_viewer_lines();
 	run_workspace_keys_reach_every_screen();
 
 	printf("\nColors:\n");
@@ -3594,6 +3661,7 @@ main(void)
 	printf("\nKeybindings:\n");
 	run_binding_lookup_default_return();
 	run_binding_lookup_missing();
+	run_binding_open_here();
 	run_binding_remove_clears_entry();
 	run_binding_insert_custom();
 	run_binding_count_default_keys();

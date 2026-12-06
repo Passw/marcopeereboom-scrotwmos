@@ -334,6 +334,18 @@ struct swm_session {
 };
 TAILQ_HEAD(swm_session_list, swm_session);
 
+/*
+ * A viewer line (scrotwmos.conf(5)): a file of type, as a session claims
+ * it, opens in a start of shape.  type is a MIME type, a major type and
+ * a star after its slash, or a star alone.
+ */
+#define SWM_VIEWERS_MAX		64
+#define SWM_VIEWER_TYPE_MAX	128	/* BUS_OPEN_TYPE_MAX */
+struct swm_viewer {
+	char	*type;
+	char	*shape;
+};
+
 /* Session config option flags — passed as configopt.flags to setconfsession. */
 enum {
 	SWM_S_SESSION_ISOLATION,
@@ -607,6 +619,8 @@ struct swm_screen {
 	int			managed_count;
 	struct swm_win_list	iconified;
 	struct swm_session_list	sessions;	/* configured sessions */
+	struct swm_viewer	viewers[SWM_VIEWERS_MAX];
+	int			nviewers;
 	struct swm_session	*session_default; /* routes a workspace with no
 						   workspace_session; NULL means
 						   an unnamed workspace spawns
@@ -1111,6 +1125,9 @@ struct swm_session	*session_find_or_create(struct swm_screen *,
 			    const char *, char **);
 int			 setconfwssession(uint8_t, const char *, const char *,
 			    int, char **);
+int			 setconfviewer(uint8_t, const char *, const char *, int,
+			    char **);
+const char		*viewer_pick(struct swm_screen *, const char *type);
 int			 setconfsessiondefault(uint8_t, const char *,
 			    const char *, int, char **);
 struct swm_session	*ws_spawn_session(struct swm_workspace *);

@@ -61,6 +61,8 @@ struct swm_action	actions[FN_INVALID + 2] = {  /* +1 sentinel, +1 FN_INVALID */
 	    "Switch to the next layout." },
 	[FN_DISPOSABLE]		= { "disposable",	0, {0},
 	    "Start a disposable of this workspace's session." },
+	[FN_OPEN_HERE]		= { "open_here",	0, {0},
+	    "Open this session's last file in it, not in a disposable." },
 	[FN_FLIP_LAYOUT]	= { "flip_layout",	0, {.id = SWM_ARG_ID_FLIPLAYOUT},
 	    "Swap the master area and the stack area." },
 	[FN_FLOAT_TOGGLE]	= { "float_toggle",	0, {0},
@@ -285,6 +287,7 @@ binding_action_is_structural(enum swm_actionid action)
 	case FN_PANEL_N:
 	case FN_SPAWN_CUSTOM:
 	case FN_DISPOSABLE:
+	case FN_OPEN_HERE:
 	case FN_POWEROFF:
 	case FN_QUIT:
 	case FN_RESTART:
@@ -803,6 +806,7 @@ setup_keybindings(void)
 	BINDKEYSPAWN(MODSHIFT,	SWM_XK_Delete,		"lock");
 	BINDKEYSPAWN(MOD,	SWM_XK_p,		"menu");
 	BINDKEY(MODSHIFT,	SWM_XK_p,		FN_DISPOSABLE);
+	BINDKEY(MODSHIFT,	SWM_XK_o,		FN_OPEN_HERE);
 	BINDKEYSPAWN(MOD,	SWM_XK_s,		"screenshot_all");
 	BINDKEYSPAWN(MODSHIFT,	SWM_XK_s,		"screenshot_wind");
 	BINDKEYSPAWN(MODSHIFT,	SWM_XK_Return,		"term");

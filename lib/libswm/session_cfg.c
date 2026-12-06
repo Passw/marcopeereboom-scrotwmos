@@ -40,7 +40,122 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
+
+/* --- viewer lines ------------------------------------------------------- */
+
+/* No daemon holds a viewer line: a reload's parse sets them again. */
+static void
+viewers_clear(struct swm_screen *s)
+{
+	int	i;
+
+	for (i = 0; i < s->nviewers; i++) {
+		free(s->viewers[i].type);
+		free(s->viewers[i].shape);
+	}
+	s->nviewers = 0;
+}
+
+/*
+ * viewer[type] = shape: type a MIME type, its major type and a star
+ * after the slash, or a star alone; one line for each type.  Which
+ * sessions start the shape is theirs to say (session_disposable): a file
+ * of a session that does not list it opens nowhere.
+ */
+int
+setconfviewer(uint8_t asop, const char *selector, const char *value,
+    int flags, char **emsg)
+{
+	struct swm_screen	*s;
+	const char		*c;
+	int			 i, j;
+
+	(void)flags;
+	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
+		return (1);
+	if (selector == NULL || selector[0] == '\0' ||
+	    strlen(selector) >= SWM_VIEWER_TYPE_MAX) {
+		ALLOCSTR(emsg, "viewer needs a [type] of under %d bytes",
+		    SWM_VIEWER_TYPE_MAX);
+		return (1);
+	}
+	for (c = selector; *c != '\0'; c++)
+		if (*c <= ' ' || *c > '~') {
+			ALLOCSTR(emsg, "viewer[%s]: a type has no space or "
+			    "control byte", selector);
+			return (1);
+		}
+	if (strcmp(selector, "*") != 0 && ((c = strchr(selector, '/')) ==
+	    NULL || c == selector || c[1] == '\0' ||
+	    (strchr(c + 1, '*') != NULL && strcmp(c + 1, "*") != 0) ||
+	    memchr(selector, '*', (size_t)(c - selector)) != NULL)) {
+		ALLOCSTR(emsg, "viewer[%s]: a type is major/minor, major/* "
+		    "or *", selector);
+		return (1);
+	}
+	if (value == NULL || value[0] == '\0' ||
+	    strlen(value) >= SWM_SESSION_NAME_MAX) {
+		ALLOCSTR(emsg, "viewer[%s] needs a shape", selector);
+		return (1);
+	}
+	if (ctx == NULL)
+		return (0);
+	for (i = 0; i < ctx->num_screens; i++) {
+		s = ctx->screens[i];
+		for (j = 0; j < s->nviewers; j++)
+			if (strcasecmp(s->viewers[j].type, selector) == 0)
+				break;
+		if (j < s->nviewers) {
+			ALLOCSTR(emsg, "viewer[%s] given twice", selector);
+			return (1);
+		}
+		if (s->nviewers >= SWM_VIEWERS_MAX) {
+			ALLOCSTR(emsg, "too many viewer lines (max %d)",
+			    SWM_VIEWERS_MAX);
+			return (1);
+		}
+		if ((s->viewers[j].type = strdup(selector)) == NULL ||
+		    (s->viewers[j].shape = strdup(value)) == NULL)
+			err(1, "setconfviewer: strdup");
+		s->nviewers++;
+	}
+	return (0);
+}
+
+/*
+ * The shape a file of type opens in: its own line, else its major
+ * type's line, else the star's; NULL with none.  type is the session's claim,
+ * matched and never read further.
+ */
+const char *
+viewer_pick(struct swm_screen *s, const char *type)
+{
+	const char	*slash = strchr(type, '/');
+	int		 i, best = -1, rank = 0, r;
+
+	for (i = 0; i < s->nviewers; i++) {
+		const char	*vt = s->viewers[i].type;
+		size_t		 n = strlen(vt);
+
+		if (strcasecmp(vt, type) == 0)
+			r = 3;
+		else if (slash != NULL && n == (size_t)(slash - type) + 2 &&
+		    strncasecmp(vt, type, (size_t)(slash - type) + 1) == 0 &&
+		    vt[n - 1] == '*')
+			r = 2;
+		else if (strcmp(vt, "*") == 0)
+			r = 1;
+		else
+			continue;
+		if (r > rank) {
+			rank = r;
+			best = i;
+		}
+	}
+	return (best < 0 ? NULL : s->viewers[best].shape);
+}
 
 /* --- session lookup / create -------------------------------------------- */
 
@@ -286,6 +401,7 @@ session_cfg_cleanup(struct swm_screen *s)
 	}
 	/* The default pointed into the list just freed. */
 	s->session_default = NULL;
+	viewers_clear(s);
 }
 
 /*
@@ -319,6 +435,7 @@ session_cfg_reload_reset(struct swm_screen *s)
 	}
 	/* The re-parse restores it; a reload that drops it clears it. */
 	s->session_default = NULL;
+	viewers_clear(s);
 	/*
 	 * workspace_lookup, not get_workspace: the getter creates
 	 * workspaces on demand, and a reload would materialize all

@@ -1670,6 +1670,61 @@ Repeat it for more, up to 8.
 bound to
 .Cm MOD+Shift+p ,
 lists them, and starts the one picked.
+.It Ic viewer Ns Bq Ar type
+The disposable a file of
+.Ar type
+opens in, by name:
+.Ar type
+is a MIME type,
+.Li text/plain ;
+its major type and a star,
+.Li text/* ;
+or a star alone,
+.Li * ,
+for a type no other line names.
+The most exact line wins.
+Each session's MIME handler is
+.Nm scrotwmd Fl o ,
+which its
+.Nm scrotwmd
+places in the session's runtime directory, on a tmpfs, with a desktop
+file and a mimeapps.list that name it for every type; the session's
+programs find it before the system's, and nothing is written into the
+session's root.
+It is the session's default, not a fence: a mimeapps.list of the
+session's user's own comes first.
+Each type a user's own list names and a
+.Ic viewer
+line names too is said in the log, and the bar shows
+.Li own Ar n ,
+the number of sessions whose users do so.
+The type is the session's claim.
+The file's bytes go to a new start of that disposable, at
+.Pa /tmp/open/file ,
+and its
+.Ic session_program
+runs with
+.Li --
+and that path as its last words: the file's name goes nowhere, and the
+disposable sees none of the session's files.
+A type no line names opens in the session, with the handler it had
+before.
+A disposable the session does not list in
+.Ic session_disposable ,
+a file over 1 GiB, and a second open while one is under way are
+refused; the file is not opened in the session for them, but
+.Cm open_here
+opens it there.
+Each session's opens are paced, 64 MiB a second with a burst of 1 GiB,
+each at least 16 MiB, refused ones too; past that they are refused
+until it slows, and the record counts them.
+A session's opens start as many disposables as it asks for, paced by
+that alone.
+A disposable opens no file of its own.
+Each open, refused ones too, its type, its disposable and every byte of
+it are kept in the job record
+.Pq Xr scrotwmctl 1 ;
+with no job record, no file opens in a disposable.
 .It Ic session_resume Ns Bq Ar s
 Set to 1 for one start to accept a template's dirty disk.
 Only a template takes it.
@@ -2451,6 +2506,14 @@ the shapes its
 .Ic session_disposable
 names; the appliance's list is a panel.
 A session with none shows one line that says so.
+.It Cm open_here
+Open the last file of this workspace's session that a
+.Ic viewer
+line took to a disposable, or that was refused, in the session itself,
+with the handler it had before.
+Only a key does this; no program in a session can.
+Its key is
+.Cm MOD+Shift+o .
 .It Cm panel_ Ns Ar n
 Open tab n.
 .It Cm poweroff

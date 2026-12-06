@@ -385,6 +385,7 @@ enum swm_actionid {
 	FN_CENTER_LAYOUT,
 	FN_CYCLE_LAYOUT,
 	FN_DISPOSABLE,
+	FN_OPEN_HERE,
 	FN_FLIP_LAYOUT,
 	FN_FLOAT_TOGGLE,
 	FN_BELOW_TOGGLE,
@@ -577,6 +578,7 @@ enum swm_actionid {
 #define SWM_XK_k		0x006b
 #define SWM_XK_l		0x006c
 #define SWM_XK_m		0x006d
+#define SWM_XK_o		0x006f
 #define SWM_XK_p		0x0070
 #define SWM_XK_q		0x0071
 #define SWM_XK_r		0x0072
