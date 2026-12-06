@@ -49,7 +49,7 @@ LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 MON_POINTS_SRCS = ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_fscreen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer $(B)/test_dev_agent $(B)/test_nl_redirect \
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_fscreen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer $(B)/test_dev_agent $(B)/test_nl_redirect $(B)/test_uplink_bench \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub $(B)/test_mon_warm \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy $(B)/test_chromium_flags $(B)/test_chromium_lock \
@@ -1264,6 +1264,13 @@ $(B)/test_dev_agent: ../bin/swm-wl/wl_devvm.c $(LIBSESSION) $(LIBBUS) \
 # dev.vm's redirect with real frames in a netns (root; a skip without).
 $(B)/test_nl_redirect: $(LIBSESSION) $(LIBCOMPAT) ../lib/libsession/net_nl.h
 
+# The uplink's measure on metal (uplink_bench.c): static, for a session
+# VM, a byol box and a LAN host alike; its suite runs it on loopback.
+$(B)/uplink_bench: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -pthread -o $@ uplink_bench.c $(LIBCOMPAT)
+$(B)/uplink_bench: uplink_bench.c ../lib/libcompat/rw.h $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
+$(B)/test_uplink_bench: $(LIBCOMPAT)
+
 # The monitor's answers judged on now (wl_answer.c): its callers' rules.
 $(B)/test_wl_answer: ../bin/swm-wl/wl_answer.c $(LIBCOMPAT) \
     ../bin/swm-wl/wl_answer.h ../bin/swm-wl/wl_fscreen.h
@@ -2373,6 +2380,7 @@ SUITES = test_tally \
 	test_wl_answer \
 	test_dev_agent \
 	test_nl_redirect \
+	test_uplink_bench \
 	test_mon_tm \
 	test_qz \
 	test_libtt \
@@ -3234,6 +3242,11 @@ $(OK)/test_dev_agent: $(B)/test_dev_agent | $(OK)
 $(OK)/test_nl_redirect: $(B)/test_nl_redirect | $(OK)
 	@echo "=== Running test_nl_redirect (the redirect needs root) ==="
 	@$(B)/test_nl_redirect
+	@touch $@
+
+$(OK)/test_uplink_bench: $(B)/test_uplink_bench $(B)/uplink_bench | $(OK)
+	@echo "=== Running test_uplink_bench ==="
+	@$(B)/test_uplink_bench
 	@touch $@
 
 $(OK)/test_panel_gate: $(B)/test_panel_gate | $(OK)
