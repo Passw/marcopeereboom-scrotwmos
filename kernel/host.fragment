@@ -457,3 +457,8 @@ CONFIG_BLK_PART_SCAN_ASKED=y
 # that VM's VMM.  The dom0 kernel parses FUSE replies, never the disk's
 # file system.
 CONFIG_FUSE_FS=y
+
+# No KSM: no page of one VM is merged with another's, whose timing
+# would tell one guest what another holds.  Stated, so a base config
+# cannot bring it back.
+# CONFIG_KSM is not set
