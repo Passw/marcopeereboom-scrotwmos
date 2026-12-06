@@ -8116,6 +8116,15 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 			    monitor_hang_book.why);
 	}
 	code = gpu_shared_alert(monitor_hang_trip.tripped, code);
+	/*
+	 * A VM whose session_gpu asks for none takes a shared path when one
+	 * is given, and draws with the CPU when none is: that is its line,
+	 * said, and no alert (a disposable's would cover the screen at each
+	 * of its starts).  A disposable that asks for graphics is refused
+	 * without one (monitor_disp_gpuless).
+	 */
+	if (cfg->gpu_use == SESSION_GPU_NONE)
+		code = 0;
 	if (vm.nctx && strcmp(cfg->vm_gpu, "nctx") != 0) {
 		(void)close(cfg->initrd_fd);
 		cfg->initrd_fd = 0;
