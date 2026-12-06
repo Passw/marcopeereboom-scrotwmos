@@ -151,7 +151,8 @@ struct monitor_session {
 	uid_t		uid;		/* session_uid, for the uniqueness check */
 	gid_t		share_gid;	/* its share's group; 0 none */
 	int		kind;		/* SESSION_KIND_*: names its end */
-	int		nat;		/* a nat NIC: flushed at its end */
+	int		nat;		/* a nat NIC: flushed at its end, the
+					 * slot held till that is done */
 	uint32_t	veth;		/* a byol container's veth: its /30's
 					 * index, 0 none; deleted at its end */
 	int		active;
@@ -232,7 +233,7 @@ struct monitor_session {
 	 * Its cgroup outlived its end (session_cleanup), or a run before's
 	 * (session_cgroups_left): the root it is under, NULL none.  The
 	 * slot, and so its uid, held till the group is gone
-	 * (monitor_cgroups_again).
+	 * (monitor_ends_again).
 	 */
 	const char	*cg_stays;
 };
@@ -808,14 +809,14 @@ _Static_assert(SESSION_DISP_UIDS >= MONITOR_MAX_SESSIONS,
 
 /*
  * Is the slot taken: live, or still ending (its port, its vmm-gfx, whose
- * cgroup is under it, or its own cgroup).  A disposable's uid is free
- * only with its slot (monitor_disp_uid).
+ * cgroup is under it, its own cgroup, or its nat's conntrack entries).  A
+ * disposable's uid is free only with its slot (monitor_disp_uid).
  */
 static int
 monitor_slot_held(const struct monitor_session *ms)
 {
 	return (ms->port.held || mon_gfx_holds(&ms->gfx, ms->active) ||
-	    ms->cg_stays != NULL);
+	    ms->cg_stays != NULL || ms->nat);
 }
 
 /*
@@ -1487,14 +1488,17 @@ monitor_session_release(struct monitor_session *ms)
 	}
 	/*
 	 * A nat session's conntrack entries and its cap's count go with it
-	 * (its /30 is its uid's): a dead session's flows hold no room for
-	 * days, and a uid used again is never held past its cap.
+	 * (its /30 is its session_nat_index's): a dead session's flows hold
+	 * no room for days, and a uid used again is never held past its cap.
+	 * A flush that fails holds the slot, and so its index, till one is
+	 * done (monitor_ends_again): the next start never takes its flows.
 	 */
 	if (ms->nat) {
-		if (net_nat_ct_flush(ms->uid) != 0)
-			warn("session %s: flush its conntrack entries",
-			    ms->name);
-		ms->nat = 0;
+		if (net_nat_ct_flush(session_nat_index(ms->uid)) == 0)
+			ms->nat = 0;
+		else
+			warn("session %s: flush its conntrack entries; its slot "
+			    "is held till they go", ms->name);
 	}
 	/*
 	 * Its home's point child may hold the device suspended: then libtt
@@ -5967,22 +5971,32 @@ monitor_trunk_gone(int status, uint32_t code, int raise)
 }
 
 /*
- * The cgroups that outlived their sessions' ends, tried again each pass
- * of the loop (a second at most): one gone frees its slot.
+ * What outlived its session's end, tried again each pass of the loop (a
+ * second at most): a cgroup that stays, and a nat's conntrack entries
+ * whose flush failed.  Its slot is free once both are gone.
  */
 static void
-monitor_cgroups_again(void)
+monitor_ends_again(void)
 {
-	int	i;
+	struct monitor_session	*ms;
+	int			 i;
 
-	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
-		if (msessions[i].cg_stays != NULL && !msessions[i].active &&
-		    session_cgroup_gone(msessions[i].cg_stays,
-		    msessions[i].name) == 0) {
-			msessions[i].cg_stays = NULL;
-			warnx("session %s: its cgroup is gone; its slot is "
-			    "free", msessions[i].name);
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		ms = &msessions[i];
+		if (ms->active)
+			continue;
+		if (ms->cg_stays != NULL &&
+		    session_cgroup_gone(ms->cg_stays, ms->name) == 0) {
+			ms->cg_stays = NULL;
+			warnx("session %s: its cgroup is gone", ms->name);
 		}
+		if (ms->nat &&
+		    net_nat_ct_flush(session_nat_index(ms->uid)) == 0) {
+			ms->nat = 0;
+			warnx("session %s: its conntrack entries are gone",
+			    ms->name);
+		}
+	}
 }
 
 /* Reap dead session children, clean up their cgroups. */
@@ -11219,7 +11233,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 */
 		monitor_hang_pass();
 		reap_sessions();
-		monitor_cgroups_again();
+		monitor_ends_again();
 		tt_tick(monitor_tt);		/* a home's points, their copies */
 		/*
 		 * The alerts: an ALERT_LOST while any are lost (mon_async.h);

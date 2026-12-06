@@ -1828,14 +1828,14 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	/*
-	 * A nat VM's /30 is indexed by session_uid, so the uid must fit the
-	 * index space -- caught here with a clear message rather than as a
-	 * cryptic failure at launch.  A container's nat is a path the monitor
+	 * A nat VM's /30 is indexed by its session_nat_index, so it must fit
+	 * the index space -- caught here with a clear message rather than as
+	 * a cryptic failure at launch.  A container's nat is a path the monitor
 	 * picks: on the switch its tag's, on byol its uid's, judged where the
 	 * uid indexes it (session_net_open).  A switch guest's is its tag's.
 	 */
 	if (cfg->net == SESSION_NET_NAT && cfg->kind == SESSION_KIND_VM &&
-	    (unsigned long)cfg->session_uid >= NET_TAP_MAX_INDEX) {
+	    session_nat_index(cfg->session_uid) >= NET_TAP_MAX_INDEX) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
 			    "session_uid %lu is too large for %s networking",
@@ -2968,10 +2968,6 @@ net_ip_format(const struct net_tap *nt, int dns, char *buf, size_t len)
 	return (n < 0 || (size_t)n >= len ? -1 : 0);
 }
 
-/* A switch guest's plan index, its tag, never meets a nat guest's uid. */
-_Static_assert(BUS_NET_TAG_MAX < SESSION_UID_FLOOR,
-    "switch tags and nat uids index the block apart");
-
 /*
  * A container's port: a tap, the monitor's, made here in the monitor's
  * netns and moved into the container's as eth0 by its launcher
@@ -3033,14 +3029,29 @@ container_port(struct session_config *cfg, const struct net_tap *nt,
 }
 
 /*
+ * The block's three domains apart (net_tap.h): the switch's tags, then
+ * the nat disposables' slots from NET_TAP_DISP_BASE, then the nat uids.
+ */
+_Static_assert(BUS_NET_TAG_MAX < NET_TAP_DISP_BASE &&
+    NET_TAP_DISP_BASE + SESSION_DISP_UIDS <= SESSION_UID_FLOOR,
+    "switch tags, nat disposables and nat uids index the block apart");
+
+uint32_t
+session_nat_index(uid_t uid)
+{
+	return (SESSION_DISP_UID_IS(uid) ? NET_TAP_DISP_BASE +
+	    (uint32_t)(uid - SESSION_DISP_UID_BASE) : (uint32_t)uid);
+}
+
+/*
  * A client's /30 (net_tap_plan): on the switch its port's tag's, on
- * nat its uid's (net_tap.h: two domains, apart by the floor).  0, or -1.
+ * nat its session_nat_index's (net_tap.h: three domains).  0, or -1.
  */
 static int
 session_net_plan(const struct session_config *cfg, struct net_tap *nt)
 {
 	return (net_tap_plan(cfg->net == SESSION_NET_SWITCH ? cfg->net_tag :
-	    cfg->session_uid, nt));
+	    session_nat_index(cfg->session_uid), nt));
 }
 
 /*
@@ -3166,10 +3177,11 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		return (0);
 	}
 	/*
-	 * A nat guest's /30 is indexed by its session uid, unique among live
-	 * guests, so each launch is independent -- no shared allocator.  A
-	 * switch guest's by its port's tag, the slot + 1, which the net VM
-	 * plans the same way (net_tap.h: two domains, apart by the floor).
+	 * A nat guest's /30 is indexed by its session_nat_index -- its uid,
+	 * or a disposable's slot -- unique among live guests, so each launch
+	 * is independent: no shared allocator.  A switch guest's by its
+	 * port's tag, the slot + 1, which the net VM plans the same way
+	 * (net_tap.h: three domains, apart).
 	 */
 	if (cfg->net == SESSION_NET_SWITCH &&
 	    (cfg->net_tag < 1 || cfg->net_tag > NET_SWITCH_PORTS)) {
@@ -3248,7 +3260,8 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    MONITOR_MAX_SESSIONS) != 0) ||
 		    net_nat_ensure(NET_TAP_PREFIX, NULL, cfg->net_peer) != 0 ||
 		    (getpid() != 1 && net_nat_lease(NET_TAP_PREFIX, NULL, 0,
-		    0, 0, 0, NULL) != 0) || net_nat_reach(cfg->session_uid,
+		    0, 0, 0, NULL) != 0) ||
+		    net_nat_reach(session_nat_index(cfg->session_uid),
 		    (uint32_t)cfg->reach, cfg->net_peer &&
 		    cfg->sclass != SESSION_CLASS_DISPOSABLE) != 0 ||
 		    net_ip_forward(1) != 0) {

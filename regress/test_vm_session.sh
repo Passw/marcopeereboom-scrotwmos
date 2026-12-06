@@ -46,10 +46,11 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # throttled write; vm_clip 5, the VM's clipboard; vm_disposable 10, a
 # disposable of vm1; vm_open 12, a file of vm1 opened in a disposable,
 # then saved and copied out of it into vm1;
-# vm_shape_job 8, a shape started for a job, what it
+# vm_shape_job 9, a shape started for a job, what it
 # wrote read while it runs and packed at its end, its network the
-# host's cap of its own, and one its session_timeout ends.
-PLAN=166
+# host's cap of its own, a networked one started, and one its
+# session_timeout ends.
+PLAN=167
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -1124,6 +1125,26 @@ vm_shape_job() {
 		grep -E "session jbn?-[0-9]+: launching" "$LOG" | tail -3 |
 		    sed 's/^/    /'
 		fail "a job's shape's reach not its own ($_leg)"
+	fi
+	# Its nat /30 is its slot's, not its uid's, which is past the block:
+	# it starts, never refused its uid.  On nat its guest end is its
+	# slot's index's, BUS_NET_TAG_MAX + 1 + its uid's slot (net_tap.h);
+	# on the switch its tag's; with no NIC the monitor says so.
+	_u=$(sed -n "s/.*swm_user=jbn-[0-9]*:\([0-9]*\):.*/\1/p" "$LOG" |
+	    tail -1)
+	_a=$((0x64400000 + (4094 + 1 + ${_u:-0} - DISP_UID) * 4 + 2))
+	_a=$((_a >> 24)).$((_a >> 16 & 255)).$((_a >> 8 & 255)).$((_a & 255))
+	if [ -n "$_u" ] && grep -qE "session jbn-[0-9]+: launched " "$LOG" &&
+	    ! grep -qE "session jbn-[0-9]+: create failed" "$LOG" && {
+	    grep -qF "up, guest $_a routed" "$LOG" ||
+	    grep -qE "session jbn-[0-9]+: net port tag [0-9]+, guest " "$LOG" ||
+	    grep -qE "session jbn-[0-9]+: guest, .*(no NIC|no network)" \
+	    "$LOG"; }; then
+		pass "a networked shape starts: its nat its slot's ($_leg)"
+	else
+		echo "    uid ${_u:-none}, its slot's nat guest end $_a"
+		grep -E "jbn-[0-9]+" "$LOG" | tail -8 | sed 's/^/    /'
+		fail "a networked shape did not start ($_leg)"
 	fi
 	kill "$_ap" 2>/dev/null
 	wait "$_ap" 2>/dev/null

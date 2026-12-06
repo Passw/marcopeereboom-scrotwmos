@@ -91,12 +91,15 @@ struct net_tap {
  * syscalls, fd is set to -1.  -1 when the index is out of range.  The
  * caller owns index allocation: two live guests must not share one, and
  * an index is reusable only once its guest is gone (the tap is dropped).
- * Two domains share the block, apart by construction: a nat guest's
- * index is its session uid (SESSION_UID_FLOOR and up), a switch guest's
- * its port's tag (BUS_NET_TAG_MIN..MAX, below the floor), which the net
- * VM plans too.
+ * Three domains share the block, apart by construction: a switch
+ * guest's index is its port's tag (BUS_NET_TAG_MIN..MAX), which the net
+ * VM plans too; a nat disposable's its slot's, from NET_TAP_DISP_BASE
+ * (its uid is at the top of the range, past the block); any other nat
+ * guest's its session uid (SESSION_UID_FLOOR and up).
+ * session_nat_index (session.c) gives a nat guest's.
  */
 int	net_tap_plan(uint32_t index, struct net_tap *nt);
+#define NET_TAP_DISP_BASE	(BUS_NET_TAG_MAX + 1U)
 
 /*
  * Create the planned tap in the current network namespace and bring its

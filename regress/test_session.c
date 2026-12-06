@@ -4226,7 +4226,7 @@ test_template(void)
 	char			cwd[2048];
 	char			path[4096];
 	char			pv = '1';
-	int			fd, lk = -1, lk2 = -1, xattr_ok;
+	int			fd, lk = -1, lk2 = -1, xattr_ok, i;
 
 	tests_run++;
 
@@ -4276,6 +4276,31 @@ test_template(void)
 	cfg.sclass = SESSION_CLASS_DISPOSABLE;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
 	    "disposable: a vm is taken");
+	/*
+	 * A nat disposable, its uid the monitor's from the top of the
+	 * range: taken at each reach, its /30 its slot's, after the
+	 * switch's tags and below every uid's; any other's still its uid's.
+	 */
+	cfg.net = SESSION_NET_NAT;
+	cfg.session_uid = SESSION_DISP_UID(SESSION_DISP_UIDS - 1);
+	for (i = 0; i < 3; i++) {
+		cfg.reach = i == 0 ? SESSION_REACH_GUEST : i == 1 ?
+		    SESSION_REACH_LAN : SESSION_REACH_FULL;
+		ASSERT(session_config_validate(&cfg, errbuf,
+		    sizeof(errbuf)) == 0, "disposable: nat at each reach");
+	}
+	ASSERT(session_nat_index(SESSION_DISP_UID(0)) == BUS_NET_TAG_MAX + 1,
+	    "disposable: slot 0's nat index is the first after the tags");
+	ASSERT(session_nat_index(SESSION_DISP_UID(SESSION_DISP_UIDS - 1)) ==
+	    BUS_NET_TAG_MAX + SESSION_DISP_UIDS,
+	    "disposable: the last slot's nat index, one a slot");
+	ASSERT(session_nat_index(SESSION_DISP_UID(SESSION_DISP_UIDS - 1)) <
+	    SESSION_UID_FLOOR,
+	    "disposable: every slot's nat index below the uids'");
+	ASSERT(session_nat_index(500042) == 500042,
+	    "a session's nat index is its uid, as before");
+	cfg.net = SESSION_NET_NONE;
+	cfg.session_uid = SESSION_UID_FLOOR;
 
 	/* A disposable's uid is the monitor's to give, to a disposable alone. */
 	default_config(&cfg);

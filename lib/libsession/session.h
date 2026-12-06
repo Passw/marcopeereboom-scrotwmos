@@ -1010,6 +1010,11 @@ void	child_build_envp(const struct session_config *cfg, char **full_envp,
  */
 int	session_disk_mode(const struct session_config *cfg);
 int	session_disk_ro(const struct session_config *cfg);
+/*
+ * A nat client's index in the address block (net_tap_plan): its uid, or
+ * a disposable's, whose uid is past the block, its slot's.
+ */
+uint32_t	session_nat_index(uid_t uid);
 int	session_vm_files_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_vm_files_close(struct session_config *cfg);
