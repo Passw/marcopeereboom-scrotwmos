@@ -3574,6 +3574,7 @@ devvm_usb_under(const char *sysroot, const struct dev_box *box, size_t g)
  * backup place; and one the gate refuses, which no VM could take.  Said.
  * Each xHCI's place recorded (HELPER_USB_*), with dev_vm=0 (on 0) as off.
  * Once a boot, in the loop: each unbind is xhci_hcd's.
+ * XXX a unit held in part goes back to its drivers, its ports live.
  */
 void
 device_devvm_hold(const char *sysroot, int on)
@@ -7590,6 +7591,7 @@ monitor_devvm_tick(void)
  * monitor's end: said; its controllers to the hold, held till power off;
  * its bus, if not handed on, and its cgroup gone.  Never again this
  * boot: its devices are gone until power off.
+ * XXX an alert of it: "device VM ended: its devices gone until power off".
  */
 static void
 monitor_devvm_gone(int status)

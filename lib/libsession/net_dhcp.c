@@ -35,6 +35,7 @@
  * dev.vm's adapter's carrier, its MAC checked (net_dhcp_devvm): dev.vm's
  * word, apart from the link's own flags, which net_dhcp_start raises on
  * an uplink and whose carrier is the trunk's.
+ * XXX the link's own state, DORMANT till dev.vm says up, not this flag.
  */
 static int	net_dhcp_devvm_up;
 
