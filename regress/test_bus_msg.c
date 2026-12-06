@@ -2725,6 +2725,70 @@ test_open(void)
 }
 
 /*
+ * SPAWN_OWN: what one of the four; a name for FILE_IN alone, of the
+ * safe bytes, no dot first, NUL-terminated, zeros after.
+ */
+static void
+test_spawn_own(void)
+{
+	struct bus_spawn_own	o;
+	uint64_t		w;
+	int			ok;
+
+	memset(&o, 0, sizeof(o));
+	o.id = 1;
+	for (w = BUS_OWN_FILE_OUT, ok = 1; w <= BUS_OWN_CLIP_IN; w++) {
+		o.what = w;
+		memset(o.name, 0, sizeof(o.name));
+		if (w == BUS_OWN_FILE_IN)
+			(void)strlcpy(o.name, "Vm1_dsp.1-20261206-101010",
+			    sizeof(o.name));
+		ok &= bus_msg_validate_spawn_own(&o) == 0;
+	}
+	tally_check(ok, "spawn own: each of the four, FILE_IN with a name");
+	o.what = 0;
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: what 0 refused");
+	o.what = BUS_OWN_CLIP_IN + 1;
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: what past CLIP_IN refused");
+	o.what = BUS_OWN_FILE_IN;
+	o.id = 0;
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: id 0 refused");
+	o.id = 1;
+	memset(o.name, 0, sizeof(o.name));
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: FILE_IN with no name refused");
+	(void)strlcpy(o.name, "a", sizeof(o.name));
+	o.what = BUS_OWN_FILE_OUT;
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: a name with FILE_OUT refused");
+	o.what = BUS_OWN_FILE_IN;
+	(void)strlcpy(o.name, "a~/x", sizeof(o.name));
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: a name with a tilde or a slash refused");
+	(void)strlcpy(o.name, ".x", sizeof(o.name));
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: a name with a dot first refused");
+	memset(o.name, 'a', sizeof(o.name));
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: a name with no NUL refused");
+	memset(o.name, 0, sizeof(o.name));
+	o.name[0] = 'a';
+	o.name[2] = 'b';
+	tally_check(bus_msg_validate_spawn_own(&o) == -1,
+	    "spawn own: bytes past the name's NUL refused");
+	tally_check(bus_msg_validate_spawn_own(NULL) == -1,
+	    "spawn own: NULL");
+	tally_check(bus_msg_direction(BUS_MSG_SPAWN_OWN) ==
+	    BUS_DIR_TO_SESSION && strcmp(bus_msg_type_name(
+	    BUS_MSG_SPAWN_OWN), "SPAWN_OWN") == 0 &&
+	    bus_msg_payload_len(BUS_MSG_SPAWN_OWN, NULL) == sizeof(o),
+	    "spawn own: to the session, by name, its size");
+}
+
+/*
  * The control socket's messages: a session's row, a spawn and its
  * words, the quoting into a session's command, a request's end;
  * each bound refused, and none of them a bus message.
@@ -2915,7 +2979,7 @@ test_ctl_records(void)
 int
 main(void)
 {
-	tally_plan(552);
+	tally_plan(564);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2952,6 +3016,7 @@ main(void)
 	test_buf_bounds();
 	test_spawn_job();
 	test_open();
+	test_spawn_own();
 	test_ctl_records();
 
 	return (tally_done());

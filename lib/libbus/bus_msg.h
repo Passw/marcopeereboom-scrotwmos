@@ -40,7 +40,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	19	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	20	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -59,7 +59,8 @@
 					 * NET_STATS for 257 ports; 18:
 					 * SPAWN_DONE; 19: OPEN, _DATA,
 					 * _TAKEN, _DONE, _HERE, _OWN,
-					 * FILE_IN, _TAKEN, _FAILED */
+					 * FILE_IN, _TAKEN, _FAILED; 20:
+					 * SPAWN_OWN */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -130,6 +131,8 @@
  * file.
  */
 #define BUS_MINOR_OPEN		19
+/* The minor of a job a session runs itself (SPAWN_OWN, below). */
+#define BUS_MINOR_SPAWN_OWN	20
 
 /* --- Message types ------------------------------------------------------- */
 
@@ -304,6 +307,16 @@
 #define BUS_MSG_FILE_FAILED	0x0510	/* session -> compositor */
 #define BUS_MSG_OPEN_HERE	0x0511	/* compositor -> session */
 #define BUS_MSG_OPEN_OWN	0x0512	/* session -> compositor */
+
+/*
+ * SPAWN_OWN -- job id is the session's own, no program: what it does is
+ * what, and the rest is a job's, SPAWN_OUT and SPAWN_OUT_TAKEN, SPAWN_IN
+ * and SPAWN_IN_TAKEN, SPAWN_STOP and SPAWN_EXIT.  The real keyboard's
+ * save and copy out of a disposable into its owner (scrotwmos.conf(5),
+ * save_out, copy_out) are two: one job of the disposable's, its output
+ * the bytes, and one of the owner's, its stdin the same.
+ */
+#define BUS_MSG_SPAWN_OWN	0x0513	/* compositor -> session */
 
 /*
  * The control socket (bin/swm-wl/wl_ctl.c, scrotwmctl(1)): a program of
@@ -946,6 +959,29 @@ struct bus_open {
 };
 
 /*
+ * BUS_MSG_SPAWN_OWN -- job id's what: FILE_OUT, the newest file in
+ * BUS_OPEN_DIR, as its stdout; CLIP_OUT, the CLIPBOARD's text as its
+ * stdout; FILE_IN, its stdin to name in BUS_OWN_DIR of the user's home,
+ * written as name.partial and named only at a whole end, never over a
+ * file; CLIP_IN, its stdin, at most BUS_OWN_CLIP_MAX, the CLIPBOARD.  An
+ * exit status 0 is done; any other, not.  name is FILE_IN's alone: 1 to
+ * BUS_OWN_NAME_MAX - 1 bytes of [A-Za-z0-9._-], no '.' first,
+ * NUL-terminated, zeros after; the compositor's, never a disposable's.
+ */
+#define BUS_OWN_FILE_OUT	1
+#define BUS_OWN_CLIP_OUT	2
+#define BUS_OWN_FILE_IN		3
+#define BUS_OWN_CLIP_IN		4
+#define BUS_OWN_NAME_MAX	64
+#define BUS_OWN_DIR		"Downloads"
+#define BUS_OWN_CLIP_MAX	(1024 * 1024)
+struct bus_spawn_own {
+	uint64_t	id;
+	uint64_t	what;
+	char		name[BUS_OWN_NAME_MAX];
+};
+
+/*
  * BUS_MSG_SPAWN_STOP, BUS_MSG_CTL_STOP, BUS_MSG_CTL_JOB -- a job by id;
  * BUS_MSG_CTL_APPROVE, BUS_MSG_CTL_REFUSE -- a client that waits, by
  * CTL_WAIT's id.
@@ -1387,6 +1423,7 @@ struct bus_msg {
 		struct bus_spawn_id		file_failed;
 		struct bus_spawn_id		open_here;
 		struct bus_open			open_own;
+		struct bus_spawn_own		spawn_own;
 		struct bus_ctl_session		ctl_session;
 		struct bus_ctl_spawn		ctl_spawn;
 		struct bus_spawn_data		ctl_arg;
@@ -1722,6 +1759,9 @@ int		bus_msg_validate_spawn_done(const struct bus_spawn_done *d);
 int		bus_msg_validate_open(const struct bus_open *o);
 int		bus_msg_validate_open_done(const struct bus_spawn_exit *e);
 int		bus_msg_validate_open_own(const struct bus_open *o);
+
+/* SPAWN_OWN, as its comment says: 0 if valid, -1 otherwise. */
+int		bus_msg_validate_spawn_own(const struct bus_spawn_own *o);
 
 /*
  * Validate the control socket's messages.  CTL_SESSION: the name

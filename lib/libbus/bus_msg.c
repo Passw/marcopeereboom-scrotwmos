@@ -141,6 +141,8 @@ static const struct msg_info msg_table[] = {
 	    "OPEN_HERE",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_OPEN_OWN,		sizeof(struct bus_open),
 	    "OPEN_OWN",		BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_SPAWN_OWN,		sizeof(struct bus_spawn_own),
+	    "SPAWN_OWN",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_CTL_SESSIONS,		0,
 	    "CTL_SESSIONS",	BUS_DIR_CTL_TO_SERVER },
 	{ BUS_MSG_CTL_SESSION,		sizeof(struct bus_ctl_session),
@@ -511,6 +513,31 @@ bus_msg_validate_open_own(const struct bus_open *o)
 	if (o == NULL || o->id != 0 || o->len != 0)
 		return (-1);
 	return (open_type_ok(o));
+}
+
+int
+bus_msg_validate_spawn_own(const struct bus_spawn_own *o)
+{
+	size_t	i, n;
+
+	if (o == NULL || o->id == 0 || o->what < BUS_OWN_FILE_OUT ||
+	    o->what > BUS_OWN_CLIP_IN)
+		return (-1);
+	n = strnlen(o->name, sizeof(o->name));
+	if (n == sizeof(o->name) || (o->what == BUS_OWN_FILE_IN) != (n > 0) ||
+	    o->name[0] == '.')
+		return (-1);
+	for (i = 0; i < n; i++)
+		if (!((o->name[i] >= 'a' && o->name[i] <= 'z') ||
+		    (o->name[i] >= 'A' && o->name[i] <= 'Z') ||
+		    (o->name[i] >= '0' && o->name[i] <= '9') ||
+		    o->name[i] == '.' || o->name[i] == '_' ||
+		    o->name[i] == '-'))
+			return (-1);
+	for (; i < sizeof(o->name); i++)
+		if (o->name[i] != '\0')
+			return (-1);
+	return (0);
 }
 
 int
