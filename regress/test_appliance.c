@@ -6974,11 +6974,11 @@ fw_fixture(void)
 {
 	static const uint8_t	data[] = "fixture\n";
 	uint8_t			pt[128];
-	size_t			len = 0;
+	size_t			len = 0, last = 0;
 	char			p[600];
 
-	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/fixture.fw",
-	    data, sizeof(data) - 1) != 0)
+	if (keys_firmware_rec(pt, sizeof(pt), &len, &last,
+	    "lib/firmware/fixture.fw", data, sizeof(data) - 1) != 0)
 		errx(1, "fw_fixture");
 	keys_firmware_digest(pt, len, fw_dg);
 	at("fw", p, sizeof(p));
@@ -8448,10 +8448,11 @@ static void
 fw_make(const char *name, const char *data, uint8_t dg[KEYS_CONFIG_FW_LEN])
 {
 	uint8_t	pt[128];
-	size_t	len = 0;
+	size_t	len = 0, last = 0;
 
-	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/fixture.fw",
-	    (const uint8_t *)data, (uint32_t)strlen(data)) != 0)
+	if (keys_firmware_rec(pt, sizeof(pt), &len, &last,
+	    "lib/firmware/fixture.fw", (const uint8_t *)data,
+	    (uint32_t)strlen(data)) != 0)
 		errx(1, "fw_make");
 	keys_firmware_digest(pt, len, dg);
 	at(name, fw_over, sizeof(fw_over));

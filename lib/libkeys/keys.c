@@ -1149,12 +1149,33 @@ fw_before(const uint8_t *a, size_t al, const uint8_t *b, size_t bl)
 	return (r < 0 || (r == 0 && al < bl));
 }
 
-int
-keys_firmware_rec(uint8_t *out, size_t cap, size_t *len, const char *name,
-    const uint8_t *data, uint32_t dlen)
+/*
+ * The record at at in pt's first len bytes: its name's length in *nl, its
+ * data's in *dl, the whole record inside len.  0, or -1.
+ */
+static int
+fw_rec_at(const uint8_t *pt, size_t len, size_t at, size_t *nl, size_t *dl)
 {
-	size_t		 nl = strlen(name), at = *len, pl, pn, dl;
-	const uint8_t	*p;
+	const uint8_t	*d;
+
+	if (at > len || len - at < 2)
+		return (-1);
+	*nl = (size_t)pt[at] | (size_t)pt[at + 1] << 8;
+	if (len - at - 2 < *nl + 4)
+		return (-1);
+	d = pt + at + 2 + *nl;
+	*dl = (size_t)d[0] | (size_t)d[1] << 8 | (size_t)d[2] << 16 |
+	    (size_t)d[3] << 24;
+	if (len - at - 2 - *nl - 4 < *dl)
+		return (-1);
+	return (0);
+}
+
+int
+keys_firmware_rec(uint8_t *out, size_t cap, size_t *len, size_t *last,
+    const char *name, const uint8_t *data, uint32_t dlen)
+{
+	size_t		 nl = strlen(name), at = *len, pl, dl;
 
 	if (cap > KEYS_FIRMWARE_MAX)
 		cap = KEYS_FIRMWARE_MAX;
@@ -1164,32 +1185,21 @@ keys_firmware_rec(uint8_t *out, size_t cap, size_t *len, const char *name,
 	    cap - at < 2 + nl + 4 || cap - at - 2 - nl - 4 < dlen)
 		return (-1);
 	if (at == 0) {
+		if (*last != 0)
+			return (-1);
 		memcpy(out, KEYS_FIRMWARE_MAGIC, KEYS_FIRMWARE_MAGIC_LEN);
 		at = KEYS_FIRMWARE_MAGIC_LEN;
 		if (cap - at < 2 + nl + 4 || cap - at - 2 - nl - 4 < dlen)
 			return (-1);
 	} else {
-		/* The last record's name: walk from the magic. */
-		p = out + KEYS_FIRMWARE_MAGIC_LEN;
-		pl = pn = 0;
-		while ((size_t)(p - out) < at) {
-			if (at - (size_t)(p - out) < 2)
-				return (-1);
-			pl = (size_t)p[0] | (size_t)p[1] << 8;
-			pn = (size_t)(p - out) + 2;
-			if (at - pn < pl + 4)
-				return (-1);
-			p += 2 + pl;
-			dl = (size_t)p[0] | (size_t)p[1] << 8 |
-			    (size_t)p[2] << 16 | (size_t)p[3] << 24;
-			if (at - (size_t)(p - out) - 4 < dl)
-				return (-1);
-			p += 4 + dl;
-		}
-		if (pn == 0 ||
-		    !fw_before(out + pn, pl, (const uint8_t *)name, nl))
+		/* The last record: it starts at *last and ends at *len. */
+		if (*last < KEYS_FIRMWARE_MAGIC_LEN ||
+		    fw_rec_at(out, at, *last, &pl, &dl) != 0 ||
+		    *last + 2 + pl + 4 + dl != at ||
+		    !fw_before(out + *last + 2, pl, (const uint8_t *)name, nl))
 			return (-1);
 	}
+	*last = at;
 	out[at] = (uint8_t)nl;
 	out[at + 1] = (uint8_t)(nl >> 8);
 	memcpy(out + at + 2, name, nl);
@@ -1279,17 +1289,11 @@ keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
 			pl = 0;
 		}
 		for (at = KEYS_FIRMWARE_MAGIC_LEN; at < len; ) {
-			if (len - at < 2)
+			if (fw_rec_at(pt, len, at, &nl, &dl) != 0)
 				return (0);
-			nl = (size_t)pt[at] | (size_t)pt[at + 1] << 8;
 			n = pt + at + 2;
-			if (len - at - 2 < nl + 4)
-				return (0);
-			d = n + nl;
-			dl = (size_t)d[0] | (size_t)d[1] << 8 |
-			    (size_t)d[2] << 16 | (size_t)d[3] << 24;
-			d += 4;
-			if (len - at - 2 - nl - 4 < dl || !fw_name_ok(n, nl) ||
+			d = n + nl + 4;
+			if (!fw_name_ok(n, nl) ||
 			    (prev != NULL && !fw_before(prev, pl, n, nl)))
 				return (0);
 			memcpy(nm, n, nl);

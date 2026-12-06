@@ -834,10 +834,15 @@ size_t	keys_config_cpio(const struct keys_config *c, const uint8_t *part,
  * of [A-Za-z0-9._+-] (not "." or ".."), or one of the two early
  * microcode files, and no file's name the directory of the next.
  * keys_firmware_rec appends one record at out + *len, the magic first
- * when *len is 0 (0, or -1: a bad name, out of order, no room, past
- * KEYS_FIRMWARE_MAX, or a *len it did not leave).  keys_firmware_digest is
- * SHA-512 of the plaintext, which each world's config holds
- * (KEYS_CONFIG_FW).
+ * when *len is 0, and sets *last to where the record starts; the caller
+ * keeps both, 0 at first (0, or -1: a bad name, out of order, no room,
+ * past KEYS_FIRMWARE_MAX, a *len no record ends at, or a *last that
+ * starts no record ending at *len).  The order is checked against the
+ * record at *last alone, so *last is trusted to be the one it left: a
+ * wrong one that still parses can give a plaintext out of order, which
+ * keys_firmware_cpio refuses.
+ * keys_firmware_digest is SHA-512 of the plaintext, which each world's
+ * config holds (KEYS_CONFIG_FW).
  *
  * keys_firmware_cpio checks the whole plaintext and lays the archive the
  * stub serves first in the initrd: for each file the directories above
@@ -870,7 +875,8 @@ void	keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
 	    const uint8_t fw[KEYS_CONFIG_FW_LEN],
 	    uint8_t out[KEYS_MASTER_LEN]);
 int	keys_firmware_rec(uint8_t *out, size_t cap, size_t *len,
-	    const char *name, const uint8_t *data, uint32_t dlen);
+	    size_t *last, const char *name, const uint8_t *data,
+	    uint32_t dlen);
 /*
  * The layout chosen at install: one well-known file on the ESP,
  * KEYS_KEYMAP_ESP, a compiled keymap the stub serves unread as

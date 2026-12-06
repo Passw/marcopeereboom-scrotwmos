@@ -1940,7 +1940,7 @@ test_firmware(void)
 	uint8_t		 fdg[KEYS_CONFIG_FW_LEN];
 	uint8_t		 data[5] = { 1, 2, 3, 4, 5 };
 	char		 nb[KEYS_BLOB_NAME_LEN + 1], longn[256];
-	size_t		 len = 0, alen, need, off, nl, fl, i, k, saved;
+	size_t		 len = 0, last = 0, alen, need, off, nl, fl, i, k, saved;
 	int		 ok;
 
 	memset(disk, 0x5a, sizeof(disk));
@@ -1968,34 +1968,33 @@ test_firmware(void)
 	    "firmware: one name, no username");
 
 	for (i = 0, ok = 1; i < sizeof(names) / sizeof(names[0]); i++)
-		if (keys_firmware_rec(pt, sizeof(pt), &len, names[i], data,
-		    (uint32_t)(i + 1)) != 0)
+		if (keys_firmware_rec(pt, sizeof(pt), &len, &last, names[i],
+		    data, (uint32_t)(i + 1)) != 0)
 			ok = 0;
 	tally_check(ok && memcmp(pt, KEYS_FIRMWARE_MAGIC,
 	    KEYS_FIRMWARE_MAGIC_LEN) == 0, "firmware: four records, in order");
 	saved = len;
-	tally_check(keys_firmware_rec(pt, sizeof(pt), &len, names[1], data,
-	    1) ==
-	    -1 && keys_firmware_rec(pt, sizeof(pt), &len, names[3], data,
+	tally_check(keys_firmware_rec(pt, sizeof(pt), &len, &last, names[1],
+	    data, 1) == -1 && keys_firmware_rec(pt, sizeof(pt), &len, &last,
+	    names[3], data,
 	    1) == -1 && len == saved,
 	    "firmware: a record out of order or twice is refused");
 	for (i = 0, ok = 1; i < sizeof(bad) / sizeof(bad[0]); i++) {
-		k = 0;
-		if (keys_firmware_rec(arc, sizeof(arc), &k, bad[i], data, 1) !=
-		    -1 || k != 0)
+		k = last = 0;
+		if (keys_firmware_rec(arc, sizeof(arc), &k, &last, bad[i],
+		    data, 1) != -1 || k != 0)
 			ok = 0;
 	}
 	memset(longn, 'a', sizeof(longn) - 1);
 	longn[sizeof(longn) - 1] = '\0';
 	memcpy(longn, KEYS_FIRMWARE_DIR, sizeof(KEYS_FIRMWARE_DIR) - 1);
-	k = 0;
-	tally_check(ok && keys_firmware_rec(arc, sizeof(arc), &k, longn, data,
-	    1) ==
-	    -1, "firmware: names outside lib/firmware, a path out, an empty "
-	    "or odd component, a name too long: refused");
-	k = 0;
-	tally_check(keys_firmware_rec(arc, 30, &k, names[1], data, 1) == -1 &&
-	    k == 0, "firmware: a record with no room is refused");
+	k = last = 0;
+	tally_check(ok && keys_firmware_rec(arc, sizeof(arc), &k, &last,
+	    longn, data, 1) == -1, "firmware: names outside lib/firmware, a "
+	    "path out, an empty or odd component, a name too long: refused");
+	k = last = 0;
+	tally_check(keys_firmware_rec(arc, 30, &k, &last, names[1], data,
+	    1) == -1 && k == 0, "firmware: a record with no room is refused");
 
 	need = keys_firmware_cpio(pt, len, NULL, 0);
 	memset(arc, 0xee, sizeof(arc));
@@ -2046,14 +2045,14 @@ test_firmware(void)
 	    "firmware cpio: no records, the trailer alone");
 
 	/* A file, then a file under a directory of its name: refused. */
-	k = 0;
-	tally_check(keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/a",
-	    data,
-	    1) == 0 && keys_firmware_rec(pt, sizeof(pt), &k,
-	    "lib/firmware/a/b", data, 1) == -1 &&
-	    keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/a.b", data,
-	    1) == 0, "firmware: a file's name as the next one's directory is "
-	    "refused; a sibling taken");
+	k = last = 0;
+	tally_check(keys_firmware_rec(pt, sizeof(pt), &k, &last,
+	    "lib/firmware/a", data, 1) == 0 &&
+	    keys_firmware_rec(pt, sizeof(pt), &k, &last, "lib/firmware/a/b",
+	    data, 1) == -1 &&
+	    keys_firmware_rec(pt, sizeof(pt), &k, &last, "lib/firmware/a.b",
+	    data, 1) == 0, "firmware: a file's name as the next one's "
+	    "directory is refused; a sibling taken");
 	/* The same pair hand-made past keys_firmware_rec. */
 	{
 		static const uint8_t	two[] = { 'S', 'W', 'M', 'F', 'W', '0',
@@ -2076,10 +2075,10 @@ test_firmware(void)
 		    "lib/firmware/f" };
 		size_t	nd = 0, nfile = 0;
 
-		k = 0;
+		k = last = 0;
 		for (i = 0, ok = 1; i < 4; i++)
-			if (keys_firmware_rec(pt, sizeof(pt), &k, deep[i], data,
-			    2) != 0)
+			if (keys_firmware_rec(pt, sizeof(pt), &k, &last,
+			    deep[i], data, 2) != 0)
 				ok = 0;
 		alen = keys_firmware_cpio(pt, k, arc, sizeof(arc));
 		for (off = 0; ok && alen > 0 && off + 110 <= alen; ) {
@@ -2099,25 +2098,77 @@ test_firmware(void)
 		    "in order");
 	}
 	/* A middle record's length past the end: refused, nothing read. */
-	k = 0;
-	(void)keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/x", data, 3);
+	k = last = 0;
+	(void)keys_firmware_rec(pt, sizeof(pt), &k, &last, "lib/firmware/x",
+	    data, 3);
 	saved = k;
-	(void)keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/y", data, 3);
+	(void)keys_firmware_rec(pt, sizeof(pt), &k, &last, "lib/firmware/y",
+	    data, 3);
 	pt[saved - 3 - 4] = 0xff;	/* x's data length, now past the end */
 	tally_check(keys_firmware_cpio(pt, k, NULL, 0) == 0,
 	    "firmware cpio: a middle record's length past the end is refused");
+	/* The last record's start: only the one the writer left. */
+	k = last = 0;
+	(void)keys_firmware_rec(pt, sizeof(pt), &k, &last, "lib/firmware/x",
+	    data, 3);
+	(void)keys_firmware_rec(pt, sizeof(pt), &k, &last, "lib/firmware/y",
+	    data, 3);
+	saved = k;
+	i = last;
+	last = KEYS_FIRMWARE_MAGIC_LEN;		/* x's: it ends before k */
+	ok = keys_firmware_rec(pt, sizeof(pt), &k, &last, "lib/firmware/z",
+	    data, 3) == -1;
+	last = 0;
+	ok = ok && keys_firmware_rec(pt, sizeof(pt), &k, &last,
+	    "lib/firmware/z", data, 3) == -1;
+	last = k;
+	ok = ok && keys_firmware_rec(pt, sizeof(pt), &k, &last,
+	    "lib/firmware/z", data, 3) == -1;
+	last = i + 1;
+	ok = ok && keys_firmware_rec(pt, sizeof(pt), &k, &last,
+	    "lib/firmware/z", data, 3) == -1;
+	last = i;
+	tally_check(ok && k == saved && keys_firmware_rec(pt, sizeof(pt), &k,
+	    &last, "lib/firmware/z", data, 3) == 0 && last == saved,
+	    "firmware: a last record the writer did not leave is refused");
+	/*
+	 * A *last inside a record's data that parses as a record ending at
+	 * *len is taken: the order is checked against it alone.  The
+	 * plaintext is then out of order, and keys_firmware_cpio refuses it.
+	 */
+	{
+		static const char	fn[] = "lib/firmware/a";
+		uint8_t			fake[2 + sizeof(fn) - 1 + 4];
+
+		fake[0] = sizeof(fn) - 1;
+		fake[1] = 0;
+		memcpy(fake + 2, fn, sizeof(fn) - 1);
+		memset(fake + 2 + sizeof(fn) - 1, 0, 4);
+		k = last = 0;
+		(void)keys_firmware_rec(pt, sizeof(pt), &k, &last,
+		    "lib/firmware/0", data, 1);
+		(void)keys_firmware_rec(pt, sizeof(pt), &k, &last,
+		    "lib/firmware/y", fake, sizeof(fake));
+		last = k - sizeof(fake);
+		tally_check(keys_firmware_rec(pt, sizeof(pt), &k, &last,
+		    "lib/firmware/b", data, 1) == 0 &&
+		    keys_firmware_cpio(pt, k, NULL, 0) == 0,
+		    "firmware: a last inside a record's data is taken, and "
+		    "the plaintext it makes is refused");
+	}
 	/* The writer: only its own buffer, never past the cap. */
+	last = 0;
 	k = 3;
-	tally_check(keys_firmware_rec(pt, sizeof(pt), &k, names[1], data,
+	tally_check(keys_firmware_rec(pt, sizeof(pt), &k, &last, names[1], data,
 	    1) == -1 &&
 	    k == 3, "firmware: a length the writer did not leave is refused");
 	{
 		uint8_t	*huge;
 
-		k = 0;
+		k = last = 0;
 		huge = calloc(1, (size_t)KEYS_FIRMWARE_MAX + 1);
 		tally_check(huge != NULL && keys_firmware_rec(huge,
-		    (size_t)KEYS_FIRMWARE_MAX + 1, &k, names[1], huge,
+		    (size_t)KEYS_FIRMWARE_MAX + 1, &k, &last, names[1], huge,
 		    KEYS_FIRMWARE_MAX) == -1 && k == 0,
 		    "firmware: a record past KEYS_FIRMWARE_MAX is refused");
 		free(huge);
@@ -2139,7 +2190,7 @@ test_firmware(void)
 		n = (size_t)KEYS_FIRMWARE_CPIO_MAX / (dirs * 112) + 1;
 		cap = n * (KEYS_FIRMWARE_NAME_MAX + 64) + 64;
 		many = malloc(cap);
-		k = 0;
+		k = last = 0;
 		for (i = 0, ok = many != NULL && n <= 0xfffff; ok && i < n;
 		    i++) {
 			(void)snprintf(deepn, sizeof(deepn),
@@ -2147,8 +2198,8 @@ test_firmware(void)
 			for (d = strlen(deepn); d + 2 <= KEYS_FIRMWARE_NAME_MAX;
 			    d += 2)
 				memcpy(deepn + d, "/a", 3);
-			if (keys_firmware_rec(many, cap, &k, deepn, data, 1) !=
-			    0)
+			if (keys_firmware_rec(many, cap, &k, &last, deepn,
+			    data, 1) != 0)
 				ok = 0;
 		}
 		tally_check(ok && k < cap && keys_firmware_cpio(many, k, NULL,
@@ -2541,7 +2592,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(402);
+	tally_plan(404);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

@@ -471,9 +471,9 @@ static size_t
 fw_plain(void)
 {
 	static const uint8_t	data[] = "swm-fw-ok\n";
-	size_t			len = 0;
+	size_t			len = 0, last = 0;
 
-	if (keys_firmware_rec(fw_pt, sizeof(fw_pt), &len,
+	if (keys_firmware_rec(fw_pt, sizeof(fw_pt), &len, &last,
 	    "lib/firmware/swm-test.fw", data, sizeof(data) - 1) != 0)
 		errx(1, "firmware plaintext");
 	return (len);
@@ -509,10 +509,10 @@ fw_stale(const char *dir, const uint8_t *disk)
 {
 	static const uint8_t	data[] = "swm-fw-no\n";
 	uint8_t			pt[sizeof(fw_pt)];
-	size_t			len = 0;
+	size_t			len = 0, last = 0;
 
-	if (keys_firmware_rec(pt, sizeof(pt), &len, "lib/firmware/swm-test.fw",
-	    data, sizeof(data) - 1) != 0)
+	if (keys_firmware_rec(pt, sizeof(pt), &len, &last,
+	    "lib/firmware/swm-test.fw", data, sizeof(data) - 1) != 0)
 		errx(1, "firmware plaintext");
 	fw_seal(dir, disk, pt, len);
 }

@@ -112,9 +112,13 @@ walk(int dfd, const char *rel, struct netfw *w, char *why, size_t len)
 	return (rv);
 }
 
-/* File name under dfd, its record name's tail, read whole: 0, or -1. */
+/*
+ * File name under dfd, its record name's tail, read whole and appended
+ * (keys_firmware_rec's plen and last): 0, or -1.
+ */
 static int
-rec_add(int dfd, const char *name, uint8_t *pt, size_t cap, size_t *plen)
+rec_add(int dfd, const char *name, uint8_t *pt, size_t cap, size_t *plen,
+    size_t *last)
 {
 	struct stat	 st;
 	uint8_t		*data = NULL;
@@ -132,7 +136,7 @@ rec_add(int dfd, const char *name, uint8_t *pt, size_t cap, size_t *plen)
 		    (size_t)st.st_size - got)) > 0)
 			got += (size_t)n;
 		if (got == (size_t)st.st_size)
-			rv = keys_firmware_rec(pt, cap, plen, name, data,
+			rv = keys_firmware_rec(pt, cap, plen, last, name, data,
 			    (uint32_t)got);
 	}
 	free(data);
@@ -146,7 +150,7 @@ mon_netfw_open(const char *dir, struct session_config *cfg, char *line,
 {
 	struct netfw	 w;
 	uint8_t		*pt = NULL, *cpio = NULL;
-	size_t		 cap, plen = 0, clen = 0, off = 0, i;
+	size_t		 cap, plen = 0, last = 0, clen = 0, off = 0, i;
 	ssize_t		 n;
 	char		 path[64];
 	int		 dfd, fd = -1, rv = 0;
@@ -178,7 +182,7 @@ mon_netfw_open(const char *dir, struct session_config *cfg, char *line,
 		goto out;
 	}
 	for (i = 0; i < w.n; i++)
-		if (rec_add(dfd, w.name[i], pt, cap, &plen) != 0) {
+		if (rec_add(dfd, w.name[i], pt, cap, &plen, &last) != 0) {
 			(void)snprintf(line, len, "%s: not read, or refused",
 			    w.name[i]);
 			goto out;

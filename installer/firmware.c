@@ -49,13 +49,13 @@ name_ok(const char *name)
 	char	rec[KEYS_FIRMWARE_NAME_MAX + 2];
 	uint8_t	scratch[KEYS_FIRMWARE_MAGIC_LEN + 2 +
 		    KEYS_FIRMWARE_NAME_MAX + 4];
-	size_t	len = 0;
+	size_t	len = 0, last = 0;
 
 	if (snprintf(rec, sizeof(rec), KEYS_FIRMWARE_DIR "%s", name) >=
 	    (int)sizeof(rec))
 		return (0);
-	return (keys_firmware_rec(scratch, sizeof(scratch), &len, rec, NULL,
-	    0) == 0);
+	return (keys_firmware_rec(scratch, sizeof(scratch), &len, &last, rec,
+	    NULL, 0) == 0);
 }
 
 /*
@@ -687,7 +687,7 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 	const char	*rm[] = { "rm", "-rf", root, NULL };
 	struct fw_file	*files = NULL;
 	uint8_t		*buf = NULL, *data;
-	size_t		 cap, nf = 0, i, k, gone = 0, laid = 0;
+	size_t		 cap, nf = 0, i, k, last, gone = 0, laid = 0;
 	int		 n, np = 0, j, rc = 0, made = 0, rootfd = -1, nk;
 
 	*out = NULL;
@@ -832,9 +832,9 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 		goto done;
 	}
 	/* One file that cannot be laid is left out, said; the rest stay. */
-	for (i = 0, k = 0; i < nf; i++) {
+	for (i = 0, k = 0, last = 0; i < nf; i++) {
 		if ((data = fw_read(rootfd, &files[i])) == NULL ||
-		    keys_firmware_rec(buf, cap, &k, files[i].rec, data,
+		    keys_firmware_rec(buf, cap, &k, &last, files[i].rec, data,
 		    (uint32_t)files[i].size) != 0) {
 			warnx("firmware: %s: cannot lay it down", files[i].rec);
 			free(data);
