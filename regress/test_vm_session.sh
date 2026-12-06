@@ -32,6 +32,10 @@
 # honestly where the hardware or privileges are missing.
 #
 # usage: test_vm_session.sh <swm-wl>
+#
+# <swm-wl> is the test build (testkeys/swm-wl): its program keyboards
+# are a device's, so ctl_approver approves a scrotwmctl client from the
+# keyboard's list, as a person does.
 
 SWM_WL="${1:?usage: $0 <swm-wl>}"
 
@@ -260,6 +264,7 @@ done
 # so no binding would fire; guru_grab off, as test_vm_switch has it.
 cat > "$WORKDIR/swm.conf" <<EOF
 bar_enabled		= 0
+bar_font		= Terminus:pixelsize=16
 guru_grab		= 0
 modkey			= Mod4
 border_width		= $VM_BORDER
@@ -382,6 +387,7 @@ program[readback]	= sh -c 'cd;s=\$(date +%s%N);dd if=big of=/dev/null bs=1M ifla
 bind[readback]		= MOD+Shift+n
 program[cut]		= sh -c 'cd;for w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16;do (i=0;while :;do yes "cut \$w \$i"|head -c 4194304>c\${w}_\$i&&sync -d c\${w}_\$i&&echo swmload_cut_fsynced=\${w}_\$i;i=\$((i+1));done)&done;wait'
 bind[cut]		= MOD+Shift+u
+bind[ctl_clients]	= MOD+Shift+Insert
 program[tables]		= sh -c 'echo swmload_tables=\$(cut -c29 /sys/block/vda/device/features)'
 bind[tables]		= MOD+Shift+F4
 program[xul]		= sh -c 'cd;dd if=/dev/zero of=b2 bs=1M count=512 2>/dev/null;(sync -d b2)&sleep 1;s=\$(date +%s%N);cat /usr/lib/firefox/libxul.so>/dev/null;echo swmload_xul_ms=\$(((\$(date +%s%N)-s)/1000000));wait;rm b2;echo swmload_xul_done'
@@ -1029,24 +1035,33 @@ vm_open() {
 # A job's shape (session_jobs on a disposable, scrotwmctl(1)): spawn jb
 # starts a disposable for the job alone; its output and status come
 # back; the disposable ends with the job; the record says the shape and
-# the start it ran in.  Each client approved as it waits.  $1 the leg.
+# the start it ran in.  Each client approved as it waits, from the
+# keyboard (ctl_approver).  $1 the leg.
 vm_shape_job() {
 	_leg="$1"
 	_ctl="$ROOT/build/bin/scrotwmctl/scrotwmctl"
-	( while :; do
-		XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" waiting 2>/dev/null |
-		    while read -r _id _; do
-			XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" approve "$_id" \
-			    > /dev/null 2>&1
-		done
-		sleep 0.2
-	done ) &
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	ctl_approver "$WORKDIR" "$_sock" "$_ctl" logo Insert &
 	_ap=$!
-	_out=$(XDG_RUNTIME_DIR="$WORKDIR" timeout 300 "$_ctl" spawn jb -- \
-	    uname -m 2> "$WORKDIR/jb.err")
+	XDG_RUNTIME_DIR="$WORKDIR" timeout 300 "$_ctl" spawn jb -- \
+	    uname -m > "$WORKDIR/jb.out" 2> "$WORKDIR/jb.err" &
+	_bg=$!
+	# No approval in a minute: the rest waits on none, so it is not run.
+	if ! wait_log "approved by the keyboard" "$LOG" 600; then
+		kill "$_bg" 2>/dev/null
+		wait "$_bg" 2>/dev/null
+		ctl_approver_stop "$_ap" "$WORKDIR" "$_sock"
+		grep -E "panel 15|keyboard|waits for" "$LOG" | tail -10 |
+		    sed 's/^/    /'
+		sed 's/^/    approver: /' "$WORKDIR/approver.err" 2>/dev/null
+		fail "a job on a shape: no client approved from the keyboard ($_leg)"
+		skip_note "no approval: the rest of the shape's jobs not run ($_leg)" 7
+		return
+	fi
+	wait "$_bg"
 	_rc=$?
-	kill "$_ap" 2>/dev/null
-	wait "$_ap" 2>/dev/null
+	_out=$(cat "$WORKDIR/jb.out")
+	ctl_approver_stop "$_ap" "$WORKDIR" "$_sock"
 	if [ "$_rc" = 0 ] && [ "$_out" = "$(uname -m)" ]; then
 		pass "a job on a shape: its output and status back ($_leg)"
 	else
@@ -1068,14 +1083,7 @@ vm_shape_job() {
 	fi
 	# What a job in a shape wrote: read with get while it runs; at its
 	# end, packed, a tar, read back with output.
-	( while :; do
-		XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" waiting 2>/dev/null |
-		    while read -r _id _; do
-			XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" approve "$_id" \
-			    > /dev/null 2>&1
-		done
-		sleep 0.2
-	done ) &
+	ctl_approver "$WORKDIR" "$_sock" "$_ctl" logo Insert &
 	_ap=$!
 	XDG_RUNTIME_DIR="$WORKDIR" timeout 300 "$_ctl" spawn jb -- \
 	    sh -c 'echo made > art; sleep 20' > /dev/null \
@@ -1157,24 +1165,15 @@ vm_shape_job() {
 		    tail -4 | sed 's/^/    /'
 		fail "a shape's kernel does not follow its network ($_leg)"
 	fi
-	kill "$_ap" 2>/dev/null
-	wait "$_ap" 2>/dev/null
+	ctl_approver_stop "$_ap" "$WORKDIR" "$_sock"
 	# A job past its shape's session_timeout: TERM, its end TIMEOUT,
 	# scrotwmctl's 124, the start gone.  The boot counts in the 5 s.
-	( while :; do
-		XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" waiting 2>/dev/null |
-		    while read -r _id _; do
-			XDG_RUNTIME_DIR="$WORKDIR" "$_ctl" approve "$_id" \
-			    > /dev/null 2>&1
-		done
-		sleep 0.2
-	done ) &
+	ctl_approver "$WORKDIR" "$_sock" "$_ctl" logo Insert &
 	_ap=$!
 	XDG_RUNTIME_DIR="$WORKDIR" timeout 300 "$_ctl" spawn jbt -- \
 	    sleep 600 > /dev/null 2> "$WORKDIR/jbt.err"
 	_rc=$?
-	kill "$_ap" 2>/dev/null
-	wait "$_ap" 2>/dev/null
+	ctl_approver_stop "$_ap" "$WORKDIR" "$_sock"
 	if [ "$_rc" = 124 ] && grep -q "session_timeout ended it" \
 	    "$WORKDIR/jbt.err"; then
 		pass "a job past its shape's session_timeout: 124, said ($_leg)"
@@ -1783,7 +1782,10 @@ vm_load() {
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$WTYPE" -M logo -M shift -k "$1" -m shift -m logo \
 		    2>>"$LOG" || true
-		[ -n "$2" ] && { wait_log "$2\$" "$SERIAL" 3000 || _went=0; }
+		# Once one word did not come, none after it waits: a guest
+		# that stalled fails the leg in 5 minutes, not 5 a step.
+		[ -n "$2" ] && [ "$_went" = 1 ] &&
+		    { wait_log "$2\$" "$SERIAL" 3000 || _went=0; }
 	}
 	_stat='\] +[0-9]+( +[0-9]+){10,} *$'
 	vm_load_stat() {
@@ -1795,7 +1797,8 @@ vm_load() {
 	vm_load_stat
 	vm_load_key y 'swmload_exec_ms=[0-9]*'
 	vm_load_stat
-	wait_log 'swmload_wrote$' "$SERIAL" 3000 || _went=0
+	[ "$_went" = 1 ] && { wait_log 'swmload_wrote$' "$SERIAL" 3000 ||
+	    _went=0; }
 	vm_load_key i swmload_files
 	vm_load_key n swmload_done
 	# Indirect tables: the guest's driver took VIRTIO_F_INDIRECT_DESC, bit

@@ -53,6 +53,7 @@
 #define JREC_CLIENT	"client"	/* a client connects */
 #define JREC_APPROVE	"approve"	/* a client approved, and by whom */
 #define JREC_REFUSE	"refuse"	/* a client refused, and by whom */
+#define JREC_REVOKE	"revoke"	/* a client's approval revoked, by whom */
 #define JREC_DROP	"drop"		/* a client gone, and why */
 #define JREC_JOB	"job"		/* a job: its client, session, argc */
 #define JREC_WORDS	"words"		/* its words, each NUL-terminated */

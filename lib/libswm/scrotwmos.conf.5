@@ -2158,6 +2158,10 @@ term
 menu
 .It Cm MOD+Shift+p
 disposable
+.It Cm MOD+Shift+u
+ctl_clients
+.It Cm MOD+Shift+f
+ctl_revoke
 .It Cm MOD+Shift+q
 quit
 .It Cm MOD+q
@@ -2554,6 +2558,20 @@ Otherwise as
 .Cm save_out .
 Its key is
 .Cm MOD+Shift+c .
+.It Cm ctl_clients
+List
+.Xr scrotwmctl 1 Ns 's
+connections to the compositor, those that wait first: each one's
+process id, user id and program, and what it asks.
+A real keyboard's alone: a program's keyboard does not open it.
+Enter approves the one selected, if it waits; Delete refuses it, or
+takes an approved one's approval back and stops its jobs.
+On the appliance only a keyboard kept at boot decides.
+.It Cm ctl_revoke
+Take back every
+.Xr scrotwmctl 1
+connection's approval, a real keyboard's key alone: each is closed and
+its jobs stopped.
 .It Cm panel_ Ns Ar n
 Open tab n.
 .It Cm poweroff

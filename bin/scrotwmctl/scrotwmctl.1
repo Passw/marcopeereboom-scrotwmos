@@ -51,10 +51,6 @@
 .Op Fl s Ar socket
 .Cm waiting
 .Nm scrotwmctl
-.Op Fl s Ar socket
-.Cm approve | refuse
-.Ar client
-.Nm scrotwmctl
 .Cm record
 .Ar file
 .Op Ar job kind
@@ -93,19 +89,31 @@ Any program of the user can connect, so
 .Cm spawn
 and
 .Cm stop
-wait, each time, until the user approves the connection with
-.Cm approve
-from another terminal;
+wait, each time, until the user approves the connection from a real
+keyboard;
 .Nm
 prints nothing while it waits.
+The compositor's list of the connections,
+.Ic ctl_clients
+.Pq MOD+Shift+u ,
+shows each one's process id and user id, as the kernel gives them, its
+program, and what it asks: those that wait first, then those that ask
+nothing yet, then the approved.
+No row is selected until a key moves to one.
+Enter approves the one selected, if it waits; Delete refuses it, or
+takes an approved one's approval back.
+.Ic ctl_revoke
+.Pq MOD+Shift+f
+takes back every approval at once.
+Only a real keyboard does these: no program opens the list, approves
+or refuses, its own connection or another.
+On the appliance only a keyboard kept at boot decides: one plugged in
+after boot approves nothing.
 A refusal closes the connection, and
 .Nm
-fails.
-.Cm waiting ,
-.Cm approve
-and
-.Cm refuse
-need no approval.
+fails; an approval taken back closes it and stops its jobs.
+.Cm waiting
+needs no approval.
 .Pp
 The commands are as follows:
 .Bl -tag -width Ds
@@ -217,15 +225,6 @@ Print each connection that waits for approval, oldest first, one to a
 line: its client number, its process id and its program, as
 .Pa /proc/ Ns Ar pid Ns Pa /exe
 names it.
-.It Cm approve Ar client
-Let the connection
-.Ar client
-that waits in: its request is answered, and it may run jobs until it
-disconnects.
-.It Cm refuse Ar client
-Close the connection
-.Ar client
-that waits; its request is never answered.
 .It Cm record Ar file Op Ar job kind
 Read the job record,
 .Ar file ,
@@ -299,10 +298,9 @@ The end cut off is not: a copy kept off the box shows that.
 A run starts on a line of its own, after an entry a full disk or a
 power cut left short.
 .Pp
-Each approval and refusal is logged by the compositor with the process
-id and program of both connections.
-Any program of the user can approve, its own other connection too: the
-user's uid is the bound.
+Each approval, refusal and approval taken back is logged and recorded
+by the compositor with the connection's process id, user id and
+program, as the keyboard's.
 .Pp
 Nothing a job reads or writes is capped, and nothing is dropped.
 The compositor and the session each hold 64 kilobytes of a job's
@@ -421,20 +419,21 @@ done
 exit $rc
 .Ed
 .Pp
-Approve a connection from a second terminal.
-The first terminal waits and prints nothing:
+Approve a connection.
+The terminal waits and prints nothing:
 .Bd -literal -offset indent
 $ scrotwmctl spawn dev-a -- uname -m
 .Ed
 .Pp
-The second terminal lists the connections that wait, and approves one:
+MOD+Shift+u lists it, as
+.Cm waiting
+does:
 .Bd -literal -offset indent
-$ scrotwmctl waiting
-3 4711 /usr/bin/scrotwmctl
-$ scrotwmctl approve 3
+> waits    pid 4711 uid 1000 /usr/bin/scrotwmctl: a job in dev-a
 .Ed
 .Pp
-Then the first terminal prints the job and its output:
+Enter approves it.
+Then the terminal prints the job and its output:
 .Bd -literal -offset indent
 job 1
 x86_64
@@ -469,14 +468,20 @@ user's knowledge: it waits, and
 .Cm waiting
 shows its process id and its program.
 .Pp
-Approval does not stop a program of the user's that approves itself, or
-another program, from a second connection: any program with the user's
-uid can approve.
+Approval is a real keyboard's alone: a program of the user's cannot
+approve itself, or another program, and the keys a program types are
+not a keyboard's.
+The list's program is a hint: it is read from
+.Pa /proc/ Ns Ar pid Ns Pa /exe
+when the connection comes, and a program of the user can change what
+it runs after that, or connect from another program's process.
+The approval trusts the person at the keyboard, for that one
+connection.
 It does not show what an interpreter runs: a script shows as its
 interpreter, such as
 .Pa /usr/bin/python3 .
-It does not take back an approval: the connection keeps it until it
-disconnects.
+A connection keeps its approval until it disconnects, or until the
+keyboard takes it back.
 .Pp
 The job record is root's: no program of the user can change it, and
 the compositor, which holds it open, cannot be traced by one.

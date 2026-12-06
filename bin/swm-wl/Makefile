@@ -89,6 +89,28 @@ $(B)/wl_panel.o: CFLAGS += $(DATE_FLAGS)
 $(B)/main.o: $(call value_file,$(B)/.version,VERSION_FLAGS)
 $(B)/wl_panel.o: $(call value_file,$(B)/.date,DATE_FLAGS)
 
+# A test build's swm-wl (regress/test_ctl.sh), never installed: a
+# program's keyboard is a device's (main.c, SWM_TEST_KEYS), so a test
+# types what a real keyboard does.  main.c alone is built again; the
+# rest are the swm-wl's objects.  Its name is swm-wl, in a directory of
+# its own: its log lines say "swm-wl:", as the tests read them.
+TK =		$(B)/testkeys
+TESTKEYS_OBJS =	$(B)/main-testkeys.o $(filter-out $(B)/main.o,$(OBJS))
+testkeys: $(TK)/swm-wl
+$(B)/main-testkeys.o: CFLAGS += $(VERSION_FLAGS) -DSWM_TEST_KEYS \
+    -DSWM_TEST_BUILD
+$(B)/main-testkeys.o: main.c $(PROTO_HDR) $(MKDEPS) \
+    $(call value_file,$(B)/.version,VERSION_FLAGS) | $(B)
+	$(cmd_cc)
+cmd_ld_testkeys = $(CC) $(LDFLAGS) -o $@ $(TESTKEYS_OBJS) $(LDADD)
+$(TK):
+	mkdir -p $@
+$(TK)/swm-wl: $(TESTKEYS_OBJS) $(DPADD) $(MKDEPS) | $(TK)
+	$(cmd_ld_testkeys)
+CLEANFILES +=	$(B)/main-testkeys.o $(B)/main-testkeys.d
+CLEANDIRS +=	$(TK)
+.PHONY: testkeys
+
 # --- the dom0 compositor: static, minimal wlroots --------------------------
 # mk/agent.mk FLAVOR=dom0 builds the static stack (drm+libinput backends,
 # libseat client-only, no vulkan/xwayland) into DOM0_PREFIX, and wlroots

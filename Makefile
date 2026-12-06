@@ -115,6 +115,15 @@ $(WL_BIN): $(LIBSWM_A) $(LIBBUS_A) $(LIBMONITOR_A) $(LIBTT_A) $(LIBSESSION_A) \
 	    VERSION_FILE=$(VERSION_FILE)
 swm-wl: $(WL_BIN)
 
+# The test build's swm-wl (bin/swm-wl/Makefile testkeys): test_ctl's
+# and the VM test's.  Its make of bin/swm-wl runs after swm-wl's, never
+# beside it: both write that directory's objects and headers.
+WL_TESTKEYS_BIN = $(BUILDDIR)/bin/swm-wl/testkeys/swm-wl
+$(WL_TESTKEYS_BIN): $(WL_BIN) FORCE
+	cd bin/swm-wl && $(MAKE) BUILDDIR=$(BUILDDIR) \
+	    VERSION_FILE=$(VERSION_FILE) testkeys
+swm-wl-testkeys: $(WL_TESTKEYS_BIN)
+
 $(SCROTWMD_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/scrotwmd && $(MAKE) BUILDDIR=$(BUILDDIR)
 scrotwmd: $(SCROTWMD_BIN)
@@ -245,7 +254,8 @@ lint-man: $(BUILDDIR)/man.lint
 check-x11.needs = swm-x11 scrotwmd libswm libbus libsession libcompat libkeys
 check-wl.needs = swm-wl scrotwmd
 check-e2e.needs = libbus libcompat scrotwmd
-check-compositor-e2e.needs = swm-wl swm-x11 scrotwmd scrotwmctl libcompat
+check-compositor-e2e.needs = swm-wl swm-wl-testkeys swm-x11 scrotwmd scrotwmctl \
+    libcompat
 check-x11-e2e.needs = swm-x11
 check-container.needs = swm-wl scrotwmd libcompat
 check-ns.needs = libbus libsession libcompat
@@ -1039,7 +1049,7 @@ check-backup-vm.needs = libcompat libsession libkeys swmtool ttd tt \
 # six hours unpaced, so not in check-all.
 check-months.needs = $(check-backup-vm.needs)
 
-check-vm.needs = swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
+check-vm.needs = swm-wl swm-wl-testkeys scrotwmd libcompat vmm $(if $(KX86),agent-swap)
 check-vm-cold.needs = $(check-vm.needs)
 
 # A VM's frames as dma-bufs: only where the monitor reads the GPUs (PID 1
@@ -2243,7 +2253,8 @@ tt_no_key = { nm $(1) | grep -qE ' [Tt] main$$' || \
 	    exit 1; }; }
 
 # A test switch's words in its binary, its runtime warning: the crash
-# key, qemu's e1000e row, a seccomp census, the PCI test build's device.
+# key, qemu's e1000e row, a seccomp census, the PCI test build's device,
+# the keys' test build (testkeys/swm-wl): no TEST release holds it.
 # #error keeps each out of a build without SWM_TEST_BUILD, but a census
 # or TEST build defines that itself, so what ships is read for them.  A
 # new test switch warns at run time in words of its own, named here.
@@ -2251,7 +2262,8 @@ CRASH_MARK = the TEST release.s crash key
 NIC_MARK = test: e1000e
 CENSUS_MARK = census build, denials are logged
 PCI_MARK = the PCI test build
-TEST_MARKS = $(CRASH_MARK)|$(NIC_MARK)|$(CENSUS_MARK)|$(PCI_MARK)
+KEYS_MARK = the test build of keys
+TEST_MARKS = $(CRASH_MARK)|$(NIC_MARK)|$(CENSUS_MARK)|$(PCI_MARK)|$(KEYS_MARK)
 # no_test_build <key> <goal> <binary>...: unless the key is test, no
 # binary holds a test switch's words; one grep cannot read is refused too.
 no_test_build = $(if $(filter test,$(1)),:,for f in $(3); do \
@@ -2282,6 +2294,8 @@ dom0_wl_checks = $(call dom0_static,$(1),swm-wl) && \
 	t=0 && { ! grep -qa '$(NIC_MARK)' $(1) || t=1; } && \
 	{ [ $$t = $(2) ] || { echo "swm-wl gives qemu's e1000e:" \
 	    "$$t, a TEST build $(2)" >&2; exit 1; }; } && \
+	{ ! grep -qa '$(KEYS_MARK)' $(1) || { echo "swm-wl is the keys'" \
+	    "test build: a program's keyboard a device's" >&2; exit 1; }; } && \
 	$(call b1_no_mesa,$(1),swm-wl) && \
 	{ ! nm $(1) | grep -qE ' [A-Za-z] (gbm_[a-z]|egl[A-Z]|gl[A-Z])' || \
 	    { echo "swm-wl calls GBM, EGL or GL: dom0 draws with the CPU" \
@@ -3352,7 +3366,7 @@ REGRESS_SUITES = test check-x11 check-wl check-e2e check-compositor-e2e \
 SUITES_OWN = check-handoff check-kernel check-gfx-fuzz check-appliance \
     install-proof
 REGRESS_TOOL_NEEDS = all libswm libbus libsession libcompat libkeys swmtool \
-    swm-ntp scrotwmd swm-wl swm-x11 swm-web vmm $(TEST_STUBS)
+    swm-ntp scrotwmd swm-wl swm-wl-testkeys swm-x11 swm-web vmm $(TEST_STUBS)
 REGRESS_ARGS = BUILDDIR=$(BUILDDIR) ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)" \
     IMG=$(IMG) L1KERNEL=$(abspath $(NEST_L1)) MUSL_WL_TEST=$(MUSL_WL_TEST) \
     TEST_STUB=$(TEST_STUB)
@@ -3410,4 +3424,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer vmm stub musl-root root-prefix-gone musl-root-again glibc-root glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-cold check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer vmm stub musl-root root-prefix-gone musl-root-again glibc-root glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-cold check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl swm-wl-testkeys scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt

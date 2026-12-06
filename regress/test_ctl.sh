@@ -17,10 +17,13 @@
 # The compositor's control socket (scrotwmctl(1)), end to
 # end, unprivileged: swm-wl with sessions of isolation none, scrotwmd in
 # them, scrotwmctl on $XDG_RUNTIME_DIR/ctl.  The socket's mode; a
-# client that asks waits, is answered nothing, is listed, and is
-# approved or refused by scrotwmctl, each decision logged; one that goes
-# while it waits; eight that wait shut out no refusal; then, each client
-# approved as it waits, the sessions as F2 lists them; a job's stdout,
+# client that asks waits, is answered nothing, is listed; it does not
+# approve itself; it is approved or refused from the keyboard's list
+# (MOD+Shift+u: Enter, Delete), each decision logged; an approval
+# revoked (MOD+Shift+f) stops its job; a second connection waits again;
+# one that goes while it waits; eight that wait shut out no refusal;
+# then, each client approved as it waits, the sessions as F2 lists them;
+# a job's stdout,
 # stderr and status, its words as given, long and empty ones too, its
 # stdin; eight megabytes of stdin and seventy of output whole; a client
 # that does not read for a while holds its job, loses nothing, and is
@@ -31,19 +34,30 @@
 # test commands on scrotwmd's own socket.  The peer of another uid takes
 # root to make: test_bus_conn checks the door with a uid not ours.
 #
+# The keys are wtype's: <swm-wl> is the test build (testkeys/swm-wl),
+# whose program keyboards are a device's, so a test types what a real
+# keyboard does.  The shipped <real swm-wl> takes no list and no
+# decision from them; that a device's key decides only on a list a real
+# keyboard drew is test_panel_gate's (panel_may_act), and the release
+# census refuses the test build (no_test_build).
+#
 # Usage: sh test_ctl.sh <swm-wl> <scrotwmd> <scrotwmctl> <lying_session>
+#     <real swm-wl>
 
-SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <scrotwmctl> <lying_session>}"
+SWM_WL="${1:?usage: $0 <swm-wl> <scrotwmd> <scrotwmctl> <lying_session> <real swm-wl>}"
 SCROTWMD="${2:?usage}"
 CTL="${3:?usage}"
 LYING="${4:?usage}"
+REAL_WL="${5:?usage}"
+IDLE="$(dirname "$LYING")/ctl_idle"
 
-PLAN=61
+PLAN=66
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
-for _b in "$SWM_WL" "$SCROTWMD" "$CTL" "$LYING"; do
+for _b in "$SWM_WL" "$SCROTWMD" "$CTL" "$LYING" "$REAL_WL" "$IDLE"; do
 	[ -x "$_b" ] || { echo "ERROR: $_b not found"; exit 1; }
 done
+command -v wtype > /dev/null 2>&1 || { echo "ERROR: no wtype"; exit 1; }
 abs() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
 SCROTWMD=$(abs "$SCROTWMD")
 LYING=$(abs "$LYING")
@@ -52,9 +66,11 @@ WORK=$(mktemp -d)
 WM_PID=""
 BG_PID=""
 APPROVER=""
+RW_PID=""
 cleanup() {
 	trap : INT TERM HUP
 	kill_bounded "$APPROVER" 20
+	kill_bounded "$RW_PID" 50
 	kill_bounded "$BG_PID" 20
 	kill_bounded "$WM_PID" 50
 	rm -rf "$WORK"
@@ -74,6 +90,7 @@ for _m in other pastn twice flood taken; do
 done
 cat > "$WORK/swm.conf" <<EOF2
 bar_enabled		= 0
+bar_font		= Terminus:pixelsize=16
 workspace_limit		= 4
 session_default		= test
 session_isolation[test]	= none
@@ -102,12 +119,23 @@ WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
     "$SWM_WL" -f "$WORK/swm.conf" -j "$WORK/jobs" > "$WORK/wm.stdout" \
     2> "$WORK/wm.log" &
 WM_PID=$!
-wl_socket "$WORK/wm.log" "$WORK" 50 "$WM_PID" > /dev/null || {
+WL=$(wl_socket "$WORK/wm.log" "$WORK" 50 "$WM_PID") || {
 	echo "ERROR: the compositor did not start"
 	cat "$WORK/wm.log"
 	exit 1
 }
 ctl() { XDG_RUNTIME_DIR="$WORK" "$CTL" "$@"; }
+# A key, or a chord (-M mod ... -k key -m mod ...), on the keyboard.
+key() { WAYLAND_DISPLAY="$WL" XDG_RUNTIME_DIR="$WORK" wtype "$@"; }
+# The clients' list opened (MOD+Shift+u); Up selects its first row,
+# the oldest not approved, Enter approves it (approve_first), Delete
+# refuses it (refuse_first); MOD+Shift+f revokes every approval.
+list_open() {
+	key -M alt -M shift -k u -m shift -m alt
+	wait_log "panel 15: open" "$WORK/wm.log" 50
+}
+approve_first() { key -k Up; key -k Return; }
+refuse_first() { key -k Up; key -k Delete; }
 
 echo "=== the control socket ==="
 if wait_log "ctl: listening on $WORK/ctl" "$WORK/wm.log" 50 &&
@@ -124,12 +152,13 @@ waits() {
 	ctl waiting 2> /dev/null | awk -v p="$1" '$2 == p { print $1 }'
 }
 exe=$(readlink -f "$CTL")
+list_open
 # A refused client: an answer, early or late, comes before its close.
 XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- touch "$WORK/ran" \
     > /dev/null 2> "$WORK/err" &
 BG_PID=$!
-if wait_log "ctl: client [0-9]*, pid $BG_PID ($exe), waits for approval" \
-    "$WORK/wm.log" 50; then
+if wait_log "ctl: client [0-9]*, pid $BG_PID ($exe), waits for the \
+keyboard's approval" "$WORK/wm.log" 50; then
 	pass "a client that asks waits, said with its pid and program"
 else
 	fail "no wait said for pid $BG_PID"
@@ -138,46 +167,63 @@ cid=$(waits "$BG_PID")
 [ -n "$cid" ] && ctl waiting | grep -qx "$cid $BG_PID $exe" &&
     pass "waiting: its id, pid and program" ||
     fail "waiting" "$(ctl waiting 2>&1)"
-ctl refuse "$cid" > /dev/null 2>&1
+ctl approve "$cid" > /dev/null 2>&1
+[ $? != 0 ] && [ "$(waits "$BG_PID")" = "$cid" ] &&
+    pass "a client approves nothing: no approve, it still waits" ||
+    fail "client $cid approved by a client"
+refuse_first
 wait "$BG_PID"
 rc=$?
 BG_PID=""
 [ "$rc" != 0 ] && ! grep -q "^job " "$WORK/err" && [ ! -e "$WORK/ran" ] &&
     pass "refused: it was answered nothing, its job never run" ||
     fail "refuse $cid: $rc" "$(cat "$WORK/err")"
-grep -q "ctl: client $cid, pid .*, refused by pid" "$WORK/wm.log" &&
-    pass "the refusal logged, with who refused" ||
+grep -q "ctl: client $cid, pid .*, refused by the keyboard" \
+    "$WORK/wm.log" &&
+    pass "the refusal logged, the keyboard's" ||
     fail "no refusal in the log"
-refused=$cid
 XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- touch "$WORK/ran" \
     > /dev/null 2>&1 &
 BG_PID=$!
 poll 50 test -n "$(waits "$BG_PID")"
 cid=$(waits "$BG_PID")
-ctl approve "$cid" > "$WORK/dec" 2>&1
-rc=$?
+approve_first
 wait "$BG_PID"
 wrc=$?
 BG_PID=""
-[ "$rc" = 0 ] && [ "$wrc" = 0 ] && [ -e "$WORK/ran" ] &&
+[ "$wrc" = 0 ] && [ -e "$WORK/ran" ] &&
     pass "approve: the client is answered, its job run" ||
-    fail "approve $cid: $rc, $wrc" "$(cat "$WORK/dec")"
-grep -q "ctl: client $cid, pid .*, approved by pid" "$WORK/wm.log" &&
-    pass "the approval logged, with who approved" ||
+    fail "approve $cid: $wrc"
+grep -q "ctl: client $cid, pid .*, approved by the keyboard" \
+    "$WORK/wm.log" &&
+    pass "the approval logged, the keyboard's" ||
     fail "no approval in the log"
-ctl approve "$refused" > "$WORK/dec" 2>&1
-rc=$?
-[ "$rc" = 1 ] && grep -q "no client $refused waits" "$WORK/dec" &&
-    pass "approve of a client decided already: refused, said" ||
-    fail "approve $refused again: $rc" "$(cat "$WORK/dec")"
-ctl approve 99999 > "$WORK/dec" 2>&1
-rc=$?
-[ "$rc" = 1 ] && grep -q "no client 99999 waits" "$WORK/dec" &&
-    pass "approve of no client: refused, said" ||
-    fail "approve 99999: $rc" "$(cat "$WORK/dec")"
-XDG_RUNTIME_DIR="$WORK" "$CTL" sessions > /dev/null 2>&1 &
+# An approval revoked: the client closed, its job stopped.
+XDG_RUNTIME_DIR="$WORK" "$CTL" spawn test -- sleep 60 \
+    > /dev/null 2>&1 &
 BG_PID=$!
 poll 50 test -n "$(waits "$BG_PID")"
+cid=$(waits "$BG_PID")
+approve_first
+wait_log "ctl: client $cid, .*approved by the keyboard" "$WORK/wm.log" 50
+key -M alt -M shift -k f -m shift -m alt
+if poll 50 exited "$BG_PID" &&
+    wait_log "ctl: client $cid, .*revoked by the keyboard" \
+    "$WORK/wm.log" 50 &&
+    wait_log "ctl: every approval revoked by the keyboard: 1" \
+    "$WORK/wm.log" 50; then
+	pass "revoke: the approval gone, the client closed, said"
+else
+	fail "revoke of client $cid"
+fi
+wait "$BG_PID" 2> /dev/null
+BG_PID=""
+# A second connection of the same program waits again.
+XDG_RUNTIME_DIR="$WORK" "$CTL" sessions > /dev/null 2>&1 &
+BG_PID=$!
+poll 50 test -n "$(waits "$BG_PID")" &&
+    pass "a new connection waits again: each approval its own" ||
+    fail "a new connection was not held"
 cid=$(waits "$BG_PID")
 kill -9 "$BG_PID"
 wait "$BG_PID" 2> /dev/null
@@ -188,6 +234,41 @@ else
 	fail "client $cid gone while it waited"
 fi
 BG_PID=""
+# The row selected goes: Enter approves nothing, not the row now first.
+XDG_RUNTIME_DIR="$WORK" "$CTL" sessions > /dev/null 2>&1 &
+GONE=$!
+poll 50 test -n "$(waits "$GONE")"
+XDG_RUNTIME_DIR="$WORK" "$CTL" sessions > /dev/null 2>&1 &
+BG_PID=$!
+poll 50 test -n "$(waits "$BG_PID")"
+key -k Up
+kill -9 "$GONE"
+wait "$GONE" 2> /dev/null
+poll 50 test -z "$(waits "$GONE")"
+key -k Return
+if wait_log "panel 15: the list changed; nothing done" "$WORK/wm.log" 50 &&
+    [ -n "$(waits "$BG_PID")" ]; then
+	pass "the client selected gone: Enter approves no other"
+else
+	fail "a vanished selection approved another"
+fi
+refuse_first
+wait "$BG_PID" 2> /dev/null
+BG_PID=""
+# A client that asks nothing is never approved.
+XDG_RUNTIME_DIR="$WORK" "$IDLE" > "$WORK/idle.out" 2>&1 &
+BG_PID=$!
+poll 50 grep -q READY "$WORK/idle.out"
+approve_first
+if wait_log "ctl: client [0-9]*, pid $BG_PID (.*), asks nothing: not \
+approved" "$WORK/wm.log" 50 &&
+    ! grep -q "pid $BG_PID, .*approved by the keyboard" "$WORK/wm.log"; then
+	pass "a client that asks nothing: not approved, said"
+else
+	fail "an idle client approved"
+fi
+kill_bounded "$BG_PID" 20
+BG_PID=""
 
 echo "--- the most not approved, all waiting ---"
 FILL=""
@@ -196,12 +277,15 @@ for _i in 1 2 3 4 5 6 7 8; do
 	FILL="$FILL $!"
 done
 for _p in $FILL; do
-	poll 50 grep -q "pid $_p (.*), waits for approval" "$WORK/wm.log"
+	poll 50 grep -q "pid $_p (.*), waits for the keyboard's approval" \
+	    "$WORK/wm.log"
 done
-last=${FILL##* }
-cid=$(waits "$last")
-if [ -n "$cid" ] && ctl refuse "$cid" > /dev/null 2>&1 &&
-    poll 50 exited "$last"; then
+# A ninth not approved, this list's own connection: the oldest goes.
+ctl waiting > /dev/null 2>&1
+n=$(grep -c "refused by the keyboard" "$WORK/wm.log")
+refuse_first
+if poll 50 test "$(grep -c "refused by the keyboard" "$WORK/wm.log")" \
+    -gt "$n"; then
 	pass "eight waiting: one refused all the same"
 else
 	fail "eight waiting: no refusal" "$(tail -5 "$WORK/wm.log")"
@@ -214,13 +298,9 @@ for _p in $FILL; do
 	kill_bounded "$_p" 20
 done
 
-# From here each client is approved as it waits.
-( while :; do
-	ctl waiting 2> /dev/null | while read -r _id _; do
-		ctl approve "$_id" > /dev/null 2>&1
-	done
-	sleep 0.1
-done ) &
+# From here each client is approved as it waits, from the keyboard.
+key -k Escape
+ctl_approver "$WORK" "$WL" "$CTL" alt u &
 APPROVER=$!
 
 ctl sessions > "$WORK/sessions" 2>&1
@@ -503,8 +583,9 @@ R="$WORK/jobs"
 "$CTL" record "$R" > "$WORK/rec" 2> "$WORK/err"
 rc=$?
 if [ "$rc" = 0 ] && head -1 "$WORK/rec" | grep -q "^1 1 .* 0 open " &&
-    grep -q " client [0-9]* pid [0-9]* exe .*approved by client" \
-    "$WORK/rec" && grep -q " $hello job .* session test as test argc 3$" \
+    grep -q " client [0-9]* pid [0-9]* uid [0-9]* exe .*approved by the \
+keyboard" "$WORK/rec" && grep -q " client [0-9]* .* revoked by the \
+keyboard" "$WORK/rec" && grep -q " $hello job .* session test as test argc 3$" \
     "$WORK/rec"; then
 	pass "the record: every entry in its chain; clients, approvals, jobs"
 else
@@ -607,5 +688,50 @@ else
 fi
 kill_bounded "$BG_PID" 50
 BG_PID=""
+
+echo "--- the shipped swm-wl ---"
+# Its wtype keys are a program's: they open no list and decide nothing.
+W5=$WORK/real
+mkdir -m 0700 "$W5"
+sed 's/^session_default.*/session_default		= test/' "$WORK/swm.conf" \
+    > "$W5/swm.conf"
+WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$W5" \
+    "$REAL_WL" -f "$W5/swm.conf" -j "$W5/jobs" > /dev/null \
+    2> "$W5/wm.log" &
+RW_PID=$!
+WL5=$(wl_socket "$W5/wm.log" "$W5" 50 "$RW_PID") || WL5=""
+wait_log "ctl: listening on $W5/ctl" "$W5/wm.log" 50 || :
+XDG_RUNTIME_DIR="$W5" "$CTL" sessions > /dev/null 2>&1 &
+BG_PID=$!
+wait_log "pid $BG_PID (.*), waits for the keyboard's approval" \
+    "$W5/wm.log" 50 || :
+WAYLAND_DISPLAY="$WL5" XDG_RUNTIME_DIR="$W5" wtype -M alt -M shift -k u \
+    -m shift -m alt -k Up -k Return 2> /dev/null
+if [ -n "$WL5" ] && wait_log "ctl: the list from a program's keyboard, \
+refused" "$W5/wm.log" 50 && ! grep -q "panel 15: open" "$W5/wm.log" &&
+    ! grep -q "approved by the keyboard" "$W5/wm.log" &&
+    ! exited "$BG_PID"; then
+	pass "the shipped swm-wl: wtype opens no list, approves nothing"
+else
+	fail "the shipped swm-wl took wtype's keys" "$(tail -5 "$W5/wm.log")"
+fi
+kill_bounded "$BG_PID" 20
+kill_bounded "$RW_PID" 50
+BG_PID=""
+
+echo "--- the release census ---"
+# no_test_build (the Makefile's): the test build refused, swm-wl let by.
+census() {
+	printf 'census:\n\t@$(call no_test_build,release,census,%s)\n' "$1" |
+	    (cd "$(dirname "$0")/.." && make -s -f Makefile -f - census) \
+	    > /dev/null 2>&1
+}
+census "$(abs "$SWM_WL")"
+crc=$?
+census "$(abs "$REAL_WL")"
+rrc=$?
+[ "$crc" != 0 ] && [ "$rrc" = 0 ] &&
+    pass "the census refuses the keys' test build, takes swm-wl" ||
+    fail "census: the test build $crc, swm-wl $rrc"
 
 tally_done

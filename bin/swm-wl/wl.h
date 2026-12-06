@@ -452,6 +452,8 @@ bool	panel_on(struct wlr_output *);
 void	panel_toggle(int n, bool real);
 void	panel_uniconify(bool real);
 void	panel_disposable(bool real);
+void	panel_ctl(void);
+void	panel_ctl_changed(void);
 void	panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	    enum key_trust key);
 void	panel_refresh(void);
@@ -723,7 +725,7 @@ struct bus_session *session_spawn_bus(struct swm_session *cs);
  * when the bus has room or the session is up (ctl_session_drain), and
  * says when a session is gone (ctl_session_gone).  ctl_bar_mark is the
  * bar's word on its clients: "jobs?" while one waits for approval, "jobs
- * N" while approved ones are connected, "" with none.
+ * N, M in" while M approved ones are connected, "" with none.
  */
 int	ctl_record_open(const char *path);
 int	ctl_start(struct wl_display *);
@@ -738,6 +740,29 @@ void	ctl_session_gone(struct bus_session *);
  */
 int	ctl_session_timeout(struct bus_session *);
 const char *ctl_bar_mark(void);
+/*
+ * The keyboard's side (wl_panel.c's list, main.c's key), a real
+ * keyboard's alone.  ctl_rows: each client, those that wait first, then
+ * those that ask nothing yet, then the approved, oldest first, at most
+ * max: its id, pid, uid and program as read at its connect, and what it
+ * asks.  ctl_keyboard_decide: one that waits let in (yes) or closed; one
+ * idle closed (yes false), never let in; one approved revoked (yes
+ * false), closed, its jobs stopped; 0, or -1 with no such client or an
+ * idle one to let in.  ctl_revoke_all: every approval revoked.  Each is
+ * said and recorded, "by the keyboard".
+ */
+struct ctl_row {
+	uint64_t	id;
+	pid_t		pid;
+	uid_t		uid;
+	bool		approved;
+	bool		waits;		/* a request held for approval */
+	char		exe[256];	/* BUS_CTL_EXE_MAX */
+	char		asks[96];
+};
+int	ctl_rows(struct ctl_row *, int max);
+int	ctl_keyboard_decide(uint64_t id, bool yes);
+void	ctl_revoke_all(void);
 /*
  * The job record for what is not a job of the socket's (wl_open.c):
  * ctl_record_ok whether it is kept and not broken; ctl_record_id a job

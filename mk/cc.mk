@@ -40,6 +40,15 @@ endif
 ifndef TREE_LEVEL
 TREE_LEVEL := $(or $(CFLAGS),-O2 -g)
 endif
+# A test switch (-DSWM_TEST_KEYS, a census) is a goal's own, never the
+# environment's: CFLAGS or TREE_LEVEL reaches every build, the release's
+# and the dom0's too, past each switch's #error.
+TREE_LEVEL_TEST := $(strip $(foreach w,$(TREE_LEVEL),$(if \
+    $(findstring TEST,$(w))$(findstring CENSUS,$(w)),$(w))))
+ifneq ($(TREE_LEVEL_TEST),)
+$(error CFLAGS or TREE_LEVEL holds a test switch, $(TREE_LEVEL_TEST): \
+    a test build is a goal's own)
+endif
 CFLAGS = $(TREE_LEVEL)
 export TREE_LEVEL
 STRICT = -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \

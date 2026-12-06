@@ -76,4 +76,16 @@ f11_act_needs(uint32_t mode)
 	    KEY_KEPT);
 }
 
+/*
+ * What scrotwmctl's list (wl_panel.c) needs to approve, refuse or revoke
+ * a client: on the appliance (PID 1) a kept keyboard, as F11's acts that
+ * lose history, so one plugged in after boot approves nothing; on byol,
+ * whose host decides what it plugs, a device's.  pid1: swm_is_pid1.
+ */
+static inline enum key_trust
+ctl_act_needs(int pid1)
+{
+	return (pid1 ? KEY_KEPT : KEY_REAL);
+}
+
 #endif /* SWM_WL_GATE_H */

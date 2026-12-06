@@ -5209,6 +5209,147 @@ panel_disposable(bool real)
 }
 
 /*
+ * scrotwmctl's clients (MOD+Shift+U, ctl_clients), a panel with no Fn
+ * key, a real keyboard's alone: no program opens it (main.c).  Each
+ * client of the control socket: those that wait first, then those that
+ * ask nothing yet, then the approved; its pid, uid and program as read
+ * at its connect (ctl_rows) and what it asks.  No row is selected until
+ * a key moves to one: not at the open, not after a decision, not when
+ * the row selected goes.  Enter approves the one selected, if it waits;
+ * Delete refuses it, or revokes its approval, its jobs stopped
+ * (ctl_keyboard_decide).  Only a keyboard as trusted as ctl_act_needs
+ * says, on the list drawn, decides: a client, of this uid like every
+ * client of the socket, approves nothing, its own connection or another.
+ * The selection is the client's id, never its place: one that comes or
+ * goes moves the rows, never the selection.
+ */
+#define PANEL_CTL	15
+#define CTL_ROWS	64
+/* The appliance is PID 1 (swm_is_pid1), the dom0 build's alone. */
+#ifdef SWM_DOM0
+#define CTL_PID1	swm_is_pid1
+#else
+#define CTL_PID1	0
+#endif
+
+static uint64_t		ctl_sel;	/* the client selected; 0 none */
+
+static int
+ctl_list(struct ctl_row *rows)
+{
+	return (ctl_rows(rows, CTL_ROWS));
+}
+
+/* The selected client's row; -1 when none is, or it is gone. */
+static int
+ctl_at(const struct ctl_row *rows, int n)
+{
+	int	i;
+
+	for (i = 0; i < n && ctl_sel != 0; i++)
+		if (rows[i].id == ctl_sel)
+			return (i);
+	return (-1);
+}
+
+static int
+ctl_top(void)
+{
+	struct ctl_row	rows[CTL_ROWS];
+	int		n;
+
+	n = ctl_list(rows);
+	return (panel_list_top(ctl_at(rows, n)));
+}
+
+static void
+ctl_line(char *raw, size_t len, int idx)
+{
+	struct ctl_row	rows[CTL_ROWS];
+	int		n, i;
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Up/Down selects    Enter approves    "
+		    "Delete refuses or revokes    Esc closes");
+		return;
+	}
+	if ((n = ctl_list(rows)) == 0) {
+		if (idx == 1)
+			(void)snprintf(raw, len, "  No client of scrotwmctl.");
+		return;
+	}
+	if ((i = ctl_top() + idx - 1) >= n)
+		return;
+	(void)snprintf(raw, len, "%c %-8s pid %d uid %u %s: %s",
+	    rows[i].id == ctl_sel ? '>' : ' ', rows[i].approved ? "approved" :
+	    rows[i].waits ? "waits" : "idle", (int)rows[i].pid,
+	    (unsigned)rows[i].uid, rows[i].exe, rows[i].asks);
+}
+
+static void
+ctl_key(xkb_keysym_t sym, enum key_trust key)
+{
+	struct ctl_row	rows[CTL_ROWS];
+	int		n, at, to;
+	bool		yes = true;
+
+	n = ctl_list(rows);
+	at = ctl_at(rows, n);
+	if (sym == XKB_KEY_Delete || sym == XKB_KEY_BackSpace) {
+		/* As Enter's pick: on the list drawn, a row selected. */
+		if (!panel_drawn || at == -1) {
+			ctl_sel = 0;
+			panel_draw();
+			return;
+		}
+		yes = false;
+	} else {
+		switch (panel_list_key(PANEL_CTL, sym, key != KEY_PROGRAM, n,
+		    at, &to)) {
+		case LIST_MOVE:
+			ctl_sel = rows[to].id;
+			panel_draw();
+			return;
+		case LIST_GONE:
+			ctl_sel = 0;
+			panel_draw();
+			return;
+		case LIST_PICK:
+			break;
+		default:
+			return;
+		}
+	}
+	if (!panel_may_act(key, ctl_act_needs(CTL_PID1), panel_real,
+	    panel_drawn)) {
+		warnx("panel %d: this keyboard decides nothing here",
+		    PANEL_CTL);
+		return;
+	}
+	(void)ctl_keyboard_decide(rows[at].id, yes);
+	ctl_sel = 0;
+	panel_draw();
+}
+
+/*
+ * A real keyboard's MOD+Shift+U: the list opens, over any panel, or
+ * stays (Esc closes it).
+ */
+void
+panel_ctl(void)
+{
+	panel_toggle(PANEL_CTL, true);
+}
+
+/* The clients changed: the list, if open, drawn again. */
+void
+panel_ctl_changed(void)
+{
+	if (panel_open == PANEL_CTL)
+		panel_draw();
+}
+
+/*
  * F12 settings: the world's pointer and keyboard, a row each, as in
  * force now (settings_now); the rows' words and steps in wl_f12.c.  Up
  * and Down select; + and - change the row selected, written to the
@@ -5508,6 +5649,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case PANEL_DISPOSABLE:
 		dp_line(raw, len, idx);
+		break;
+	case PANEL_CTL:
+		ctl_line(raw, len, idx);
 		break;
 	default:
 		break;
@@ -5918,6 +6062,9 @@ panel_draw(void)
 	else if (panel_open == PANEL_DISPOSABLE)
 		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+Shift+P "
 		    "disposables");
+	else if (panel_open == PANEL_CTL)
+		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+Shift+U "
+		    "scrotwmctl");
 	else
 		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+F%d %s",
 		    panel_open, panel_open >= 1 && panel_open <= PANEL_LAST ?
@@ -5984,7 +6131,8 @@ panel_draw(void)
 	nl = panel_help != NULL ? 1 + help_lines() :
 	    panel_open == 1 || panel_open == 9 ||
 	    panel_open == PANEL_UNICONIFY ||
-	    panel_open == PANEL_DISPOSABLE ? 1 + panel_body :
+	    panel_open == PANEL_DISPOSABLE ||
+	    panel_open == PANEL_CTL ? 1 + panel_body :
 	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? f4_lines() :
 	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES :
@@ -6115,6 +6263,12 @@ panel_draw(void)
 
 		top = dp_top();
 		panel_more(&g, top > 0, top + panel_body < dp_list(&cs));
+	} else if (panel_open == PANEL_CTL) {
+		struct ctl_row	rows[CTL_ROWS];
+		int		top;
+
+		top = ctl_top();
+		panel_more(&g, top > 0, top + panel_body < ctl_list(rows));
 	}
 	panel_graphs(&g, green, dim);
 
@@ -7170,7 +7324,7 @@ panel_toggle(int n, bool real)
 		return;
 	}
 	if ((n < 1 || n > 12) && n != PANEL_UNICONIFY &&
-	    n != PANEL_DISPOSABLE) {
+	    n != PANEL_DISPOSABLE && n != PANEL_CTL) {
 		warnx("panel %d: reserved", n);
 		return;
 	}
@@ -7230,6 +7384,9 @@ panel_toggle(int n, bool real)
 		break;
 	case PANEL_DISPOSABLE:
 		dp_first();
+		break;
+	case PANEL_CTL:
+		ctl_sel = 0;
 		break;
 	case 4:
 		f4_sel = f4_top = 0;
@@ -7471,6 +7628,8 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		un_key(sym, real);
 	if (panel_open == PANEL_DISPOSABLE)
 		dp_key(sym, real);
+	if (panel_open == PANEL_CTL)
+		ctl_key(sym, key);
 }
 
 /*

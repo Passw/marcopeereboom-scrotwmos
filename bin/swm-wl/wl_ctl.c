@@ -28,13 +28,23 @@
  *
  * A program of the same uid can pose as any client, so the uid lets a
  * client in and no more.  Its first request for the sessions or a job
- * is held, and nothing more of it read, until the user approves it:
- * scrotwmctl waiting lists the clients that wait, scrotwmctl approve or
- * refuse decides one (CTL_WAITS, CTL_APPROVE, CTL_REFUSE, which any
- * client may send); a refusal closes it.  The approval is that
- * connection's alone, each new one waits again.  Every decision is
- * logged.  While one waits the bar says "jobs?"; while approved clients
- * are connected, "jobs N", the jobs that run (ctl_bar_mark).
+ * is held, and nothing more of it read, until the user approves it from
+ * a real keyboard: ctl_clients (MOD+Shift+u) lists the clients, each
+ * its pid and uid as the kernel says (SO_PEERCRED), its program as
+ * /proc/pid/exe named it at the connect -- a hint: a program of the uid
+ * can change what it runs -- never as it says, and what it asks; the
+ * list's Enter approves one that waits, its Delete refuses one or
+ * revokes one approved (ctl_keyboard_decide), its jobs stopped and each
+ * stop recorded as the revocation's.  On the appliance only a kept
+ * keyboard decides (ctl_act_needs).  ctl_revoke (MOD+Shift+f)
+ * revokes every approval at once (ctl_revoke_all).  No client
+ * approves, its own connection or another: a program's keyboard does
+ * neither.  A refusal or a revocation closes the client, its jobs
+ * stopped.  The approval is that connection's alone, each new one waits
+ * again.  scrotwmctl waiting lists the clients that wait (CTL_WAITS).
+ * Every decision is logged and recorded.  While one waits the bar says
+ * "jobs?"; while approved clients are connected, "jobs N, M in": the
+ * jobs that run and the clients approved (ctl_bar_mark).
  *
  * Nothing here waits, and nothing is capped or dropped: each side holds
  * at most BUS_SPAWN_WINDOW of a job's stdin and of its output, and a
@@ -93,7 +103,7 @@ static const char		 ctl_pack_words[] =
     "tar\0-C\0/.writes\0-Scf\0-\0.";
 _Static_assert(BUS_CTL_READ_KIND_MAX == JREC_KIND_MAX,
     "a CTL_READ's kind is a record's");
-#define CTL_MARK_MAX		96	/* "jobs N", or a pipe's "save a > b" */
+#define CTL_MARK_MAX		96	/* "jobs N, M in", or "save a > b" */
 /* A pipe that moves no byte this long has stalled, and stops. */
 #define CTL_STALL_MS		30000
 
@@ -162,6 +172,7 @@ struct ctl_client {
 	int			 fd;
 	uint64_t		 id;		/* CTL_WAIT's: never reused */
 	pid_t			 pid;		/* SO_PEERCRED's */
+	uid_t			 uid;		/* SO_PEERCRED's, as checked */
 	char			 exe[BUS_CTL_EXE_MAX];	/* /proc/pid/exe */
 	bool			 approved;
 	bool			 waits;		/* held: not read */
@@ -725,15 +736,14 @@ ctl_bar_mark(void)
 {
 	static char		 mark[CTL_MARK_MAX];
 	struct ctl_client	*cl;
-	bool			 any = false;
-
 	struct ctl_job		*job;
+	int			 in = 0;
 
 	wl_list_for_each(cl, &ctl_clients, link) {
 		if (cl->waits)
 			return ("jobs?");
 		if (cl->approved)
-			any = true;
+			in++;
 	}
 	/* A pipe out of a disposable, while it runs: from where to where. */
 	wl_list_for_each(job, &ctl_jobs, link)
@@ -745,21 +755,23 @@ ctl_bar_mark(void)
 			    bus_session_name(job->feeds->bs));
 			return (mark);
 		}
-	if (!any)
+	if (in == 0)
 		return ("");
-	(void)snprintf(mark, sizeof(mark), "jobs %d", ctl_running());
+	(void)snprintf(mark, sizeof(mark), "jobs %d, %d in", ctl_running(),
+	    in);
 	return (mark);
 }
 
 /*
  * The bar redrawn when what it shows of the clients changed: not on each
- * chunk of a job's output.
+ * chunk of a job's output.  The keyboard's list of them, if open, too.
  */
 static void
 ctl_shown(void)
 {
 	const char	*mark = ctl_bar_mark();
 
+	panel_ctl_changed();
 	if (strcmp(mark, ctl_mark_was) == 0)
 		return;
 	(void)strlcpy(ctl_mark_was, mark, sizeof(ctl_mark_was));
@@ -1214,25 +1226,61 @@ ctl_waits(struct ctl_client *cl)
 	return (ctl_done(cl, BUS_CTL_OK, "ok"));
 }
 
+/* A decision on a client: said and recorded, by the keyboard. */
+static void
+ctl_decided(const struct ctl_client *w, const char *kind, const char *what)
+{
+	warnx("ctl: client %llu, pid %d, uid %u (%s), %s by the keyboard",
+	    (unsigned long long)w->id, (int)w->pid, (unsigned)w->uid, w->exe,
+	    what);
+	(void)ctl_rec_putf(0, kind, "client %llu pid %d uid %u exe %s %s by "
+	    "the keyboard", (unsigned long long)w->id, (int)w->pid,
+	    (unsigned)w->uid, w->exe, what);
+}
+
 /*
- * CTL_APPROVE, CTL_REFUSE: client id, if it waits, let in or closed.  Let
- * in, its held request is answered now and it is read again; a request
- * refused, or no room for its answer, closes it all the same.  What
- * happened is logged and is the DONE to the client that asked.
+ * Client w's approval revoked: said and recorded, each job of it stopped
+ * for that, each stop naming the client, then closed.
  */
-static int
-ctl_decide(struct ctl_client *cl, uint64_t id, bool yes)
+static void
+ctl_revoke(struct ctl_client *w)
+{
+	struct ctl_job	*job, *tmp;
+	char		 why[64];
+
+	ctl_decided(w, JREC_REVOKE, "revoked");
+	(void)snprintf(why, sizeof(why), "client %llu revoked by the keyboard",
+	    (unsigned long long)w->id);
+	wl_list_for_each_safe(job, tmp, &ctl_jobs, link)
+		if (job->cl == w)
+			ctl_job_stop(job, why);
+	ctl_client_free(w);
+}
+
+int
+ctl_keyboard_decide(uint64_t id, bool yes)
 {
 	struct ctl_client	*w;
 	const char		*what = "refused";
 	bool			 in = false;
 
 	wl_list_for_each(w, &ctl_clients, link)
-		if (w->id == id && w->waits)
+		if (w->id == id)
 			break;
 	if (&w->link == &ctl_clients)
-		return (ctl_done(cl, BUS_CTL_ENOCLIENT, "no client %llu waits",
-		    (unsigned long long)id));
+		return (-1);
+	if (w->approved) {
+		if (!yes)
+			ctl_revoke(w);
+		ctl_shown();
+		return (0);
+	}
+	/* Only a request held waits for an approval: an idle one gets none. */
+	if (yes && !w->waits) {
+		warnx("ctl: client %llu, pid %d (%s), asks nothing: not approved",
+		    (unsigned long long)w->id, (int)w->pid, w->exe);
+		return (-1);
+	}
 	if (yes) {
 		w->waits = false;
 		w->approved = true;
@@ -1240,25 +1288,95 @@ ctl_decide(struct ctl_client *cl, uint64_t id, bool yes)
 		what = in ? "approved" : "approved, then dropped: its "
 		    "request refused, or no room for the answer";
 	}
-	warnx("ctl: client %llu, pid %d (%s), %s by pid %d (%s)",
-	    (unsigned long long)w->id, (int)w->pid, w->exe, what, (int)cl->pid,
-	    cl->exe);
-	(void)ctl_rec_putf(0, yes ? JREC_APPROVE : JREC_REFUSE, "client %llu "
-	    "pid %d exe %s %s by client %llu pid %d exe %s",
-	    (unsigned long long)w->id, (int)w->pid, w->exe, what,
-	    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
+	ctl_decided(w, yes ? JREC_APPROVE : JREC_REFUSE, what);
 	if (in)
 		ctl_client_flush(w);
 	else
 		ctl_client_free(w);
 	ctl_shown();
-	return (ctl_done(cl, yes && !in ? BUS_CTL_EREFUSED : BUS_CTL_OK,
-	    "client %llu %s", (unsigned long long)id, what));
+	return (0);
+}
+
+void
+ctl_revoke_all(void)
+{
+	struct ctl_client	*w, *tmp;
+	int			 n = 0;
+
+	wl_list_for_each_safe(w, tmp, &ctl_clients, link)
+		if (w->approved) {
+			ctl_revoke(w);
+			n++;
+		}
+	warnx("ctl: every approval revoked by the keyboard: %d", n);
+	ctl_shown();
+}
+
+_Static_assert(sizeof(((struct ctl_row *)0)->exe) == BUS_CTL_EXE_MAX,
+    "a row's program is a client's");
+
+/* What a held request asks, for the list. */
+static void
+ctl_asks(const struct ctl_client *cl, char *buf, size_t len)
+{
+	const struct bus_msg	*m = &cl->held;
+
+	if (!cl->waits) {
+		(void)strlcpy(buf, cl->approved ? "approved" : "asks nothing "
+		    "yet", len);
+		return;
+	}
+	switch (m->hdr.type) {
+	case BUS_MSG_CTL_SESSIONS:
+		(void)strlcpy(buf, "the sessions", len);
+		break;
+	case BUS_MSG_CTL_SPAWN:
+		if (m->u.ctl_spawn.job != 0)
+			(void)snprintf(buf, len, "a job in job %llu's shape",
+			    (unsigned long long)m->u.ctl_spawn.job);
+		else
+			(void)snprintf(buf, len, "a job in %.*s",
+			    (int)strnlen(m->u.ctl_spawn.session,
+			    sizeof(m->u.ctl_spawn.session)),
+			    m->u.ctl_spawn.session);
+		break;
+	case BUS_MSG_CTL_READ:
+		(void)strlcpy(buf, "the record", len);
+		break;
+	default:
+		(void)strlcpy(buf, "a job's stop or stdin", len);
+		break;
+	}
+}
+
+int
+ctl_rows(struct ctl_row *rows, int max)
+{
+	struct ctl_client	*cl;
+	int			 n = 0, pass;
+
+	/* Those that wait, those idle, the approved; oldest first. */
+	for (pass = 0; pass < 3; pass++)
+		wl_list_for_each_reverse(cl, &ctl_clients, link) {
+			if ((cl->approved ? 2 : cl->waits ? 0 : 1) != pass ||
+			    n >= max)
+				continue;
+			rows[n].id = cl->id;
+			rows[n].pid = cl->pid;
+			rows[n].uid = cl->uid;
+			rows[n].approved = cl->approved;
+			rows[n].waits = cl->waits;
+			(void)strlcpy(rows[n].exe, cl->exe,
+			    sizeof(rows[n].exe));
+			ctl_asks(cl, rows[n].asks, sizeof(rows[n].asks));
+			n++;
+		}
+	return (n);
 }
 
 /*
- * One request: 0, or -1 to drop the client.  The handshake, PING and the
- * approval's own requests are any client's; the rest wait for approval.
+ * One request: 0, or -1 to drop the client.  The handshake, PING and
+ * CTL_WAITS are any client's; the rest wait for the keyboard's approval.
  */
 static int
 ctl_request(struct ctl_client *cl, const struct bus_msg *msg)
@@ -1275,23 +1393,13 @@ ctl_request(struct ctl_client *cl, const struct bus_msg *msg)
 		return (ctl_send(cl, &reply));
 	case BUS_MSG_CTL_WAITS:
 		return (ctl_waits(cl));
-	/*
-	 * XXX Any client of this uid approves: a program can approve its
-	 * own other connection.  The uid is the bound, as for the socket.
-	 */
-	case BUS_MSG_CTL_APPROVE:
-	case BUS_MSG_CTL_REFUSE:
-		if (bus_msg_validate_spawn_id(&msg->u.ctl_approve) != 0)
-			return (-1);
-		return (ctl_decide(cl, msg->u.ctl_approve.id,
-		    msg->hdr.type == BUS_MSG_CTL_APPROVE));
 	}
 	if (cl->approved)
 		return (ctl_job_request(cl, msg));
 	cl->held = *msg;
 	cl->waits = true;
-	warnx("ctl: client %llu, pid %d (%s), waits for approval",
-	    (unsigned long long)cl->id, (int)cl->pid, cl->exe);
+	warnx("ctl: client %llu, pid %d (%s), waits for the keyboard's "
+	    "approval", (unsigned long long)cl->id, (int)cl->pid, cl->exe);
 	return (0);
 }
 
@@ -1404,6 +1512,7 @@ ctl_accept(int fd, uint32_t mask, void *data)
 	(void)data;
 	while ((c = accept4(fd, NULL, NULL, SOCK_NONBLOCK |
 	    SOCK_CLOEXEC)) >= 0) {
+		/* The peer's uid is ours, or it is refused here. */
 		if (bus_ctl_peer(c, getuid(), &pid) != 0) {
 			warnx("ctl: a peer not of uid %u refused",
 			    (unsigned)getuid());
@@ -1422,6 +1531,7 @@ ctl_accept(int fd, uint32_t mask, void *data)
 		cl->fd = c;
 		cl->id = ctl_next_client++;
 		cl->pid = pid;
+		cl->uid = getuid();
 		(void)snprintf(proc, sizeof(proc), "/proc/%d/exe", (int)pid);
 		if ((n = readlink(proc, cl->exe, sizeof(cl->exe) - 1)) < 0)
 			(void)strlcpy(cl->exe, "unknown", sizeof(cl->exe));

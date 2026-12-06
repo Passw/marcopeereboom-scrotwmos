@@ -54,7 +54,7 @@ main(void)
 	bool				opened, drawn, want;
 	int				a, k, i;
 
-	tally_plan(NACTS * 3 * 4 + 3);
+	tally_plan(NACTS * 3 * 4 + 3 + 2 * 3);
 	for (a = 0; a < NACTS; a++) {
 		need = act[a].mode == 0 ? KEY_REAL :
 		    f11_act_needs((uint32_t)act[a].mode);
@@ -77,5 +77,17 @@ main(void)
 		tally_check(lock_may_take(keys[k]) == (keys[k] != KEY_PROGRAM),
 		    "the dom0 lock, %s: %s", keyname[k], keys[k] != KEY_PROGRAM ?
 		    "typed" : "typed into nothing");
+	/*
+	 * scrotwmctl's list, on a real keyboard's list drawn: the appliance
+	 * takes a kept keyboard's decision alone, byol a device's.
+	 */
+	for (a = 0; a < 2; a++)
+		for (k = 0; k < 3; k++) {
+			want = a ? keys[k] == KEY_KEPT : keys[k] != KEY_PROGRAM;
+			tally_check(panel_may_act(keys[k], ctl_act_needs(a), true,
+			    true) == want, "scrotwmctl's list, %s, %s: %s",
+			    a ? "the appliance" : "byol", keyname[k], want ?
+			    "decides" : "decides nothing");
+		}
 	return (tally_done());
 }

@@ -35,9 +35,8 @@
  *                                 the record: files, a shape's writes
  *   stop <id>                     stop a job
  *   waiting                       each client that waits for approval:
- *                                 its id, pid and program
- *   approve <client>              let a client that waits run jobs
- *   refuse <client>               close a client that waits
+ *                                 its id, pid and program; a real
+ *                                 keyboard approves (MOD+Shift+u)
  *
  * The job record (swm-wl -j), read by its owner:
  *   record <file> [<job> <kind>]  each entry checked against its
@@ -231,10 +230,7 @@ cmd_waiting(const char *path)
 	}
 }
 
-/*
- * stop <job>, approve <client>, refuse <client>: one request of type of
- * an id, answered by CTL_DONE.
- */
+/* stop <job>: one request of type of an id, answered by CTL_DONE. */
 static int
 cmd_id(const char *path, uint64_t type, const char *what, int argc,
     char *argv[])
@@ -667,8 +663,6 @@ usage(int asked)
 	    "  output <job> <kind>\n"
 	    "  stop <id>\n"
 	    "  waiting\n"
-	    "  approve <client>\n"
-	    "  refuse <client>\n"
 	    "the job record:\n"
 	    "  record <file> [<job> <kind>]\n"
 	    "scrotwmd's socket:\n"
@@ -720,14 +714,8 @@ main(int argc, char *argv[])
 		return (cmd_id(sock_path, BUS_MSG_CTL_STOP, "id", argc, argv));
 	if (strcmp(cmd, "waiting") == 0 && argc == 0)
 		return (cmd_waiting(sock_path));
-	if (strcmp(cmd, "approve") == 0)
-		return (cmd_id(sock_path, BUS_MSG_CTL_APPROVE, "client", argc,
-		    argv));
 	if (strcmp(cmd, "record") == 0)
 		return (cmd_record(argc, argv));
-	if (strcmp(cmd, "refuse") == 0)
-		return (cmd_id(sock_path, BUS_MSG_CTL_REFUSE, "client", argc,
-		    argv));
 	if (argc != 0)
 		usage(0);
 

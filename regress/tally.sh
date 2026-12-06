@@ -303,6 +303,35 @@ render_node() {
 	done
 }
 
+# ctl_approver <runtime dir> <wayland socket> <scrotwmctl> <mod> <key>,
+# for "&": each scrotwmctl client that waits approved as the keyboard
+# does (wl_ctl.c) -- the clients' list opened (<mod>+Shift+<key>, its
+# ctl_clients binding: u unless the config binds another), its first
+# row, the oldest not approved, selected (Up) and approved (Return), the
+# list closed (Escape); wtype's words in <runtime dir>/approver.err.
+# ctl_approver_stop <pid> <runtime dir> <wayland socket>: it stopped,
+# and a list it left open closed.  The compositor is the test build's
+# (testkeys/swm-wl), whose program keyboards are a device's; a product
+# build's take no approval from wtype.
+ctl_approver() {
+	while :; do
+		if [ -n "$(XDG_RUNTIME_DIR="$1" "$3" waiting 2>/dev/null)" ]
+		then
+			env -u DISPLAY XDG_RUNTIME_DIR="$1" \
+			    WAYLAND_DISPLAY="$2" wtype -M "$4" -M shift -k "$5" \
+			    -m shift -m "$4" -k Up -k Return -k Escape \
+			    2>>"$1/approver.err"
+		fi
+		sleep 0.5
+	done
+}
+ctl_approver_stop() {
+	kill "$1" 2>/dev/null
+	wait "$1" 2>/dev/null
+	env -u DISPLAY XDG_RUNTIME_DIR="$2" WAYLAND_DISPLAY="$3" \
+	    wtype -k Escape 2>>"$2/approver.err"
+}
+
 # chord_args <keysym> [modifier...]: wtype's words for a chord, _k the
 # key, _press and _release the modifiers -- wtype takes its arguments
 # in order, so the modifiers go down before the key and up after it.

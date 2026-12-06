@@ -3004,11 +3004,11 @@ test_ctl_records(void)
 	memset(cw.exe, 0, sizeof(cw.exe));
 	tally_check(bus_msg_validate_ctl_wait(&cw) == -1,
 	    "ctl wait: no program refused");
-	tally_check(bus_msg_direction(BUS_MSG_CTL_APPROVE) ==
-	    BUS_DIR_CTL_TO_SERVER && bus_msg_direction(BUS_MSG_CTL_REFUSE) ==
-	    BUS_DIR_CTL_TO_SERVER && bus_msg_direction(BUS_MSG_CTL_WAITS) ==
-	    BUS_DIR_CTL_TO_SERVER && bus_msg_direction(BUS_MSG_CTL_WAIT) ==
-	    BUS_DIR_CTL_TO_CLIENT, "ctl: the approval's messages, each way");
+	tally_check(bus_msg_direction(0x090b) == 0 &&
+	    bus_msg_direction(0x090c) == 0 &&
+	    bus_msg_direction(BUS_MSG_CTL_WAITS) == BUS_DIR_CTL_TO_SERVER &&
+	    bus_msg_direction(BUS_MSG_CTL_WAIT) == BUS_DIR_CTL_TO_CLIENT,
+	    "ctl: no message approves; the list of those that wait, each way");
 
 	tally_check(bus_msg_direction(BUS_MSG_CTL_SPAWN) ==
 	    BUS_DIR_CTL_TO_SERVER &&

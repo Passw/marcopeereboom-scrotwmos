@@ -5513,6 +5513,9 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		return;
 	}
 
+#if defined(SWM_TEST_KEYS) && !defined(SWM_TEST_BUILD)
+#error "SWM_TEST_KEYS makes a program's keys a device's: a test build's alone"
+#endif
 #if defined(SWM_TEST_CRASH) && !defined(SWM_TEST_BUILD)
 #error "SWM_TEST_CRASH ends swm-wl on a key: a test build's alone"
 #endif
@@ -5622,6 +5625,41 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
 		key_set_pressed(wlkb, event->keycode, false);
 		goto forward;
+	}
+
+	/*
+	 * scrotwmctl's clients, the dom0's and byol's alike (the control
+	 * socket is byol's): the list, and every approval revoked, ahead
+	 * of the lock and of a shortcut inhibitor, so no session has the
+	 * keys, and ahead of an open panel: no program opens the list, or
+	 * keeps a real key from it.  Only a real keyboard approves or
+	 * revokes (wl_ctl.c).
+	 */
+	if (nsyms == 1 && event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+	    !key_is_pressed(wlkb, event->keycode)) {
+		struct swm_binding	*bp;
+
+		bp = binding_lookup(mods, KEYBIND, (uint32_t)key_base_sym(kb,
+		    event->keycode, syms, nsyms));
+		/* A real key's alone, over any panel a program opened. */
+		if (bp != NULL && bp->action == FN_CTL_CLIENTS) {
+			key_set_pressed(wlkb, event->keycode, true);
+			if (wlkb->trust == KEY_PROGRAM)
+				warnx("ctl: the list from a program's keyboard, "
+				    "refused");
+			else
+				panel_ctl();
+			return;
+		}
+		if (bp != NULL && bp->action == FN_CTL_REVOKE) {
+			key_set_pressed(wlkb, event->keycode, true);
+			if (wlkb->trust == KEY_PROGRAM)
+				warnx("ctl: revoke from a program's keyboard, "
+				    "refused");
+			else
+				ctl_revoke_all();
+			return;
+		}
 	}
 
 	/*
@@ -7262,7 +7300,15 @@ new_virtual_keyboard_handler(struct wl_listener *listener, void *data)
 	struct wlr_virtual_keyboard_v1	*vkb = data;
 
 	(void)listener;
+#ifdef SWM_TEST_KEYS
+	/*
+	 * The test build's alone (regress/test_ctl.sh): its keyboards
+	 * are a device's, so a test types what a real keyboard does.
+	 */
+	new_keyboard(&vkb->keyboard.base, KEY_REAL);
+#else
 	new_keyboard(&vkb->keyboard.base, KEY_PROGRAM);
+#endif
 }
 
 /* The virtual pointers are the manager's own list: pointer_is_virtual. */
@@ -10688,6 +10734,11 @@ main(int argc, char **argv)
 #ifdef SWM_TEST_CRASH
 	warnx("swm-wl: the TEST release's crash key, Ctrl+Alt+Shift+Pause: "
 	    "never ship it");
+#endif
+#ifdef SWM_TEST_KEYS
+	/* The census's words (Makefile, KEYS_MARK): never in what ships. */
+	warnx("swm-wl: the test build of keys: a program's keyboard is a "
+	    "device's, never ship it");
 #endif
 
 	/*

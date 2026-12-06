@@ -337,9 +337,9 @@
  * answered by CTL_DONE.  CTL_IN is a job's stdin, as SPAWN_IN; the
  * compositor reads no more of a client while one of its jobs holds
  * BUS_SPAWN_WINDOW of stdin, and sends it no faster than it reads.  A client
- * the user has not approved gets an answer to WAITS, APPROVE and REFUSE
- * alone: WAITS by a CTL_WAIT per client that waits, then CTL_DONE;
- * APPROVE and REFUSE, of a client that waits, by CTL_DONE.
+ * the user has not approved gets an answer to WAITS alone: a CTL_WAIT
+ * per client that waits, then CTL_DONE.  The approval is a real
+ * keyboard's, never a client's word: no message approves.
  */
 #define BUS_MSG_CTL_SESSIONS	0x0900	/* client -> compositor */
 #define BUS_MSG_CTL_SESSION	0x0901	/* compositor -> client */
@@ -352,8 +352,7 @@
 #define BUS_MSG_CTL_DONE	0x0908	/* compositor -> client */
 #define BUS_MSG_CTL_WAITS	0x0909	/* client -> compositor */
 #define BUS_MSG_CTL_WAIT	0x090a	/* compositor -> client */
-#define BUS_MSG_CTL_APPROVE	0x090b	/* client -> compositor */
-#define BUS_MSG_CTL_REFUSE	0x090c	/* client -> compositor */
+/* 0x090b, 0x090c: a client's approval, gone -- a real keyboard's alone */
 #define BUS_MSG_CTL_ARG		0x090d	/* client -> compositor */
 #define BUS_MSG_CTL_READ	0x090e	/* client -> compositor */
 
@@ -999,9 +998,7 @@ struct bus_spawn_own {
 };
 
 /*
- * BUS_MSG_SPAWN_STOP, BUS_MSG_CTL_STOP, BUS_MSG_CTL_JOB -- a job by id;
- * BUS_MSG_CTL_APPROVE, BUS_MSG_CTL_REFUSE -- a client that waits, by
- * CTL_WAIT's id.
+ * BUS_MSG_SPAWN_STOP, BUS_MSG_CTL_STOP, BUS_MSG_CTL_JOB -- a job by id.
  */
 struct bus_spawn_id {
 	uint64_t	id;
@@ -1472,8 +1469,6 @@ struct bus_msg {
 		struct bus_spawn_exit		ctl_exit;
 		struct bus_ctl_done		ctl_done;
 		struct bus_ctl_wait		ctl_wait;
-		struct bus_spawn_id		ctl_approve;
-		struct bus_spawn_id		ctl_refuse;
 		struct bus_net_port_add		net_port_add;
 		struct bus_net_port_del		net_port_del;
 		struct bus_net_port_dropped	net_port_dropped;
