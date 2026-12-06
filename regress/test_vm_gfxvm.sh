@@ -219,10 +219,17 @@ if [ -x "$FAKE" ] && [ -x "$YFAKE" ] && [ -x "$CLIENT" ] &&
 		has "$WORK/client-$c.log" \
 		    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
 		    "client $c: its guest makes its Venus context"
-		has "$WORK/client-$c.log" "vgpu: vmm-gfx broke protocol: hung up" \
-		    "client $c: a G no slot device holds: its port closed"
+		# The closed port, met by the VMM's read (EOF) or by its next
+		# send (EPIPE), whichever comes first.
+		CLOSED="vgpu: vmm-gfx broke protocol: (hung up|a send failed)$"
+		if grep -qE "$CLOSED" "$WORK/client-$c.log"; then
+			pass "client $c: a G no slot device holds: its port closed"
+		else
+			fail "client $c: a G no slot device holds: its port closed"
+			tail -15 "$WORK/client-$c.log" | sed 's/^/    /'
+		fi
 		if grep -F "broke protocol" "$WORK/client-$c.log" |
-		    grep -qvF "broke protocol: hung up"; then
+		    grep -qvE "$CLOSED"; then
 			fail "client $c: its VMM sees only its own replies" \
 			    "$(grep -F 'broke protocol' "$WORK/client-$c.log")"
 		else
