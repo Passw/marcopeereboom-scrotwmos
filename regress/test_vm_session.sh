@@ -849,7 +849,8 @@ vm_disposable() {
 	    "$SERIAL"; then
 		pass "the disposable's root is read-only, its writes in memory ($_leg)"
 	else
-		grep -E 'guest-std dsp-1' "$SERIAL" | tail -8 | sed 's/^/    /'
+		grep -aE 'dsp-1 (root|disk boot)|writes in memory' "$SERIAL" |
+		    sed 's/^/    /'
 		fail "the disposable's root not read-only ($_leg)"
 	fi
 	# Its focus border, dashed: from its top-left corner, the first
@@ -2207,7 +2208,7 @@ if grep -q '^vmm [0-9][0-9]*| guest-std vm1 root on /dev/vda' "$SERIAL" && \
     wait_log '^vmm [0-9][0-9]*| guest-std vm1 initramfs deleted: [1-9][0-9]* entries' "$SERIAL" 300; then
 	pass "guest switched root onto the disk and deleted the initramfs (none)"
 else
-	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
+	grep -aE 'root on|initramfs deleted' "$SERIAL" | sed 's/^/    /'
 	fail "guest did not switch root onto the disk (none)"
 fi
 if grep -qE '^vmm [0-9]+\| guest-std vm1 disk boot 1($|[^0-9])' "$SERIAL"; then
@@ -2485,7 +2486,8 @@ else
 	    wait_log '^vmm [0-9][0-9]*| guest-std vm1 initramfs deleted: [1-9][0-9]* entries' "$SERIAL" 300; then
 		pass "guest switched root onto the disk and deleted the initramfs (privsep)"
 	else
-		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
+		grep -aE 'root on|initramfs deleted' "$SERIAL" |
+		    sed 's/^/    /'
 		fail "guest did not switch root onto the disk (privsep)"
 	fi
 	if grep -qE '^vmm [0-9]+\| guest-std vm1 disk boot 2($|[^0-9])' "$SERIAL"; then
