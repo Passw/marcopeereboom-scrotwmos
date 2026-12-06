@@ -21,7 +21,9 @@
 # no page is merged (design-disposable.md, rule 11).  So its start time
 # is what the owner waits, every time.  COLD_STARTS starts of a shape
 # whose program is wl_testapp, each from its key (the time taken just
-# before wtype sends it) to the compositor's "first frame" line for it
+# before wtype sends MOD+Shift+F7; the shapes' list it opens picks the
+# first at once, disp_pick, so that press is the pick that starts the
+# shape) to the compositor's "first frame" line for it
 # (the time taken when the line is seen, polled every 10 ms), each
 # ended by its window's close before the next.  The p99 of them, by
 # nearest rank, is held to COLD_BAR_MS.
@@ -123,6 +125,7 @@ workspace_session[2]	= vm1
 session_default		= host
 program[testapp]	= wl_testapp -t cold
 bind[disposable]	= MOD+Shift+F7
+$(disp_pick)
 EOF
 
 unset LD_PRELOAD

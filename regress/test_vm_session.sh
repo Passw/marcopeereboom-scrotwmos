@@ -318,7 +318,7 @@ program[nomenu]		= swm-no-such-launcher
 bind[nomenu]		= MOD+Shift+p
 program[gvim]		= gvim -f --clean
 # The disposables' list (vm_disposable): kept, and its first line picked.
-program[search]		= sh -c 'tee $WORKDIR/displist | head -n 1'
+$(disp_pick)
 bind[gvim]		= MOD+Shift+g
 program[galculator]	= galculator
 bind[galculator]	= MOD+Shift+c

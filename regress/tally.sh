@@ -453,6 +453,15 @@ guest_disk() {
 	done
 }
 
+# disp_pick: the config line of a search program that keeps the
+# disposables' list (MOD+Shift+p's, bind[disposable]) in
+# $WORKDIR/displist and picks its first line at once: that key's press
+# starts the first shape the workspace's session lists.
+disp_pick() {
+	printf 'program[search]\t\t= sh -c '\''tee %s/displist | head -n 1'\''\n' \
+	    "$WORKDIR"
+}
+
 # vm_launch: swm-wl as root, the privsep monitor, headless on pixman,
 # on $WORKDIR/swm.conf: its stdout, the guest's serial, to $SERIAL, its
 # log to $LOG, its pid WM_ROOT.
