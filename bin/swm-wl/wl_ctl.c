@@ -62,6 +62,7 @@
  */
 
 #include "bin/swm-wl/wl.h"
+#include "bin/swm-wl/wl_relay.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_ctl.h"
 #include "lib/libbus/bus_msg.h"
@@ -112,14 +113,7 @@ struct ctl_job {
 	uint64_t		 argc;
 	bool			 started;
 
-	/*
-	 * Its stdin held, in[in_off..in_len); what the session was sent and
-	 * has not taken; the client's end; n 0 sent.
-	 */
-	uint8_t			*in;
-	size_t			 in_off, in_len;
-	uint64_t		 in_flight;
-	bool			 in_end, in_closed;
+	struct relay		 in;		/* its stdin (wl_relay.h) */
 
 	/*
 	 * Its stdout and stderr held, out[0] and out[1], each
@@ -223,7 +217,7 @@ ctl_rec_done(int rv)
 }
 
 /* One entry of the record: 0, or -1 once it is broken. */
-static int
+int
 ctl_rec_put(uint64_t job, const char *kind, const void *data, size_t len)
 {
 	return (ctl_rec_done(ctl_rec_broken ? -1 :
@@ -231,10 +225,7 @@ ctl_rec_put(uint64_t job, const char *kind, const void *data, size_t len)
 }
 
 /* A line of the record (ctl_rec_put). */
-static int
-ctl_rec_putf(uint64_t job, const char *kind, const char *fmt, ...)
-    __attribute__((__format__(__printf__, 3, 4)));
-static int
+int
 ctl_rec_putf(uint64_t job, const char *kind, const char *fmt, ...)
 {
 	va_list	ap;
@@ -245,6 +236,18 @@ ctl_rec_putf(uint64_t job, const char *kind, const char *fmt, ...)
 		rv = jrec_vputf(&ctl_rec, job, kind, fmt, ap);
 	va_end(ap);
 	return (ctl_rec_done(rv));
+}
+
+bool
+ctl_record_ok(void)
+{
+	return (ctl_rec.fd >= 0 && !ctl_rec_broken);
+}
+
+uint64_t
+ctl_record_id(void)
+{
+	return (ctl_next_id++);
 }
 
 /* The job's output held, stdout and stderr. */
@@ -274,7 +277,7 @@ ctl_job_free(struct ctl_job *job)
 {
 	wl_list_remove(&job->link);
 	free(job->words);
-	free(job->in);
+	relay_free(&job->in);
 	ctl_job_out_free(job);
 	free(job);
 }
@@ -315,11 +318,7 @@ ctl_job_send(struct ctl_job *job, const struct bus_msg *msg)
 static bool
 ctl_job_in_ready(const struct ctl_job *job)
 {
-	if (job->in_closed || job->words != NULL)
-		return (false);
-	if (job->in_len > job->in_off)
-		return (job->in_flight < BUS_SPAWN_WINDOW);
-	return (job->in_end);
+	return (job->words == NULL && relay_ready(&job->in));
 }
 
 /*
@@ -331,9 +330,10 @@ ctl_job_in_ready(const struct ctl_job *job)
 static int
 ctl_job_push(struct ctl_job *job)
 {
-	struct bus_msg	msg;
-	size_t		n;
-	int		rv;
+	struct bus_msg	 msg;
+	const uint8_t	*in;
+	size_t		 n;
+	int		 rv;
 
 	if (job->bs == NULL || job->exited)
 		return (0);
@@ -385,28 +385,15 @@ ctl_job_push(struct ctl_job *job)
 		job->out_taken = 0;
 	}
 	while (ctl_job_in_ready(job)) {
-		n = job->in_len - job->in_off;
-		if (n > BUS_SPAWN_WINDOW - job->in_flight)
-			n = BUS_SPAWN_WINDOW - job->in_flight;
-		if (n > BUS_SPAWN_CHUNK)
-			n = BUS_SPAWN_CHUNK;
 		memset(&msg, 0, sizeof(msg));
 		msg.hdr.type = BUS_MSG_SPAWN_IN;
 		msg.hdr.len = sizeof(msg.u.spawn_in);
 		msg.u.spawn_in.id = job->id;
-		msg.u.spawn_in.n = n;
-		memcpy(msg.u.spawn_in.data, job->in + job->in_off, n);
+		msg.u.spawn_in.n = n = relay_next(&job->in, &in);
+		memcpy(msg.u.spawn_in.data, in, n);
 		if ((rv = ctl_job_send(job, &msg)) != 0)
 			return (rv == -1 ? -1 : 0);
-		job->in_off += n;
-		job->in_flight += n;
-		if (n == 0)
-			job->in_closed = true;
-	}
-	if (job->in_off == job->in_len) {
-		free(job->in);
-		job->in = NULL;
-		job->in_off = job->in_len = 0;
+		relay_sent(&job->in, n);
 	}
 	return (0);
 }
@@ -467,7 +454,7 @@ ctl_job_pack(struct ctl_job *of)
 	job->bs = bs;
 	job->owns_bs = true;
 	job->files_of = of->id;
-	job->in_end = true;
+	job->in.end = true;
 	warnx("ctl: job %llu packs what job %llu's %s wrote",
 	    (unsigned long long)job->id, (unsigned long long)of->id,
 	    bus_session_name(bs));
@@ -696,7 +683,7 @@ ctl_client_full(const struct ctl_client *cl)
 	const struct ctl_job	*job;
 
 	wl_list_for_each(job, &ctl_jobs, link)
-		if (job->cl == cl && job->in_len - job->in_off +
+		if (job->cl == cl && relay_held(&job->in) +
 		    BUS_SPAWN_CHUNK > BUS_SPAWN_WINDOW)
 			return (true);
 	return (false);
@@ -1028,7 +1015,7 @@ ctl_spawn(struct ctl_client *cl, const struct bus_ctl_spawn *cs)
 	job->words = words;
 	job->words_len = len;
 	job->argc = cs->argc;
-	job->in_end = cs->in == 0;
+	job->in.end = cs->in == 0;
 	warnx("ctl: job %llu in session %s: %s, %llu words, %zu bytes",
 	    (unsigned long long)job->id, bus_session_name(bs), words,
 	    (unsigned long long)job->argc, len);
@@ -1052,34 +1039,20 @@ static int
 ctl_in(struct ctl_client *cl, const struct bus_spawn_data *d)
 {
 	struct ctl_job	*job;
-	uint8_t		*in;
 
 	if (bus_msg_validate_spawn_in(d) != 0)
 		return (-1);
 	if ((job = ctl_job_find(d->id)) == NULL)
 		return (0);
-	if (job->cl != cl || job->in_end ||
-	    job->in_len - job->in_off + d->n > BUS_SPAWN_WINDOW)
+	if (job->cl != cl || job->in.end ||
+	    relay_held(&job->in) + d->n > BUS_SPAWN_WINDOW)
 		return (-1);
 	/* Recorded as it came, passed on only so. */
 	if (ctl_rec_put(job->id, JREC_STDIN, d->data, d->n) != 0 ||
 	    job->exited)
 		return (0);
-	if (d->n == 0)
-		job->in_end = true;
-	else {
-		if (job->in_off > 0) {
-			memmove(job->in, job->in + job->in_off,
-			    job->in_len - job->in_off);
-			job->in_len -= job->in_off;
-			job->in_off = 0;
-		}
-		if ((in = realloc(job->in, job->in_len + d->n)) == NULL)
-			return (-1);
-		memcpy(in + job->in_len, d->data, d->n);
-		job->in = in;
-		job->in_len += d->n;
-	}
+	if (relay_put(&job->in, d->data, (size_t)d->n) != 0)
+		return (-1);
 	(void)ctl_job_push(job);
 	return (0);
 }
@@ -1469,14 +1442,13 @@ ctl_session_msg(struct bus_session *bs, const struct bus_msg *msg)
 		return (0);
 	}
 	if (msg->hdr.type == BUS_MSG_SPAWN_IN_TAKEN) {
-		if (t->n > job->in_flight) {
+		if (relay_taken(&job->in, t->n) != 0) {
 			warnx("session %s: job %llu: %llu bytes of stdin "
 			    "taken, %llu sent", bus_session_name(bs),
 			    (unsigned long long)id, (unsigned long long)t->n,
-			    (unsigned long long)job->in_flight);
+			    (unsigned long long)job->in.flight);
 			return (-1);
 		}
-		job->in_flight -= t->n;
 		if (ctl_job_push(job) == 0 && job->cl != NULL)
 			ctl_client_watch(job->cl);
 		return (0);

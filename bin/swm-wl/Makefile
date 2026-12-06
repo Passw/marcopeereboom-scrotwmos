@@ -57,7 +57,8 @@ SRCS =		main.c stubs.c guru_set.c wl_answer.c \
 		wl_devvm.c wl_f7.c wl_f8.c wl_f9.c wl_f10.c wl_f11.c wl_f12.c \
 		wl_fchan.c wl_fscreen.c \
 		wl_import.c wl_layer.c wl_scene.c wl_screen.c \
-		wl_log.c wl_lock.c wl_menu.c wl_panel.c wl_session.c wl_xwayland.c
+		wl_log.c wl_lock.c wl_menu.c wl_open.c wl_panel.c wl_relay.c \
+		wl_session.c wl_xwayland.c
 # The tree's archives, which the dom0's links too.
 DPADD =		$(BUILDDIR)/lib/libswm/libswm.a $(BUILDDIR)/lib/libbus/libbus.a \
 		$(BUILDDIR)/lib/libsession/libmonitor.a \

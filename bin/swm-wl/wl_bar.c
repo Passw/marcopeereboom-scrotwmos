@@ -935,13 +935,15 @@ bar_build_sections(struct swm_region *r, int avail_width)
 	bar_expand_format(r);
 
 	/*
-	 * The control socket's mark (ctl_bar_mark) after the last section,
-	 * whatever bar_format says: a program that asks to run jobs, or
-	 * runs them, is never left out by a format.
+	 * The control socket's mark (ctl_bar_mark), then the sessions whose
+	 * users open a viewer's type themselves (open_bar_mark), after the
+	 * last section, whatever bar_format says: never left out.
 	 */
 	bs = bar_get_sections(&n);
-	mark = ctl_bar_mark();
-	if (n > 0 && mark[0] != '\0') {
+	for (i = 0; i < 2 && n > 0; i++) {
+		mark = i == 0 ? ctl_bar_mark() : open_bar_mark();
+		if (mark[0] == '\0')
+			continue;
 		if (bs[n - 1].fmtrep[0] != '\0')
 			(void)strlcat(bs[n - 1].fmtrep, "    ",
 			    sizeof(bs[n - 1].fmtrep));

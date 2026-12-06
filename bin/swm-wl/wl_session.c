@@ -237,6 +237,8 @@ struct bus_session {
 	bool			 buf_nomem;	/* one could not be made */
 	struct wl_event_source	*buf_late;	/* a frame not ready */
 	struct wl_event_source	*releases_idle;	/* a buffer let go */
+	struct wl_event_source	*drop_idle;	/* bus_session_drop */
+	const char		*drop_why;
 
 	/*
 	 * A VM's frame channel to its vmm-gfx: while an EXPORT is
@@ -306,7 +308,8 @@ bus_session_watch_out(struct bus_session *bs)
 		mask |= WL_EVENT_READABLE;
 	if (bus_conn_queued(&bs->conn) > 0 || bs->keymap_owed ||
 	    bs->formats_owed || fbuf_owed_ready(&bs->fbuf) > 0 ||
-	    bs->gives_owed > 0 || (bs->ready && ctl_session_owed(bs)))
+	    bs->gives_owed > 0 || (bs->ready && (ctl_session_owed(bs) ||
+	    open_session_owed(bs))))
 		mask |= WL_EVENT_WRITABLE;
 	if (bs->bus_source == NULL || mask == bs->bus_mask)
 		return;
@@ -354,6 +357,7 @@ bus_session_drain(struct bus_session *bs)
 	bus_session_gives(bs);
 	bus_session_releases(bs);
 	ctl_session_drain(bs);
+	open_session_drain(bs);
 	bus_session_watch_out(bs);
 	return (0);
 }
@@ -2605,6 +2609,13 @@ bus_session_msg(void *arg, struct bus_msg *msg)
 	    msg->hdr.type == BUS_MSG_SPAWN_IN_TAKEN ||
 	    msg->hdr.type == BUS_MSG_SPAWN_EXIT)
 		return (ctl_session_msg(bs, msg));
+	/* A file it opens in a disposable, or a disposable took (wl_open.c). */
+	if (msg->hdr.type == BUS_MSG_OPEN ||
+	    msg->hdr.type == BUS_MSG_OPEN_DATA ||
+	    msg->hdr.type == BUS_MSG_FILE_TAKEN ||
+	    msg->hdr.type == BUS_MSG_FILE_FAILED ||
+	    msg->hdr.type == BUS_MSG_OPEN_OWN)
+		return (open_session_msg(bs, msg));
 	if ((vm = bus_msg_vm_only(msg->hdr.type)) != 0) {
 		warnx("session %s: sent %s, %s alone", bs->name,
 		    bus_msg_type_name(msg->hdr.type), vm == BUS_VM_NET ?
@@ -3853,6 +3864,40 @@ bus_session_name(const struct bus_session *bs)
 	return (bs->name);
 }
 
+static void
+bus_session_drop_idle(void *data)
+{
+	struct bus_session	*bs = data;
+
+	bs->drop_idle = NULL;
+	if (bs->bus_source != NULL)
+		(void)bus_session_gone(bs, bs->drop_why);
+}
+
+void
+bus_session_drop(struct bus_session *bs, const char *why)
+{
+	if (bs->drop_idle != NULL)
+		return;
+	bs->drop_why = why;
+	bs->drop_idle = wl_event_loop_add_idle(
+	    wl_display_get_event_loop(session_dpy), bus_session_drop_idle, bs);
+	if (bs->drop_idle == NULL)
+		warnx("session %s: not dropped: %s", bs->name, why);
+}
+
+const char *
+bus_session_owner(const struct bus_session *bs)
+{
+	return (bs->owner[0] != '\0' ? bs->owner : NULL);
+}
+
+uint64_t
+bus_session_minor(const struct bus_session *bs)
+{
+	return (bs->conn.peer_minor);
+}
+
 /* The session whose window a scene buffer is, by name; NULL, none. */
 const char *
 screen_node_session(struct wlr_scene_buffer *sb)
@@ -4123,8 +4168,9 @@ bus_session_destroy(struct bus_session *bs)
 	if (input_bs == bs)
 		input_bs = NULL;
 
-	/* Its jobs end lost: their output is all it sent. */
+	/* Its jobs end lost: their output is all it sent.  A file too. */
 	ctl_session_gone(bs);
+	open_session_gone(bs);
 
 	/* Destroy all surfaces belonging to this session. */
 	bus_session_destroy_surfaces(bs);
@@ -4157,6 +4203,10 @@ bus_session_destroy(struct bus_session *bs)
 	/* Its frame channel, then its buffers; the scene may keep one. */
 	bus_fchan_close(bs);
 	fbuf_gone(&bs->fbuf);
+	if (bs->drop_idle != NULL) {
+		wl_event_source_remove(bs->drop_idle);
+		bs->drop_idle = NULL;
+	}
 	if (bs->releases_idle != NULL) {
 		wl_event_source_remove(bs->releases_idle);
 		bs->releases_idle = NULL;
@@ -4276,8 +4326,9 @@ bus_session_ready(struct bus_session *bs)
 	warnx("session %s: launched (pid %d, bus fd %d)",
 	    bs->name, (int)bs->pid, bs->bus_fd);
 	(void)ans_owed_take(&bs->owed, bus_session_owed_run, bs);
-	/* The jobs that waited for it (wl_ctl.c). */
+	/* The jobs that waited for it (wl_ctl.c), a file (wl_open.c). */
 	ctl_session_drain(bs);
+	open_session_drain(bs);
 }
 
 /*
@@ -4422,6 +4473,7 @@ static void
 bus_session_free_unstarted(struct bus_session *bs)
 {
 	ctl_session_gone(bs);
+	open_session_gone(bs);
 	bus_session_timers_free(bs);
 	free(bs);
 }

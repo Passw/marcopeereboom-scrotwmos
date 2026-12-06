@@ -638,6 +638,10 @@ struct bus_session *session_bus_dispose(struct swm_session *,
 	    struct swm_session *);
 /* Shape name, of ws's session's list, started there (main.c). */
 void	disposable_start(struct swm_workspace *, const char *name);
+struct bus_session *disposable_launch(struct swm_screen *,
+	    struct swm_session *, const char *name, struct swm_session **);
+int	disposable_run(struct bus_session *, struct swm_session *,
+	    struct swm_workspace *, const char *path);
 /* End a disposable started for a job; any other session: nothing. */
 void	session_bus_dispose_end(struct bus_session *, const char *why);
 bool	wl_win_is_bus(struct wl_win *);
@@ -717,6 +721,45 @@ void	ctl_session_gone(struct bus_session *);
  */
 int	ctl_session_timeout(struct bus_session *);
 const char *ctl_bar_mark(void);
+/*
+ * The job record for what is not a job of the socket's (wl_open.c):
+ * ctl_record_ok whether it is kept and not broken; ctl_record_id a job
+ * number of the record's; ctl_rec_put and ctl_rec_putf an entry, 0, or
+ * -1 once broken (then every job stops).
+ */
+bool	ctl_record_ok(void);
+uint64_t ctl_record_id(void);
+int	ctl_rec_put(uint64_t job, const char *kind, const void *data,
+	    size_t len);
+int	ctl_rec_putf(uint64_t job, const char *kind, const char *fmt, ...)
+	    __attribute__((__format__(__printf__, 3, 4)));
+
+/* --- wl_open.c ----------------------------------------------------------- */
+
+/*
+ * A file a session opens in a disposable (bus_msg.h OPEN, FILE_IN):
+ * wl_session.c hands it a session's OPEN, OPEN_DATA, OPEN_OWN,
+ * FILE_TAKEN and FILE_FAILED
+ * (open_session_msg, -1: the session lied, drop it), asks whether it
+ * waits to send to a session (open_session_owed), lets it send
+ * (open_session_drain), and says a session is gone (open_session_gone).
+ */
+int	open_session_msg(struct bus_session *, const struct bus_msg *);
+int	open_session_owed(const struct bus_session *);
+void	open_session_drain(struct bus_session *);
+void	open_session_gone(struct bus_session *);
+/* The real keyboard's: the focused session opens its last file itself. */
+void	open_here(void);
+/*
+ * Session bs dropped, for why, once the loop is idle: from a handler of
+ * another session's message, where it cannot end at once.
+ */
+void	bus_session_drop(struct bus_session *, const char *why);
+/* What the bar says of the sessions' own handlers ("" none). */
+const char *open_bar_mark(void);
+/* A disposable's owner, NULL for any other session; the peer's minor. */
+const char *bus_session_owner(const struct bus_session *);
+uint64_t bus_session_minor(const struct bus_session *);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */
 

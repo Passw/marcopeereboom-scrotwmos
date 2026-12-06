@@ -3627,24 +3627,38 @@ session_spawn_bus(struct swm_session *cs)
 /*
  * Send sp to session bs, to run through its /bin/sh -c, landing on
  * workspace ws: the words as one command line, each single-quoted
- * (bus_spawn_cmd), so no metacharacter reaches the shell as one.
+ * (bus_spawn_cmd), so no metacharacter reaches the shell as one.  With
+ * path, -- and path are its last words: a file it opens, never an option.
  */
-static void
+static int
 spawn_bus(struct bus_session *bs, struct spawn_prog *sp,
-    struct swm_workspace *ws)
+    struct swm_workspace *ws, const char *path)
 {
 	char	  cmd[BUS_SPAWN_CMD_MAX];
-	char	**real_args;
-	int	  argc, i;
+	char	**real_args, **args;
+	int	  argc, n, i, rv = -1;
 
 	argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
-	if (bus_spawn_cmd(cmd, argc, real_args) == 0)
-		bus_session_send_spawn(bs, cmd, ws != NULL ? ws->idx : -1);
+	n = argc;
+	args = real_args;
+	if (path != NULL) {
+		if ((args = calloc((size_t)argc + 2, sizeof(*args))) == NULL)
+			err(1, "spawn_bus: calloc");
+		memcpy(args, real_args, (size_t)argc * sizeof(*args));
+		args[n++] = (char *)"--";
+		args[n++] = (char *)path;
+	}
+	if (bus_spawn_cmd(cmd, n, args) == 0)
+		rv = bus_session_send_spawn(bs, cmd, ws != NULL ? ws->idx :
+		    -1);
 	else
 		warnx("spawn: command too long");
+	if (args != real_args)
+		free(args);
 	for (i = 0; i < argc; i++)
 		free(real_args[i]);
 	free(real_args);
+	return (rv);
 }
 
 static void
@@ -3759,7 +3773,7 @@ action_spawn_custom(const char *name)
 #endif
 	/* host session, or a daemonless stub: bs stays NULL, fork on host. */
 	if (bs != NULL) {
-		spawn_bus(bs, sp, sr->ws);
+		(void)spawn_bus(bs, sp, sr->ws, NULL);
 		return;
 	}
 
@@ -3778,41 +3792,69 @@ host:
 }
 
 /*
- * Shape name, one that ws's session lists, started for it: its program
- * sent to it and its window on ws (session_bus_dispose).  A name the
- * session does not list starts nothing.
+ * Shape name of screen s, one that session cs lists, started for it
+ * (session_bus_dispose), the shape into *shape; its program is run by
+ * disposable_run.  NULL for a name cs does not list, or a start that
+ * failed, said.
  */
-void
-disposable_start(struct swm_workspace *ws, const char *name)
+struct bus_session *
+disposable_launch(struct swm_screen *s, struct swm_session *cs,
+    const char *name, struct swm_session **shape)
 {
-	struct swm_session	*cs, *shape;
-	struct spawn_prog	*sp;
 	struct bus_session	*bs;
 	int			 i;
 
-	if ((cs = ws_spawn_session(ws)) == NULL)
-		return;
 	for (i = 0; i < cs->nshapes; i++)
 		if (strcmp(cs->shapes[i], name) == 0)
 			break;
 	if (i == cs->nshapes) {
 		warnx("disposable: session %s lists no %.*s", cs->name,
 		    SWM_SESSION_NAME_MAX, name);
-		return;
+		return (NULL);
 	}
-	if ((shape = session_lookup(ws->s, name)) == NULL ||
-	    shape->sclass != SWM_SESSION_CLASS_DISPOSABLE ||
-	    (sp = spawn_find(shape->program)) == NULL) {
+	if ((*shape = session_lookup(s, name)) == NULL ||
+	    (*shape)->sclass != SWM_SESSION_CLASS_DISPOSABLE ||
+	    spawn_find((*shape)->program) == NULL) {
 		warnx("disposable: %s of session %s is not a disposable",
 		    name, cs->name);
-		return;
+		return (NULL);
 	}
-	if ((bs = session_bus_dispose(shape, cs)) == NULL) {
+	if ((bs = session_bus_dispose(*shape, cs)) == NULL)
 		warnx("disposable: %s for session %s did not start",
-		    shape->name, cs->name);
-		return;
+		    (*shape)->name, cs->name);
+	return (bs);
+}
+
+/*
+ * Shape's program run in bs, a start of it (disposable_launch), its
+ * window on ws; with path, the file it opens (spawn_bus).  0, or -1 for
+ * a program a reload took away since, or one not sent, said; the caller
+ * ends the start.
+ */
+int
+disposable_run(struct bus_session *bs, struct swm_session *shape,
+    struct swm_workspace *ws, const char *path)
+{
+	struct spawn_prog	*sp;
+
+	if ((sp = spawn_find(shape->program)) == NULL) {
+		warnx("disposable: %s's program is gone", shape->name);
+		return (-1);
 	}
-	spawn_bus(bs, sp, ws);
+	return (spawn_bus(bs, sp, ws, path));
+}
+
+/* Shape name, one that ws's session lists, started with its program. */
+void
+disposable_start(struct swm_workspace *ws, const char *name)
+{
+	struct swm_session	*cs, *shape;
+	struct bus_session	*bs;
+
+	if ((cs = ws_spawn_session(ws)) != NULL &&
+	    (bs = disposable_launch(ws->s, cs, name, &shape)) != NULL &&
+	    disposable_run(bs, shape, ws, NULL) != 0)
+		session_bus_dispose_end(bs, "its program did not start");
 }
 
 /*
@@ -4714,6 +4756,7 @@ dispatch_binding(struct swm_binding *bp)
 	case FN_RESTART_OF_DAY:		action_restart(); break;
 	case FN_SPAWN_CUSTOM:		action_spawn_custom(bp->spawn_name); break;
 	case FN_DISPOSABLE:		action_disposable(); break;
+	case FN_OPEN_HERE:		open_here(); break;
 	case FN_FOCUS:			action_focus_pointer(); break;
 	case FN_BUTTON2:		action_button2(); break;
 	case FN_NAME_WORKSPACE:	action_name_workspace(); break;

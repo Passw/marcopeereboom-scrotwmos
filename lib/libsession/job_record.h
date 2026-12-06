@@ -63,6 +63,10 @@
 #define JREC_EXIT	"exit"		/* its end: status and flags */
 #define JREC_FILES	"files"		/* its shape's start's writes, tar */
 #define JREC_READ	"read"		/* a client read the record back */
+#define JREC_HERE	"here"		/* an open's file opened in its
+					 * session after all, by the key */
+#define JREC_PACED	"paced"		/* opens of a session past its pace,
+					 * not each recorded: their count */
 #define JREC_KIND_MAX	8		/* the longest, and its NUL */
 /* A header line's longest: seq, time, job, kind, len, hash, spaces. */
 #define JREC_LINE_MAX	(20 + 1 + 20 + 1 + 9 + 1 + 20 + 1 + JREC_KIND_MAX + \
