@@ -33,7 +33,15 @@ until [ -S "$_d/sock" ] || [ $_i -ge 50 ]; do
 done
 TPM2_DEV="$_d/sock" "$@"
 _rc=$?
-kill "$_pid" 2>/dev/null
+# Stop it through its control channel, its own shutdown.  A swtpm that
+# is still up 5 s later (one can spin on a TERM under load) is killed.
+swtpm_ioctl --unix "$_d/ctrl" -s > /dev/null 2>&1 || kill "$_pid" 2>/dev/null
+_i=0
+while kill -0 "$_pid" 2>/dev/null && [ $_i -lt 50 ]; do
+	sleep 0.1
+	_i=$((_i + 1))
+done
+kill -9 "$_pid" 2>/dev/null
 wait "$_pid" 2>/dev/null
 rm -rf "${_d:?}"
 exit $_rc
