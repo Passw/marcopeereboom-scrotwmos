@@ -20,10 +20,12 @@
  * host (byol); no appliance has one.  The root monitor,
  * headless, launches one template VM with no network; the test reads the
  * image's dirty mark while it runs, then tells the compositor to end (TERM),
- * which destroys the session: its SHUTDOWN, the grace, its own end.  Rows:
+ * which sends every session its SHUTDOWN at once: the guest powers itself
+ * off, its bus closes, and the session is destroyed after.  Rows:
  *
  *   1  the session launched, its image marked dirty;
- *   2  the destroy: its guest powered itself off, stopped by no signal;
+ *   2  the end: its guest powered itself off, stopped by no signal, and
+ *      the session destroyed;
  *   3  the compositor ended, and the mark is gone: the next start runs.
  *
  * Nothing on the host is changed: no link, no address, no rule; the volume
@@ -392,15 +394,18 @@ main(int argc, char *argv[])
 	    "image marked dirty"))
 		e2e_log_show(&l, "session|monitor|template", 0, 12);
 
-	/* 2: TERM ends the compositor; the destroy, the guest's own end. */
+	/*
+	 * 2: TERM ends the compositor: the guest's own end, then the
+	 * destroy, each after the launch.
+	 */
 	(void)e2e_signal(pfd, SIGTERM);
 	rc = e2e_pidfd_wait(pfd, END_MS);
 	(void)e2e_log_poll(&l);
-	d = e2e_log_find(&l, RE_DESTROY, 0);
 	o = d < 0 ? -1 : e2e_log_find(&l, RE_OFF, (size_t)d);
 	sig = d < 0 ? -1 : e2e_log_find(&l, RE_SIGNAL, (size_t)d);
-	if (!tally_check(o >= 0 && sig < 0, "2: destroyed, its guest "
-	    "powered itself off, stopped by no signal"))
+	d = d < 0 ? -1 : e2e_log_find(&l, RE_DESTROY, (size_t)d);
+	if (!tally_check(o >= 0 && sig < 0 && d >= 0, "2: destroyed, its "
+	    "guest powered itself off, stopped by no signal"))
 		e2e_log_show(&l, "destroying|stopping guest|powered off", 0,
 		    10);
 
