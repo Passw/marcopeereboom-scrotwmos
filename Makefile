@@ -1049,7 +1049,7 @@ check-backup-vm.needs = libcompat libsession libkeys swmtool ttd tt \
 # six hours unpaced, so not in check-all.
 check-months.needs = $(check-backup-vm.needs)
 
-check-vm.needs = swm-wl swm-wl-testkeys scrotwmd libcompat vmm $(if $(KX86),agent-swap)
+check-vm.needs = swm-wl swm-wl-testkeys scrotwmd scrotwmctl libcompat vmm $(if $(KX86),agent-swap)
 check-vm-cold.needs = $(check-vm.needs)
 
 # A VM's frames as dma-bufs: only where the monitor reads the GPUs (PID 1
@@ -3366,7 +3366,8 @@ REGRESS_SUITES = test check-x11 check-wl check-e2e check-compositor-e2e \
 SUITES_OWN = check-handoff check-kernel check-gfx-fuzz check-appliance \
     install-proof
 REGRESS_TOOL_NEEDS = all libswm libbus libsession libcompat libkeys swmtool \
-    swm-ntp scrotwmd swm-wl swm-wl-testkeys swm-x11 swm-web vmm $(TEST_STUBS)
+    swm-ntp scrotwmd scrotwmctl swm-wl swm-wl-testkeys swm-x11 swm-web vmm \
+    $(TEST_STUBS)
 REGRESS_ARGS = BUILDDIR=$(BUILDDIR) ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)" \
     IMG=$(IMG) L1KERNEL=$(abspath $(NEST_L1)) MUSL_WL_TEST=$(MUSL_WL_TEST) \
     TEST_STUB=$(TEST_STUB)

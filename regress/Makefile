@@ -3844,7 +3844,9 @@ check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-wl/testk
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
     vmm-pcitest $(B)/trunk_echo $(B)/trunk_bench \
-    $(B)/vgfx_fake_static $(B)/jail_probe $(B)/gfxvm_kill
+    $(B)/vgfx_fake_static $(B)/jail_probe $(B)/gfxvm_kill \
+    $(B)/wl_testapp $(B)/x11_test_client \
+    $(BUILDDIR)/bin/scrotwmctl/scrotwmctl
 	@echo "=== Running make volume tests ==="
 	@$(BOXU) sh test_volume.sh
 	@echo ""
