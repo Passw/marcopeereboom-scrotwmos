@@ -242,3 +242,10 @@ CONFIG_IP_PNP=y
 # timing would tell one what the other holds.  Stated, so a base config
 # cannot bring it back.
 # CONFIG_KSM is not set
+# No I/O scheduler in the guest: its disks are the VMM's, which serves
+# reads before writes on workers of its own.  mq-deadline here held a
+# read behind its batches of 4 MiB writes, tens of ms each, and so a
+# cold exec behind a throttled fsync; with none each read goes to the
+# VMM at once.
+# CONFIG_MQ_IOSCHED_DEADLINE is not set
+# CONFIG_MQ_IOSCHED_KYBER is not set
