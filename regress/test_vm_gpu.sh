@@ -148,9 +148,9 @@
 #      its cgroup's shmem falls under 1 MiB: the process's exit dropped
 #      every mapping, and the GEM objects are freed.  Without sudo, said
 #      and skipped.
-#  14. The screen VM's image on the
-#      fake: swm-screen, PID 1, answers dom0 on minor 9, opens its render
-#      node, finds no host, says so, and powers the VM off within 30 s.
+#  14. The screen VM's image on the fake: swm-screen, PID 1, answers
+#      dom0 on the scene's minor, opens its render node, finds no host,
+#      says so, and powers the VM off within 30 s.
 #      It needs the screen blob (make kernel, x86_64).
 #  15. The screen VM on the real vmm-gfx, the screen's (-F, -I), the
 #      host's GPU: dom0's part played (vm_wire_test -S, screen_d0.c), a
@@ -818,12 +818,12 @@ else
 	done
 fi
 
-# The screen VM's image, the fake
-# vmm-gfx its GPU: swm-screen, PID 1 and alone in it, mounts what it
-# needs, finds its bus and its render node and answers dom0 on minor 9
-# (BUS_MINOR_SCENE); the fake answers no request, so Mesa finds no host,
-# swm-screen says so and exits, and PID 1's exit powers the VM off,
-# clean and within 30 s.  The ping vm_wire_test sends after it is not a
+# The screen VM's image, the fake vmm-gfx its GPU: swm-screen, PID 1 and
+# alone in it, mounts what it needs, finds its bus and its render node
+# and answers dom0 on the scene's minor (BUS_MINOR_SCENE) or a later
+# one; the fake answers no request, so Mesa finds no host, swm-screen
+# says so and exits, and PID 1's exit powers the VM off, clean and
+# within 30 s.  The ping vm_wire_test sends after it is not a
 # message the screen takes.
 SBLOB=$(awk '$1 == "screen" { print $4; exit }' "$ROOT/build/kernel/index")
 L="$WORK/screen.log"
@@ -834,8 +834,18 @@ if [ -n "$SBLOB" ] && [ -f "$ROOT/build/kernel/$SBLOB" ]; then
 else
 	echo "no screen blob in the index" > "$L"
 fi
-has "$L" "WIRE HANDSHAKE-OK (peer v3.9)" \
-    "the screen VM: swm-screen, PID 1, answers dom0 on minor 9"
+# A peer answers with its own minor, the release's: the scene's or a
+# later one.
+SCENE=$(sed -n 's/^#define BUS_MINOR_SCENE[^0-9]*\([0-9]*\).*/\1/p' \
+    "$ROOT/lib/libbus/bus_msg.h")
+M=$(sed -n 's/^WIRE HANDSHAKE-OK (peer v3\.\([0-9]*\))$/\1/p' "$L")
+if [ -n "$M" ] && [ -n "$SCENE" ] && [ "$M" -ge "$SCENE" ]; then
+	pass "the screen VM: swm-screen, PID 1, answers on the scene's minor"
+else
+	fail "the screen VM: swm-screen, PID 1, answers on the scene's minor" \
+	    "minor ${M:-none}, the scene's ${SCENE:-none}"
+	tail -15 "$L" | sed 's/^/    /'
+fi
 has "$L" "VGFX CTX_CREATE ctx 256 capset 6 name init" \
     "the screen VM: it opened its render node, native context's"
 has "$L" "init: no GLES2 on the render node" \
