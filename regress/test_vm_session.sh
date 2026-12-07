@@ -817,10 +817,13 @@ vm_disposable() {
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
 	wait_lines_above "$LOG" "workspace 2 shown" "$_wsn" 100 || true
+	rm -f "$WORKDIR/displist"
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k F7 -m shift -m logo 2>>"$LOG" || true
-	if [ "$(sed -n 1p "$WORKDIR/displist" 2>/dev/null)" = dsp ] &&
-	    [ "$(sed -n 2p "$WORKDIR/displist" 2>/dev/null)" = dop ]; then
+	# The list is written by the search program the key starts.
+	if poll 100 sh -c '[ "$(sed -n 2p "$1" 2>/dev/null)" = dop ]' _ \
+	    "$WORKDIR/displist" &&
+	    [ "$(sed -n 1p "$WORKDIR/displist" 2>/dev/null)" = dsp ]; then
 		pass "MOD+Shift+F7 lists vm1's disposables ($_leg)"
 	else
 		sed 's/^/    /' "$WORKDIR/displist" 2>/dev/null
