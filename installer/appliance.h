@@ -68,8 +68,8 @@
  * KEYS_BLOB_KERNELS) names: the kernels at KERNELS_DIR in it, each
  * <sha256>, with the index and index.sig, as the launcher reads a blob
  * directory (lib/libsession/kernel_blob.c).  A blob is at most
- * KERNELS_BLOB_MAX unpacked: past gpu-fw's GPU_FW_MAX (113228949,
- * lib/libsession/kernel_blob.h), the largest, with room.
+ * KERNELS_BLOB_MAX unpacked: past gpu-fw's GPU_FW_MAX
+ * (lib/libsession/kernel_blob.h), the largest, with room.
  */
 #define KERNELS_DIR		"kernel"
 #define KERNELS_BLOB_MAX	(256ULL << 20)

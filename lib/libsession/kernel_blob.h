@@ -55,15 +55,17 @@ int	kernel_blob_open(const char *root, const char *dir, const char *iname,
 	    size_t errlen);
 
 /*
- * The most the native-context overlay may be, and the GSP firmware
- * archive: 102935408 bytes of NVIDIA's two GSP files at 595.112.07, and a
- * tenth more.  Each the file's size and what it unpacks to.  The monitor
- * refuses a larger file before it hashes it, and the launcher before it
- * passes -i: the guest's kernel unpacks the archive into its RAM before
- * PID 1 could refuse it.
+ * The most the native-context overlay may be, and a GSP firmware
+ * archive: one family's.  The largest, ga10x's at 620.85.02, unpacks to
+ * 74802176 bytes: its gsp_ and ucodes_ files 74419352, the two programs
+ * and the archive's headers 382824; and a tenth more.  Each the file's
+ * size and what it unpacks to.  The monitor refuses a larger file
+ * before it hashes it, and the launcher before it passes -i: the
+ * guest's kernel unpacks the archive into its RAM before PID 1 could
+ * refuse it.
  */
 #define NCTX_MESA_MAX		(64ULL << 20)
-#define GPU_FW_MAX		113228949ULL
+#define GPU_FW_MAX		82282394ULL
 /* The bound of an archive of kind (nctx-mesa or gpu-fw), or 0 for none. */
 off_t	kernel_archive_max(const char *kind);
 /*

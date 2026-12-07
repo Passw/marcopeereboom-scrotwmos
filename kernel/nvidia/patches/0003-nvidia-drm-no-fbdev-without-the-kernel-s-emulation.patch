@@ -12,7 +12,7 @@ Check: kernel-open/nvidia-drm/nvidia-drm-conftest.h #if !IS_ENABLED(CONFIG_DRM_F
 
 --- a/kernel-open/nvidia-drm/nvidia-drm-conftest.h
 +++ b/kernel-open/nvidia-drm/nvidia-drm-conftest.h
-@@ -88,6 +88,17 @@
+@@ -107,6 +107,17 @@
  #endif
  
  /*

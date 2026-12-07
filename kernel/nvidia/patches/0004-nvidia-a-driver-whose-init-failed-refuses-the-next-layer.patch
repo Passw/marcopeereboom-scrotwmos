@@ -16,8 +16,8 @@ Check: kernel-open/nvidia/nv-modeset-interface.c     if (!nv_module_ready)
 
 --- a/kernel-open/nvidia/nv.c
 +++ b/kernel-open/nvidia/nv.c
-@@ -860,6 +860,14 @@
-     unregister_chrdev_region(MKDEV(NV_MAJOR_DEVICE_NUMBER, minor), count);
+@@ -922,6 +922,14 @@
+     }
  }
  
 +/*
@@ -31,7 +31,7 @@ Check: kernel-open/nvidia/nv-modeset-interface.c     if (!nv_module_ready)
  static int __init nvidia_init_module(void)
  {
      int rc;
-@@ -1016,6 +1024,8 @@
+@@ -1084,6 +1092,8 @@
  
      __nv_init_sp = sp;
  
@@ -42,7 +42,7 @@ Check: kernel-open/nvidia/nv-modeset-interface.c     if (!nv_module_ready)
  partial_chrdev_exit:
 --- a/kernel-open/common/inc/nv-linux.h
 +++ b/kernel-open/common/inc/nv-linux.h
-@@ -1453,6 +1453,9 @@
+@@ -1412,6 +1412,9 @@
  
  extern nv_linux_state_t *nv_linux_devices;
  
@@ -68,7 +68,7 @@ Check: kernel-open/nvidia/nv-modeset-interface.c     if (!nv_module_ready)
          rm_ops->version_string = NV_VERSION_STRING;
 --- a/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
 +++ b/kernel-open/nvidia-modeset/nvidia-modeset-linux.c
-@@ -847,6 +847,12 @@
+@@ -924,6 +924,12 @@
  
      nvstatus = nvidia_get_rm_ops(&__rm_ops);
  
@@ -81,7 +81,7 @@ Check: kernel-open/nvidia/nv-modeset-interface.c     if (!nv_module_ready)
      if (nvstatus != NV_OK) {
          printk(KERN_ERR NVKMS_LOG_PREFIX "Version mismatch: "
                 "nvidia.ko(%s) nvidia-modeset.ko(%s)\n",
-@@ -1837,6 +1843,13 @@
+@@ -1924,6 +1930,13 @@
  }
  #endif
  
@@ -95,7 +95,7 @@ Check: kernel-open/nvidia/nv-modeset-interface.c     if (!nv_module_ready)
  /*************************************************************************
   * NVKMS KAPI functions
   ************************************************************************/
-@@ -1846,6 +1859,10 @@
+@@ -1933,6 +1946,10 @@
      struct NvKmsKapiFunctionsTable *funcsTable
  )
  {
@@ -106,7 +106,7 @@ Check: kernel-open/nvidia/nv-modeset-interface.c     if (!nv_module_ready)
      return nvKmsKapiGetFunctionsTableInternal(funcsTable);
  }
  EXPORT_SYMBOL(nvKmsKapiGetFunctionsTable);
-@@ -2132,6 +2149,8 @@
+@@ -2217,6 +2234,8 @@
  
      nvkms_proc_init();
  

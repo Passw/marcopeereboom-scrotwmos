@@ -51,7 +51,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=97
+PLAN=101
 # The kernel key the makes below sign with: the caller's RELEASE_KEY, the
 # TEST kernel key when none is given, as a check goal's (KERNEL_KEY_DEFAULT,
 # lib/libkeys/release.mk); the stub's and swmtool's keys stay the caller's.
@@ -1946,15 +1946,20 @@ else
 	if ! (cd "$ROOT" && make gpu-fw) > "$WORK/gpufw.log" 2>&1; then
 		tail -3 "$WORK/gpufw.log" | sed 's/^/    /'
 	fi
+	# An archive's firmware files, one a line, in name order.
+	_fwf() {
+		zstd -dcq "$OUT/$1" | cpio -it --quiet 2> /dev/null |
+		    grep "^lib/firmware/nvidia/$_fv/." | LC_ALL=C sort |
+		    tr '\n' ' '
+	}
+	_fd=lib/firmware/nvidia/$_fv
 	if kv gpu-fw-ga10x "$OUT" > /dev/null 2>&1 &&
 	    kv gpu-fw-tu10x "$OUT" > /dev/null 2>&1 &&
-	    zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |
-	    grep -qx "lib/firmware/nvidia/$_fv/gsp_ga10x\.bin" &&
-	    ! { zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |
-	    grep -q "gsp_tu10x"; } &&
-	    zstd -dcq "$OUT/$_fwt" | cpio -it --quiet 2> /dev/null |
-	    grep -qx "lib/firmware/nvidia/$_fv/gsp_tu10x\.bin"; then
-		pass "gpu-fw: one archive a family, each its one GSP file, verified"
+	    [ "$(_fwf "$_fw")" = \
+	    "$_fd/gsp_ga10x.bin $_fd/ucodes_ga10x.bin " ] &&
+	    [ "$(_fwf "$_fwt")" = \
+	    "$_fd/gsp_tu10x.bin $_fd/ucodes_tu10x.bin " ]; then
+		pass "gpu-fw: one archive a family, its two files, verified"
 	else
 		fail "gpu-fw: the family archives do not verify"
 	fi
@@ -1967,6 +1972,63 @@ else
 		tail -3 "$WORK/img.log" | sed 's/^/    /'
 		fail "the dom0 image's build/ is not there, or not empty"
 	fi
+fi
+# The firmware package's allowlist (fw.ok), on packages made here: the
+# graft's version, each family's gsp_ and ucodes_ files and nothing
+# else, or the build stops and names the files the package holds.
+_fv=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
+# fwpkg <name> <file>...: a package of those files, each a few bytes;
+# a file given as name=target is a link to target.
+fwpkg() {
+	_n=$1
+	shift
+	rm -rf "$WORK/fwp/$_n"
+	_d=$WORK/fwp/$_n/usr/lib/firmware/nvidia/$_fv
+	mkdir -p "$_d"
+	for _f in "$@"; do
+		case $_f in
+		*=*)	ln -s "${_f#*=}" "$_d/${_f%%=*}" ;;
+		*)	echo "$_f" > "$_d/$_f" ;;
+		esac
+	done
+	tar -C "$WORK/fwp/$_n" -cf - ./usr | zstd -q > "$WORK/fwp/$_n.xbps"
+}
+# fwok <name>: make fw.ok of that package; its output in fw-<name>.log.
+fwok() {
+	(cd "$ROOT" && make BUILDDIR="$WORK/fwb-$1" \
+	    GPUFW_PKG="$WORK/fwp/$1.xbps" "$WORK/fwb-$1/gpu-fw/fw.ok") \
+	    > "$WORK/fw-$1.log" 2>&1
+}
+_all="gsp_ga10x.bin ucodes_ga10x.bin gsp_tu10x.bin ucodes_tu10x.bin"
+fwpkg good $_all
+fwpkg extra $_all gsp_log_ga10x.bin
+fwpkg missing gsp_ga10x.bin ucodes_ga10x.bin gsp_tu10x.bin
+fwpkg link gsp_ga10x.bin ucodes_ga10x.bin gsp_tu10x.bin \
+    ucodes_tu10x.bin=gsp_tu10x.bin
+if fwok good; then
+	pass "gpu-fw: a package of each family's gsp_ and ucodes_ is taken"
+else
+	tail -3 "$WORK/fw-good.log" | sed 's/^/    /'
+	fail "gpu-fw: a package of each family's gsp_ and ucodes_ is refused"
+fi
+if ! fwok extra && grep -q 'gsp_log_ga10x\.bin' "$WORK/fw-extra.log"; then
+	pass "gpu-fw: a package with a file more is refused, the file named"
+else
+	tail -3 "$WORK/fw-extra.log" | sed 's/^/    /'
+	fail "gpu-fw: a package with a file more is taken, or not named"
+fi
+if ! fwok missing && _got=$(sed -n 's/.* but://p' "$WORK/fw-missing.log") &&
+    [ -n "$_got" ] && ! echo "$_got" | grep -q ucodes_tu10x; then
+	pass "gpu-fw: a package missing ucodes_tu10x.bin is refused"
+else
+	tail -3 "$WORK/fw-missing.log" | sed 's/^/    /'
+	fail "gpu-fw: a package missing ucodes_tu10x.bin is taken"
+fi
+if ! fwok link && grep -q './ucodes_tu10x\.bin' "$WORK/fw-link.log"; then
+	pass "gpu-fw: a package with a link is refused, the link named"
+else
+	tail -3 "$WORK/fw-link.log" | sed 's/^/    /'
+	fail "gpu-fw: a package with a link is taken, or not named"
 fi
 
 tally_done

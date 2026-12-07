@@ -1869,8 +1869,9 @@ nctx-mesa: $(KOUT)/.indexed-nctx-mesa
 # mirror is the builder's to name, and xbps checks its signature with
 # the host's keys, as the bar font is), and refused unless its version
 # is the graft's.  One archive a chip family (GPUFW_FAMS): gsp_<family>.bin
-# alone, packed as lib/firmware/nvidia/<version>/, the directories above
-# it first, root's, 0644 and 0755, every time the epoch, in name order,
+# and ucodes_<family>.bin, the two the driver loads, packed as
+# lib/firmware/nvidia/<version>/, the directories above them first,
+# root's, 0644 and 0755, every time the epoch, in name order,
 # uncompressed in a newc archive that zstd packs; listed as swmtool
 # kernel-verify lists a gpu-fw archive before it is signed, then put beside
 # the kernel blobs with its line, gpu-fw-<family>, in the signed index;
@@ -1884,6 +1885,10 @@ GPUFW_XBPS = $(GPUFW_DIR)/nvidia-firmware-$(NVVER).xbps
 # The families NVIDIA's driver loads a GSP file for (nv-firmware.h):
 # ga10x for Ampere, Ada, Hopper and Blackwell; tu10x for Turing and GA100.
 GPUFW_FAMS = ga10x tu10x
+# The files the package must hold, and nothing else: a family's two.
+GPUFW_FILES = $(foreach f,$(GPUFW_FAMS),gsp_$(f).bin ucodes_$(f).bin)
+# The package read: Void's, or one a test names.
+GPUFW_PKG = $(GPUFW_XBPS)
 gpufw_cpio = gpu-fw-$(1)-$(NVVER).cpio.zst
 GPUFW_CPIO = $(call gpufw_cpio,ga10x)
 $(GPUFW_XBPS): $(call value_file,$(GPUFW_DIR)/mirror,MIRROR) \
@@ -1924,26 +1929,35 @@ $(GPUFW_DIR)/gpu-probe: $(GPUPROBE)
 	cp $< $@
 .PHONY: gpu-compositor
 
-$(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
-    $(GPUFW_DIR)/gpu-probe $(KVERIFY_SRCS) \
-    $(KPIN) | $(SWMTOOL_BIN)
-	rm -rf $@ $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
+# The package's firmware, in $(GPUFW_DIR)/x: GPUFW_FILES, each a file,
+# and nothing else.  A file more, one missing or a link stops the build,
+# and the files the package holds are named.
+$(GPUFW_DIR)/fw.ok: $(GPUFW_PKG) \
+    $(call value_file,$(GPUFW_DIR)/.files,GPUFW_FILES)
+	rm -rf $@ $(GPUFW_DIR)/x
 	mkdir -p $(GPUFW_DIR)/x
-	zstd -dcq $(GPUFW_XBPS) | tar -C $(GPUFW_DIR)/x -xf - \
+	zstd -dcq $(GPUFW_PKG) | tar -C $(GPUFW_DIR)/x -xf - \
 	    ./usr/lib/firmware/nvidia/$(NVVER)
 	@cd $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER) && \
-	    [ -z "$$(find . ! -type d ! -name 'gsp_*.bin')" ] && \
-	    [ -z "$$(find . -name 'gsp_*.bin' ! -type f)" ] && \
-	    [ "$$(find . -name 'gsp_*.bin' | LC_ALL=C sort | tr '\n' ' ')" = \
-	    "$$(for f in $(GPUFW_FAMS); do echo ./gsp_$$f.bin; done | \
-	    LC_ALL=C sort | tr '\n' ' ')" ] || { echo "gpu-fw:" \
-	    "nvidia-firmware $(NVVER) is not gsp_<family>.bin for" \
-	    "$(GPUFW_FAMS) alone: $$(ls)" >&2; exit 1; }
+	    [ -z "$$(find . ! -type d ! -type f)" ] && \
+	    [ "$$(find . -type f | LC_ALL=C sort | tr '\n' ' ')" = \
+	    "$$(for f in $(GPUFW_FILES); do echo ./$$f; done | \
+	    LC_ALL=C sort | tr '\n' ' ')" ] || \
+	    { echo "gpu-fw: nvidia-firmware $(NVVER) holds not" \
+	    "$(GPUFW_FILES) alone, each a file, but:" \
+	    $$(find . ! -type d | LC_ALL=C sort) >&2; exit 1; }
+	touch $@
+
+$(KOUT)/.indexed-gpu-fw: $(GPUFW_DIR)/fw.ok $(GPUFW_DIR)/scrotwmd \
+    $(GPUFW_DIR)/gpu-probe $(KVERIFY_SRCS) \
+    $(KPIN) | $(SWMTOOL_BIN)
+	rm -rf $@ $(GPUFW_DIR)/tree
 	mkdir -p $(KOUT)
 	@for f in $(GPUFW_FAMS); do \
 	    t=$(GPUFW_DIR)/tree/$$f; c=gpu-fw-$$f-$(NVVER).cpio.zst; \
 	    mkdir -p $$t/lib/firmware/nvidia/$(NVVER) && \
 	    cp $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER)/gsp_$$f.bin \
+	    $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER)/ucodes_$$f.bin \
 	    $$t/lib/firmware/nvidia/$(NVVER)/ && \
 	    install -D -m 0755 $(GPUFW_DIR)/scrotwmd \
 	    $$t/gpu-compositor/scrotwmd && \
@@ -1963,7 +1977,7 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
 	    $(KVERIFY) gpu-fw-$$f $(KOUT) && \
 	    echo "gpu-fw-$$f: $$c $$(wc -c < $(KOUT)/$$c) bytes, sha256" \
 	    "$$(sha256sum < $(KOUT)/$$c | cut -c1-64)" || exit 1; done
-	rm -rf $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
+	rm -rf $(GPUFW_DIR)/tree
 	touch $@
 
 gpu-fw: $(KOUT)/.indexed-gpu-fw

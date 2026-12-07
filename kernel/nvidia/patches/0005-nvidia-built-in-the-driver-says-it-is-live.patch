@@ -11,7 +11,7 @@ Check: kernel-open/nvidia/nv.c late_initcall_sync(nv_initstate_init);
 
 --- a/kernel-open/nvidia/nv.c
 +++ b/kernel-open/nvidia/nv.c
-@@ -6611,3 +6611,37 @@
+@@ -6775,3 +6775,37 @@
  
  module_init(nvidia_init_module);
  module_exit(nvidia_exit_module);

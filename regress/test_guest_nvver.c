@@ -46,7 +46,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define VER	"595.112.07"
+#define VER	"620.85.02"
 
 static char	said[4096], top[64];
 
