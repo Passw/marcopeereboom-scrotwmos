@@ -3772,9 +3772,9 @@ test_vm_gpu_gate(void)
 	box.box = GPU_BOX_READ;
 	for (k = 0; k < sizeof(good) / sizeof(good[0]); k++)
 		gate_put(dir, good[k][0], good[k][1]);
-	ASSERT(gpu_hang_gate(sys, proc, "7.3.0", pin, &box, why, sizeof(why)) ==
+	ASSERT(gpu_hang_gate(sys, proc, pin, pin, &box, why, sizeof(why)) ==
 	    1 && why[0] == '\0', "gate: every engine at 100, heartbeat 2500, "
-	    "timeslice 1, Y, Y, 2, pid_max 32768, 7.3.0: passes");
+	    "timeslice 1, Y, Y, 2, pid_max 32768, the pin: passes");
 
 	/* Each failure alone, the reason naming it; then put back. */
 	for (i = 0; i < sizeof(one) / sizeof(one[0]); i++) {
@@ -3784,7 +3784,7 @@ test_vm_gpu_gate(void)
 			(void)mkdir(path, 0755);
 		else if (one[i].v != NULL)
 			gate_put(dir, one[i].file, one[i].v);
-		if (gpu_hang_gate(sys, proc, "7.3.0", pin, &box, why,
+		if (gpu_hang_gate(sys, proc, pin, pin, &box, why,
 		    sizeof(why)) != 0 || strstr(why, one[i].why) == NULL) {
 			printf("  %s = %s: \"%s\"\n", one[i].file,
 			    one[i].v != NULL ? one[i].v : "(none)", why);
@@ -3801,7 +3801,7 @@ test_vm_gpu_gate(void)
 	    0 && strstr(why, "7.2.9") != NULL, "gate: the release 7.2.9");
 	ASSERT(gpu_hang_gate(sys, proc, "7.3", pin, &box, why,
 	    sizeof(why)) == 0 && strstr(why, "the kernel is 7.3,") != NULL,
-	    "gate: the pin's name 7.3, not uname's 7.3.0");
+	    "gate: 7.3, a release not the pin");
 	ASSERT(gpu_hang_gate(sys, proc, "7.3.1_1", NULL, &box, why,
 	    sizeof(why)) == 1 && why[0] == '\0',
 	    "gate: byol, no pin: Void's 7.3.1_1 passes");
@@ -3842,16 +3842,16 @@ test_vm_gpu_gate(void)
 	    "gate: a box not read fails");
 	box.box = GPU_BOX_READ;
 	(void)strlcpy(fn.drv, "xe", sizeof(fn.drv));
-	ASSERT(gpu_hang_gate(sys, proc, "7.3.0", pin, &box, why, sizeof(why)) ==
+	ASSERT(gpu_hang_gate(sys, proc, pin, pin, &box, why, sizeof(why)) ==
 	    0 && strstr(why, "xe, not i915") != NULL, "gate: a driver xe");
 	(void)strlcpy(fn.drv, "i915", sizeof(fn.drv));
 	(void)snprintf(cmd, sizeof(cmd), "mv %s/class/drm/card0/engine "
 	    "%s/class/drm/card0/engine.x", sys, sys);
-	ASSERT(system(cmd) == 0 && gpu_hang_gate(sys, proc, "7.3.0", pin,
+	ASSERT(system(cmd) == 0 && gpu_hang_gate(sys, proc, pin, pin,
 	    &box, why, sizeof(why)) == 0 &&
 	    strstr(why, "no engine directory") != NULL,
 	    "gate: no engine directory");
-	ASSERT(gpu_hang_gate(sys, proc, "7.3.0", pin, &box, why,
+	ASSERT(gpu_hang_gate(sys, proc, pin, pin, &box, why,
 	    sizeof(why)) == 0, "gate: still fails, nothing put back");
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
 	(void)system(cmd);

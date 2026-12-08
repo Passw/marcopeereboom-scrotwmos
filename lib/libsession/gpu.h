@@ -748,7 +748,7 @@ int	gpu_gfxvm_allowed(const struct dev_box *box);
  * ending ".0" (test_kernel_patches.sh holds the two together).  A
  * kernel of another release keeps the shared paths off.
  */
-#define GPU_KERNEL_RELEASE	"7.3.0"
+#define GPU_KERNEL_RELEASE	"7.3.8"
 
 /*
  * Whether a VM's shared pick (native context, Venus, the gfx VM) is

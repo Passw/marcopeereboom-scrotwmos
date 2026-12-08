@@ -14,23 +14,23 @@ stays as it is, and the guest finds it as it left it.  A sleep the
 platform takes part in removes power whatever the kernel does, so this
 is for suspend-to-idle alone.
 
-Check: drivers/vfio/pci/vfio_pci_core.c 	.suspend_noirq = vfio_pci_core_suspend_noirq,
+Check: drivers/vfio/pci/vfio_pci.c 	.suspend_noirq = vfio_pci_pm_suspend_noirq,
 
---- a/drivers/vfio/pci/vfio_pci_core.c
-+++ b/drivers/vfio/pci/vfio_pci_core.c
-@@ -23,6 +23,7 @@
- #include <linux/pagemap.h>
- #include <linux/pci.h>
+--- a/drivers/vfio/pci/vfio_pci.c
++++ b/drivers/vfio/pci/vfio_pci.c
+@@ -22,6 +22,7 @@
+ #include <linux/notifier.h>
  #include <linux/pm_runtime.h>
-+#include <linux/suspend.h>
  #include <linux/slab.h>
++#include <linux/suspend.h>
  #include <linux/types.h>
  #include <linux/uaccess.h>
-@@ -582,10 +583,26 @@
-  * state with only with runtime PM ops, then no explicit handling is needed
-  * for the devices which have NoSoftRst-.
-  */
-+static int vfio_pci_core_suspend_noirq(struct device *dev)
+ 
+@@ -237,8 +238,24 @@
+ 	return vfio_pci_core_runtime_resume(vdev);
+ }
+ 
++static int vfio_pci_pm_suspend_noirq(struct device *dev)
 +{
 +	struct vfio_pci_core_device *vdev = dev_get_drvdata(dev);
 +
@@ -45,11 +45,9 @@ Check: drivers/vfio/pci/vfio_pci_core.c 	.suspend_noirq = vfio_pci_core_suspend_
 +	return 0;
 +}
 +
- static const struct dev_pm_ops vfio_pci_core_pm_ops = {
- 	SET_RUNTIME_PM_OPS(vfio_pci_core_runtime_suspend,
- 			   vfio_pci_core_runtime_resume,
- 			   NULL)
-+	.suspend_noirq = vfio_pci_core_suspend_noirq,
+ static const struct dev_pm_ops vfio_pci_pm_ops = {
+ 	SET_RUNTIME_PM_OPS(vfio_pci_pm_suspend, vfio_pci_pm_resume, NULL)
++	.suspend_noirq = vfio_pci_pm_suspend_noirq,
  };
  
- int vfio_pci_core_enable(struct vfio_pci_core_device *vdev)
+ static pci_ers_result_t vfio_pci_aer_err_detected(struct pci_dev *pdev,
