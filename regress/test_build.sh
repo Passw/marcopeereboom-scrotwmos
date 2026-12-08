@@ -51,7 +51,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=101
+PLAN=102
 # The kernel key the makes below sign with: the caller's RELEASE_KEY, the
 # TEST kernel key when none is given, as a check goal's (KERNEL_KEY_DEFAULT,
 # lib/libkeys/release.mk); the stub's and swmtool's keys stay the caller's.
@@ -109,6 +109,22 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
+
+# The byol tree finds each file by its name's line in the kernel index
+# (mk/byol-tree.mk, index_file).  A name past the first line is found
+# too, and as one word, which the tree's check of each name reads.
+mkdir -p "$WORK/kidx/kernel"
+printf '%s\n' 'a 1 0 Image-a' 'b 1 0 Image-b' 'c 1 0 Image-c' \
+    > "$WORK/kidx/kernel/index"
+_f=$(printf 'swm-var:\n\t@echo "[c:$(call byol_file,%s,c)]"\n' \
+    "$WORK/kidx" | (cd "$ROOT" && make -s -f mk/byol-tree.mk -f - swm-var) \
+    2> /dev/null)
+if [ "$_f" = "[c:Image-c]" ]; then
+	pass "the byol tree finds a name past the index's first line, one word"
+else
+	echo "    byol_file gave '$_f'"
+	fail "the byol tree's index lookup is not one word"
+fi
 
 # ── The blob is a function of its inputs ────────────────────────────
 

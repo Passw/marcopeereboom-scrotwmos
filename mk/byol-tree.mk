@@ -42,9 +42,10 @@ include mk/version.mk
 endif
 
 # $(call index_file,<name>,<an index's words>): the file of name's line;
-# each line is <name> <version> <sha256> <file>.
-index_file = $(if $(2),$(if $(filter $(1),$(firstword $(2))),$(word 4,$(2)), \
-	$(call index_file,$(1),$(wordlist 5,$(words $(2)),$(2)))))
+# each line is <name> <version> <sha256> <file>.  The result is one word:
+# each step's line break is a space, which strip takes away.
+index_file = $(strip $(if $(2),$(if $(filter $(1),$(firstword $(2))), \
+	$(word 4,$(2)),$(call index_file,$(1),$(wordlist 5,$(words $(2)),$(2))))))
 byol_index = $(file <$(1)/kernel/index)
 # What byol's sessions boot, each a line of the index: the kernels, each
 # with its signature (a session's guest-std, a disposable's two), and the
